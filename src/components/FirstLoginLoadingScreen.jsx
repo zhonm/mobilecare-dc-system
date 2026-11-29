@@ -118,7 +118,7 @@ export default function FirstLoginLoadingScreen() {
         const hasDashboard = currentUser?.role === 'superadmin' || currentUser?.role === 'admin' || currentUser?.role === 'user' || currentUser?.permittedPages?.includes('dashboard');
         const landingPage = hasDashboard
           ? 'dashboard'
-          : (currentUser?.role === 'parts_management' ? 'request-parts' : (currentUser?.permittedPages?.[0] || 'request-parts'));
+          : ((currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'request-parts' : (currentUser?.permittedPages?.[0] || 'request-parts'));
         if (typeof setActiveTab === 'function') {
           setActiveTab(landingPage);
         }

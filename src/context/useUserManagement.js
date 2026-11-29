@@ -102,6 +102,12 @@ export function useUserManagement({
                 permittedPages: ROLE_PRESETS.parts_management || ['request-parts', 'scan-in', 'multi-site', 'feedback']
               };
             }
+            if (u.role === 'site_supervisor') {
+              return {
+                ...u,
+                permittedPages: ROLE_PRESETS.site_supervisor || ['request-parts', 'scan-in', 'multi-site', 'user-access', 'feedback']
+              };
+            }
             return u;
           })
       );
@@ -129,8 +135,19 @@ export function useUserManagement({
     };
   }, [getActiveUser]);
 
+  // Helper to bound any individual cloud call so user-management modals can never hang indefinitely
+  const withOpTimeout = (promise, ms = 8000, label = 'Cloud operation') => {
+    let timerId;
+    const timeoutPromise = new Promise((_, reject) => {
+      timerId = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    });
+    return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+      clearTimeout(timerId);
+    });
+  };
+
   // Helper to persist authoritative users registry to cloud
-  const syncMasterUsersRegistry = async (usersListToSync, deletedIdsToSync = null) => {
+  const syncMasterUsersRegistry = async (usersListToSync, deletedIdsToSync = null, { skipFullDbSync = true } = {}) => {
     if (!supabase) return;
     try {
       const rawDeleted = deletedIdsToSync || JSON.parse(localStorage.getItem('mdc_deleted_user_ids') || '[]');
@@ -142,29 +159,34 @@ export function useUserManagement({
         localStorage.setItem('mdc_deleted_user_ids', JSON.stringify(deleted));
       } catch (e) {}
 
-      // Admin reconciliation keeps profiles and permissions convergent without
-      // issuing one RPC per account. Regular users only update the registry.
-      const activeUser = getActiveUser();
-      if (activeUser?.role === 'superadmin' || activeUser?.role === 'admin') {
-        await syncAllUsersToDatabase(usersListToSync, { skipRegistry: true });
+      // Only run full-table reconciliation when explicitly requested (RPCs already update profiles/permissions atomically)
+      if (!skipFullDbSync) {
+        const activeUser = getActiveUser();
+        if (activeUser?.role === 'superadmin' || activeUser?.role === 'admin') {
+          await withOpTimeout(syncAllUsersToDatabase(usersListToSync, { skipRegistry: true }), 6000, 'Full user sync').catch(() => {});
+        }
       }
 
-      await supabase.from('saved_records').upsert({
-        id: 'master_users_registry',
-        record_type: 'users_registry',
-        period_label: 'Master Users Registry',
-        period_year: new Date().getFullYear(),
-        period_month: new Date().getMonth() + 1,
-        notes: 'Master Provisioned Accounts & Permissions Registry',
-        snapshot_data: {
-          users: usersListToSync,
-          deletedUserIds: deleted,
-          updatedAt: new Date().toISOString()
-        },
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'id' });
+      await withOpTimeout(
+        supabase.from('saved_records').upsert({
+          id: 'master_users_registry',
+          record_type: 'users_registry',
+          period_label: 'Master Users Registry',
+          period_year: new Date().getFullYear(),
+          period_month: new Date().getMonth() + 1,
+          notes: 'Master Provisioned Accounts & Permissions Registry',
+          snapshot_data: {
+            users: usersListToSync,
+            deletedUserIds: deleted,
+            updatedAt: new Date().toISOString()
+          },
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'id' }),
+        6000,
+        'Master users registry sync'
+      );
     } catch (err) {
-      console.warn('Sync master_users_registry notice:', err);
+      console.warn('Sync master_users_registry notice:', err?.message || err);
     }
   };
 
@@ -205,10 +227,21 @@ export function useUserManagement({
       const profileIdByEmail = new Map();
       for (let start = 0; start < profileRows.length; start += 100) {
         const profileBatch = profileRows.slice(start, start + 100);
-        const { data: syncedProfiles, error: profileError } = await supabase
+        let { data: syncedProfiles, error: profileError } = await supabase
           .from('profiles')
           .upsert(profileBatch, { onConflict: 'email' })
           .select('id, email');
+        if (profileError && /invalid input value for enum/i.test(String(profileError.message || ''))) {
+          const fallbackBatch = profileBatch.map(row =>
+            row.role === 'site_supervisor' ? { ...row, role: 'parts_management' } : row
+          );
+          const retry = await supabase
+            .from('profiles')
+            .upsert(fallbackBatch, { onConflict: 'email' })
+            .select('id, email');
+          syncedProfiles = retry.data;
+          profileError = retry.error;
+        }
         if (profileError) throw profileError;
         (syncedProfiles || []).forEach(profile => {
           if (profile.email && isUUID(profile.id)) profileIdByEmail.set(profile.email.toLowerCase(), profile.id);
@@ -238,13 +271,48 @@ export function useUserManagement({
     }
   };
 
+  // Helper: Check if two site IDs/codes refer to the exact same retail branch
+  const isSameBranchSite = (siteA, siteB) => {
+    if (!siteA || !siteB) return false;
+    const rawA = String(siteA).trim().toLowerCase();
+    const rawB = String(siteB).trim().toLowerCase();
+    if (rawA === rawB) return true;
+    const list = Array.isArray(sites) && sites.length > 0
+      ? sites
+      : (() => {
+          try { return JSON.parse(localStorage.getItem('mdc_sites') || '[]'); } catch { return []; }
+        })();
+    const resolvedA = resolveSite(siteA, list);
+    const resolvedB = resolveSite(siteB, list);
+    if (resolvedA?.id && resolvedB?.id && String(resolvedA.id).toLowerCase() === String(resolvedB.id).toLowerCase()) return true;
+    if (resolvedA?.code && resolvedB?.code && String(resolvedA.code).toUpperCase() === String(resolvedB.code).toUpperCase()) return true;
+    return false;
+  };
+
+  // Helper: Strict authorization check for Site Supervisors (may ONLY manage parts_management accounts at their own branch)
+  const canSiteSupervisorManageTarget = (caller, targetRole, targetSiteId) => {
+    if (!caller || String(caller.role || '').toLowerCase() !== 'site_supervisor') return false;
+    if (String(targetRole || '').toLowerCase() !== 'parts_management') return false;
+    if (!caller.siteId || isDcSite(caller.siteId)) return false;
+    if (!targetSiteId || isDcSite(targetSiteId)) return false;
+    return isSameBranchSite(caller.siteId, targetSiteId);
+  };
+
   // 1. Create / Provision New User
   const provisionUser = async ({ fullName, email, role, rolePosition, siteId, customPermissions }) => {
     const activeCaller = getActiveUser() || currentUser;
-    const isCallerAdmin = activeCaller?.role?.toLowerCase() === 'superadmin' || activeCaller?.role?.toLowerCase() === 'admin';
+    const callerRoleLower = String(activeCaller?.role || '').toLowerCase();
+    const isCallerAdmin = callerRoleLower === 'superadmin' || callerRoleLower === 'admin';
+    const isCallerSiteSup = callerRoleLower === 'site_supervisor';
+
     if (activeCaller && !isCallerAdmin) {
-      showToast('Unauthorized: Only administrators can provision users.', 'error');
-      return { success: false, error: 'Unauthorized: Admin privileges required.' };
+      if (!isCallerSiteSup || !canSiteSupervisorManageTarget(activeCaller, role, siteId || activeCaller.siteId)) {
+        const msg = isCallerSiteSup
+          ? 'Unauthorized: Site Supervisors can only create PMG accounts assigned to their own branch.'
+          : 'Unauthorized: Only administrators can provision users.';
+        showToast(msg, 'error');
+        return { success: false, error: msg };
+      }
     }
 
     const cleanEmail = email.trim().toLowerCase();
@@ -260,18 +328,22 @@ export function useUserManagement({
       return { success: false, error: 'User already exists' };
     }
 
-    if (role === 'parts_management') {
-      const isMissingSite = !siteId || !String(siteId).trim();
-      if (isMissingSite || isDcSite(siteId)) {
-        const errorMsg = 'A designated branch location is required for Parts Management (PMG) accounts. Central DC is restricted.';
+    const effectiveRequestedSiteId = isCallerSiteSup ? activeCaller.siteId : siteId;
+    const isBranchRole = role === 'parts_management' || role === 'site_supervisor';
+
+    if (isBranchRole) {
+      const isMissingSite = !effectiveRequestedSiteId || !String(effectiveRequestedSiteId).trim();
+      if (isMissingSite || isDcSite(effectiveRequestedSiteId)) {
+        const roleLabel = role === 'site_supervisor' ? 'Site Supervisor' : 'Parts Management (PMG)';
+        const errorMsg = `A designated branch location is required for ${roleLabel} accounts. Central DC is restricted.`;
         showToast(errorMsg, 'error');
         return { success: false, error: errorMsg };
       }
     }
 
-    const resolvedSiteId = (role === 'parts_management')
-      ? siteId
-      : (siteId || 'site-dc');
+    const resolvedSiteId = isBranchRole
+      ? effectiveRequestedSiteId
+      : (effectiveRequestedSiteId || 'site-dc');
 
     const validUserId = toValidUUID(`usr-${Date.now()}-${cleanEmail}`);
 
@@ -308,8 +380,6 @@ export function useUserManagement({
       dbStorage.setItem('mdc_users', nextList);
     } catch (e) {}
 
-    await syncMasterUsersRegistry(nextList, filteredDeleted);
-
     if (supabase) {
       if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
       try {
@@ -326,59 +396,108 @@ export function useUserManagement({
 
         let effectiveUserId = validUserId;
         let provisionSuccess = false;
+        let lastProvisionError = null;
 
-        // 1. Try admin_provision_user RPC first (bypasses RLS friction safely as database owner)
+        // 1. Run atomic admin_provision_user RPC first (updates profiles, permissions, and master_users_registry in 1 round-trip)
         try {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('admin_provision_user', {
-            p_email: cleanEmail,
-            p_full_name: fullName.trim(),
-            p_role: role,
-            p_role_position: finalRolePosition,
-            p_site_id: effectiveSiteUUID,
-            p_permitted_pages: (defaultPages && defaultPages.length > 0) ? defaultPages : [],
-            p_admin_email: getActiveUser()?.email || currentUser?.email || null
-          });
+          const { data: rpcData, error: rpcErr } = await withOpTimeout(
+            supabase.rpc('admin_provision_user', {
+              p_email: cleanEmail,
+              p_full_name: fullName.trim(),
+              p_role: role,
+              p_role_position: finalRolePosition,
+              p_site_id: effectiveSiteUUID,
+              p_permitted_pages: (defaultPages && defaultPages.length > 0) ? defaultPages : [],
+              p_admin_email: getActiveUser()?.email || currentUser?.email || null,
+              p_session_token: getActiveUser()?.sessionToken || currentUser?.sessionToken || null
+            }),
+            8000,
+            'admin_provision_user RPC'
+          );
 
           if (!rpcErr && rpcData?.success) {
             provisionSuccess = true;
             if (rpcData.user_id && isUUID(rpcData.user_id)) {
               effectiveUserId = rpcData.user_id;
             }
-          } else if (rpcErr) {
-            console.debug('admin_provision_user RPC notice:', rpcErr.message);
+          } else if (rpcErr || rpcData?.error) {
+            lastProvisionError = rpcErr?.message || rpcData?.error;
+            console.warn('admin_provision_user RPC notice:', lastProvisionError);
           }
         } catch (rpcEx) {
-          console.debug('admin_provision_user RPC fallback notice:', rpcEx);
+          lastProvisionError = rpcEx?.message || String(rpcEx);
+          console.warn('admin_provision_user RPC fallback notice:', rpcEx?.message || rpcEx);
         }
 
-        // 2. Direct profiles upsert fallback if RPC was not available
+        // 2. Direct profiles upsert fallback ONLY if RPC was unavailable
         if (!provisionSuccess) {
-          const { data: inserted, error: profErr } = await supabase
-            .from('profiles')
-            .upsert({
-              id: validUserId,
-              email: cleanEmail,
-              full_name: fullName.trim(),
-              role: role,
-              role_position: finalRolePosition,
-              site_id: effectiveSiteUUID,
-              has_set_password: false,
-              password_hash: null,
-              is_active: true,
-              is_deleted: false,
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            }, { onConflict: 'email' })
-            .select('id, email, full_name, role, role_position, site_id, has_set_password, is_active, is_deleted');
+          let { data: inserted, error: profErr } = await withOpTimeout(
+            supabase
+              .from('profiles')
+              .upsert({
+                id: validUserId,
+                email: cleanEmail,
+                full_name: fullName.trim(),
+                role: role,
+                role_position: finalRolePosition,
+                site_id: effectiveSiteUUID,
+                has_set_password: false,
+                password_hash: null,
+                is_active: true,
+                is_deleted: false,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString()
+              }, { onConflict: 'email' })
+              .select('id, email, full_name, role, role_position, site_id, has_set_password, is_active, is_deleted'),
+            6000,
+            'profiles upsert fallback'
+          );
+
+          // Graceful ENUM fallback if PostgreSQL user_role enum has not yet added 'site_supervisor'
+          if (profErr && role === 'site_supervisor' && /invalid input value for enum/i.test(profErr.message || '')) {
+            const fallbackRes = await withOpTimeout(
+              supabase
+                .from('profiles')
+                .upsert({
+                  id: validUserId,
+                  email: cleanEmail,
+                  full_name: fullName.trim(),
+                  role: 'parts_management',
+                  role_position: finalRolePosition || 'Site Supervisor',
+                  site_id: effectiveSiteUUID,
+                  has_set_password: false,
+                  password_hash: null,
+                  is_active: true,
+                  is_deleted: false,
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString()
+                }, { onConflict: 'email' })
+                .select('id, email, full_name, role, role_position, site_id, has_set_password, is_active, is_deleted'),
+              6000,
+              'profiles enum fallback'
+            );
+            inserted = fallbackRes.data;
+            profErr = fallbackRes.error;
+          }
 
           if (profErr) {
-            console.warn('Supabase profile upsert warning:', profErr.message);
+            lastProvisionError = lastProvisionError || profErr.message;
+            console.warn('Profile upsert warning:', profErr.message);
           } else {
             provisionSuccess = true;
             if (inserted?.[0]?.id && isUUID(inserted[0].id)) {
               effectiveUserId = inserted[0].id;
             }
           }
+        }
+
+        if (!provisionSuccess) {
+          showToast(
+            `Account saved on this device only — could not save to shared database (${lastProvisionError || 'connection issue'}). Click Sync Data after checking connection.`,
+            'error'
+          );
+          if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false, isOnline: false }));
+          return { success: false, error: lastProvisionError || 'Database save failed', user: newUser };
         }
 
         const resolvedUserId = (effectiveUserId && isUUID(effectiveUserId)) ? effectiveUserId : validUserId;
@@ -393,18 +512,10 @@ export function useUserManagement({
           } catch (e) {}
         }
 
-        if (defaultPages && defaultPages.length > 0 && isUUID(resolvedUserId) && !provisionSuccess) {
-          const encodedDefaultPages = encodePermittedPagesForStorage(role, defaultPages);
-          const permRows = encodedDefaultPages.map(pageId => ({
-            user_id: resolvedUserId,
-            page_id: pageId
-          }));
-          const { error: permErr } = await supabase.from('user_page_permissions').upsert(permRows, { onConflict: 'user_id,page_id' });
-          if (permErr) console.warn('Permission sync warning:', permErr.message);
-        }
-
-        try {
-          await supabase.rpc('register_or_update_auth_user', {
+        // Non-blocking background sync for registry mirror & auth bridge so modal closes immediately
+        syncMasterUsersRegistry(nextList, filteredDeleted).catch(() => {});
+        Promise.resolve(
+          supabase.rpc('register_or_update_auth_user', {
             p_email: cleanEmail,
             p_password: null,
             p_full_name: fullName.trim(),
@@ -412,15 +523,13 @@ export function useUserManagement({
             p_site_id: effectiveSiteUUID,
             p_role_position: finalRolePosition,
             p_is_active: true
-          });
-        } catch (rpcErr) {
-          console.debug('Provision RPC sync note:', rpcErr?.message);
-        }
+          })
+        ).catch(() => {});
 
         if (setCloudSyncStatus) setCloudSyncStatus({ isSaving: false, lastSaved: new Date(), isOnline: true });
         if (broadcastCloudEvent) broadcastCloudEvent('USER_REGISTRY_UPDATED', { email: cleanEmail, userId: effectiveUserId, table: 'saved_records' });
       } catch (dbErr) {
-        console.error('Could not sync provisioned user to Supabase:', dbErr?.message || dbErr);
+        console.error('Could not sync provisioned user:', dbErr?.message || dbErr);
         if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false, isOnline: false }));
         if (enqueueOfflineAction) {
           enqueueOfflineAction('PROFILE_UPSERT', {
@@ -435,6 +544,11 @@ export function useUserManagement({
           });
         }
         if (broadcastCloudEvent) broadcastCloudEvent('USER_REGISTRY_UPDATED', { email: cleanEmail, userId: validUserId, table: 'saved_records' });
+        showToast(
+          `Account saved on this device only — shared database error: ${dbErr?.message || dbErr}`,
+          'error'
+        );
+        return { success: false, error: dbErr?.message || String(dbErr), user: newUser };
       }
     } else {
       if (broadcastCloudEvent) broadcastCloudEvent('USER_REGISTRY_UPDATED', { email: cleanEmail, userId: validUserId, table: 'saved_records' });
@@ -612,13 +726,21 @@ export function useUserManagement({
   // 4. Toggle User Active Status
   const toggleUserActiveStatus = async (userId) => {
     const activeCaller = getActiveUser() || currentUser;
-    const isCallerAdmin = activeCaller?.role?.toLowerCase() === 'superadmin' || activeCaller?.role?.toLowerCase() === 'admin';
+    const callerRoleLower = String(activeCaller?.role || '').toLowerCase();
+    const isCallerAdmin = callerRoleLower === 'superadmin' || callerRoleLower === 'admin';
+    const isCallerSiteSup = callerRoleLower === 'site_supervisor';
+    const target = usersList.find(u => u.id === userId);
+
     if (activeCaller && !isCallerAdmin) {
-      showToast('Unauthorized: Only administrators can modify user status.', 'error');
-      return;
+      if (!isCallerSiteSup || !target || !canSiteSupervisorManageTarget(activeCaller, target.role, target.siteId)) {
+        const msg = isCallerSiteSup
+          ? 'Unauthorized: Site Supervisors can only activate or deactivate PMG accounts at their own branch.'
+          : 'Unauthorized: Only administrators can modify user status.';
+        showToast(msg, 'error');
+        return;
+      }
     }
 
-    const target = usersList.find(u => u.id === userId);
     if (target?.id === currentUser?.id) {
       showToast('You cannot deactivate your own logged-in account', 'warning');
       return;
@@ -689,12 +811,32 @@ export function useUserManagement({
       return { success: false, error: 'User not found' };
     }
 
+    const activeCallerForUpdate = getActiveUser() || currentUser;
+    const callerUpdateRole = String(activeCallerForUpdate?.role || '').toLowerCase();
+    const isCallerUpdateAdmin = callerUpdateRole === 'superadmin' || callerUpdateRole === 'admin';
+    const isCallerUpdateSiteSup = callerUpdateRole === 'site_supervisor';
+
+    if (activeCallerForUpdate && !isCallerUpdateAdmin) {
+      const requestedRole = role || target.role;
+      const requestedSite = siteId || target.siteId;
+      if (
+        !isCallerUpdateSiteSup ||
+        !canSiteSupervisorManageTarget(activeCallerForUpdate, target.role, target.siteId) ||
+        !canSiteSupervisorManageTarget(activeCallerForUpdate, requestedRole, requestedSite)
+      ) {
+        const msg = 'Unauthorized: Site Supervisors can only edit PMG accounts assigned to their own branch.';
+        showToast(msg, 'error');
+        return { success: false, error: msg };
+      }
+    }
+
     const activeCaller = getActiveUser() || currentUser;
     const isCallerAdmin = activeCaller?.role?.toLowerCase() === 'superadmin' || activeCaller?.role?.toLowerCase() === 'admin';
+    const isCallerSup = activeCaller?.role?.toLowerCase() === 'site_supervisor';
     const isSelf = activeCaller?.id === userId || activeCaller?.email?.toLowerCase() === target.email?.toLowerCase();
 
-    // Security guard: Only admins can edit others; regular users cannot elevate their own role
-    if (activeCaller && !isCallerAdmin) {
+    // Security guard: Only admins (or Site Supervisors for own-branch PMG) can edit others; regular users cannot elevate their own role
+    if (activeCaller && !isCallerAdmin && !isCallerSup) {
       if (!isSelf) {
         showToast('Unauthorized: Only administrators can edit other user accounts.', 'error');
         return { success: false, error: 'Unauthorized: Admin privileges required.' };
@@ -728,11 +870,13 @@ export function useUserManagement({
         : target.permittedPages;
     }
 
-    if (resolvedRole === 'parts_management') {
+    const isTargetBranchRole = resolvedRole === 'parts_management' || resolvedRole === 'site_supervisor';
+    if (isTargetBranchRole) {
       const targetSiteId = siteId || target.siteId;
       const isMissingSite = !targetSiteId || !String(targetSiteId).trim();
       if (isMissingSite || isDcSite(targetSiteId)) {
-        const errorMsg = 'A designated branch location is required for Parts Management (PMG) accounts. Central DC is restricted.';
+        const roleLabel = resolvedRole === 'site_supervisor' ? 'Site Supervisor' : 'Parts Management (PMG)';
+        const errorMsg = `A designated branch location is required for ${roleLabel} accounts. Central DC is restricted.`;
         showToast(errorMsg, 'error');
         return { success: false, error: errorMsg };
       }
@@ -744,7 +888,7 @@ export function useUserManagement({
       email: cleanEmail,
       role: resolvedRole,
       rolePosition: resolvedPosition,
-      siteId: resolvedRole === 'parts_management' ? (siteId || target.siteId) : (siteId || target.siteId || 'site-dc'),
+      siteId: isTargetBranchRole ? (siteId || target.siteId) : (siteId || target.siteId || 'site-dc'),
       needsSiteAssignment: false,
       revokedDefaultModules: resolvedRole === 'admin'
         ? DEFAULT_GRANTED_ADMIN_MODULES.filter(m => !(finalPermittedPages || []).includes(m))
@@ -760,8 +904,6 @@ export function useUserManagement({
       dbStorage.setItem('mdc_users', nextList);
     } catch (e) {}
 
-    await syncMasterUsersRegistry(nextList);
-
     if (currentUser?.id === userId || currentUser?.email?.toLowerCase() === previousEmail.toLowerCase()) {
       if (setCurrentUser) setCurrentUser(updatedUser);
     }
@@ -770,8 +912,11 @@ export function useUserManagement({
       if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
       try {
         let updatedInDb = false;
+        let updatedViaRpc = false;
         let lastDbError = null;
-        const targetSiteId = resolvedRole === 'parts_management' ? (siteId || target.siteId) : (siteId || target.siteId || 'site-dc');
+        const targetSiteId = (resolvedRole === 'parts_management' || resolvedRole === 'site_supervisor')
+          ? (siteId || target.siteId)
+          : (siteId || target.siteId || 'site-dc');
         let effectiveSiteId = null;
 
         const currentSitesList = Array.isArray(sites) && sites.length > 0
@@ -823,23 +968,34 @@ export function useUserManagement({
             p_is_active: target.isActive ?? true,
             p_permitted_pages: finalPermittedPages || [],
             p_admin_email: callerEmail,
-            p_caller_email: callerEmail
+            p_caller_email: callerEmail,
+            p_session_token: activeCaller?.sessionToken || currentUser?.sessionToken || null
           };
-          let { data: rpcData, error: rpcErr } = await supabase.rpc('admin_update_user', rpcArgs);
+          let { data: rpcData, error: rpcErr } = await withOpTimeout(
+            supabase.rpc('admin_update_user', rpcArgs),
+            8000,
+            'admin_update_user RPC'
+          );
 
           if (rpcErr) {
             const legacyArgs = { ...rpcArgs };
             delete legacyArgs.p_caller_email;
-            const legacyResult = await supabase.rpc('admin_update_user', legacyArgs);
+            delete legacyArgs.p_session_token;
+            const legacyResult = await withOpTimeout(
+              supabase.rpc('admin_update_user', legacyArgs),
+              8000,
+              'admin_update_user legacy RPC'
+            );
             rpcData = legacyResult.data;
             rpcErr = legacyResult.error;
           }
 
           if (!rpcErr && rpcData?.success) {
             updatedInDb = true;
+            updatedViaRpc = true;
             if (rpcData.id && isUUID(rpcData.id)) effectiveProfId = rpcData.id;
           } else if (rpcErr || rpcData?.error) {
-            lastDbError = rpcErr;
+            lastDbError = rpcErr || new Error(rpcData?.error);
             console.warn('admin_update_user RPC notice:', rpcErr?.message || rpcData?.error);
           }
         } catch (rpcEx) {
@@ -903,18 +1059,21 @@ export function useUserManagement({
           }
         }
 
-        // Update permissions in user_page_permissions table
-        if (finalPermittedPages && isUUID(effectiveProfId)) {
-          await supabase.from('user_page_permissions').delete().eq('user_id', effectiveProfId);
+        // Update permissions directly ONLY when fallback path was used (RPC already updates user_page_permissions atomically)
+        if (!updatedViaRpc && updatedInDb && finalPermittedPages && isUUID(effectiveProfId)) {
+          await withOpTimeout(supabase.from('user_page_permissions').delete().eq('user_id', effectiveProfId), 5000, 'delete permissions');
           const encodedPages = encodePermittedPagesForStorage(resolvedRole, finalPermittedPages);
           const permRows = encodedPages.map(pageId => ({
             user_id: effectiveProfId,
             page_id: pageId
           }));
           if (permRows.length > 0) {
-            await supabase.from('user_page_permissions').upsert(permRows, { onConflict: 'user_id,page_id' });
+            await withOpTimeout(supabase.from('user_page_permissions').upsert(permRows, { onConflict: 'user_id,page_id' }), 5000, 'upsert permissions');
           }
         }
+
+        // Non-blocking background registry mirror so the edit modal closes immediately
+        syncMasterUsersRegistry(nextList).catch(() => {});
 
         if (updatedInDb) {
           if (setCloudSyncStatus) setCloudSyncStatus({ isSaving: false, lastSaved: new Date(), isOnline: true });
@@ -925,6 +1084,7 @@ export function useUserManagement({
         if (broadcastCloudEvent) broadcastCloudEvent('USER_REGISTRY_UPDATED', { userId: effectiveProfId, email: cleanEmail, siteId: effectiveSiteId, table: 'saved_records' });
       } catch (dbErr) {
         console.error('Supabase profile update error:', dbErr.message);
+        showToast(`Changes saved on this device only — shared database update failed (${dbErr.message}).`, 'error');
         if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false, isOnline: false }));
         if (broadcastCloudEvent) broadcastCloudEvent('USER_REGISTRY_UPDATED', { userId, email: cleanEmail, table: 'saved_records' });
       }
@@ -971,13 +1131,17 @@ export function useUserManagement({
 
   // 7. Reset User Password
   const resetUserPassword = async (userId, { newPassword, requireNextLoginReset = false }) => {
-    if (currentUser && currentUser.role !== 'superadmin' && currentUser.id !== userId) {
-      showToast('Unauthorized: Only Superadmins can reset passwords for other users.', 'error');
-      return { success: false, error: 'Unauthorized' };
-    }
-
+    const activeCaller = getActiveUser() || currentUser;
     const target = usersList.find(u => u.id === userId);
     if (!target) return { success: false, error: 'User not found' };
+
+    const isSelfReset = activeCaller?.id === userId;
+    const isSuperadminCaller = activeCaller?.role === 'superadmin';
+    const isAuthorizedSupervisor = canSiteSupervisorManageTarget(activeCaller, target.role, target.siteId);
+    if (activeCaller && !isSuperadminCaller && !isSelfReset && !isAuthorizedSupervisor) {
+      showToast('Unauthorized: Only Superadmins or the branch Site Supervisor can reset passwords for this user.', 'error');
+      return { success: false, error: 'Unauthorized' };
+    }
     const finalPassword = String(newPassword || '').trim();
     const hasSet = Boolean(finalPassword && !requireNextLoginReset);
     const secureHash = finalPassword ? await hashPassword(finalPassword) : null;
@@ -1001,8 +1165,6 @@ export function useUserManagement({
       dbStorage.setItem('mdc_users', nextList);
     } catch (e) {}
 
-    await syncMasterUsersRegistry(nextList);
-
     if (supabase) {
       if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
       try {
@@ -1012,16 +1174,29 @@ export function useUserManagement({
 
         let resetViaRpc = false;
         try {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('admin_reset_user_password', {
-            p_email: target.email,
-            p_new_password: finalPassword || null,
-            p_require_setup: requireNextLoginReset,
-            p_admin_email: getActiveUser()?.email || currentUser?.email || null
-          });
+          const { data: rpcData, error: rpcErr } = await withOpTimeout(
+            supabase.rpc('admin_reset_user_password', {
+              p_email: target.email,
+              p_new_password: finalPassword || null,
+              p_require_setup: requireNextLoginReset,
+              p_admin_email: getActiveUser()?.email || currentUser?.email || null,
+              p_session_token: getActiveUser()?.sessionToken || currentUser?.sessionToken || null
+            }),
+            8000,
+            'admin_reset_user_password RPC'
+          );
           if (!rpcErr && rpcData?.success) {
             resetViaRpc = true;
+            if (rpcData.session_token && (currentUser?.id === userId || currentUser?.email?.toLowerCase() === target.email?.toLowerCase())) {
+              const refreshedSelf = { ...updatedUser, passwordHash: null, sessionToken: rpcData.session_token };
+              if (setCurrentUser) setCurrentUser(refreshedSelf);
+            }
+          } else if (rpcErr || rpcData?.error) {
+            console.warn('admin_reset_user_password notice:', rpcErr?.message || rpcData?.error);
           }
         } catch (e) {}
+
+        syncMasterUsersRegistry(nextList).catch(() => {});
 
         if (!resetViaRpc) {
           const passUpdateQuery = isUUID(userId)
@@ -1094,16 +1269,24 @@ export function useUserManagement({
   // 8. Delete User
   const deleteUser = async (userId) => {
     const activeCaller = getActiveUser() || currentUser;
-    const isCallerAdmin = activeCaller?.role?.toLowerCase() === 'superadmin' || activeCaller?.role?.toLowerCase() === 'admin';
-    if (activeCaller && !isCallerAdmin) {
-      showToast('Unauthorized: Only administrators can delete users.', 'error');
-      return { success: false, error: 'Unauthorized: Admin privileges required.' };
-    }
+    const callerRoleLower = String(activeCaller?.role || '').toLowerCase();
+    const isCallerAdmin = callerRoleLower === 'superadmin' || callerRoleLower === 'admin';
+    const isCallerSiteSup = callerRoleLower === 'site_supervisor';
 
     const cleanUserId = String(userId || '').trim();
     const target = usersList.find(u => u.id === cleanUserId || u.email?.toLowerCase() === cleanUserId.toLowerCase());
     if (!target) {
       return { success: false, error: 'User not found' };
+    }
+
+    if (activeCaller && !isCallerAdmin) {
+      if (!isCallerSiteSup || !canSiteSupervisorManageTarget(activeCaller, target.role, target.siteId)) {
+        const msg = isCallerSiteSup
+          ? 'Unauthorized: Site Supervisors can only delete PMG accounts assigned to their own branch.'
+          : 'Unauthorized: Only administrators can delete users.';
+        showToast(msg, 'error');
+        return { success: false, error: msg };
+      }
     }
 
     if (target.id === currentUser?.id || target.email?.toLowerCase() === currentUser?.email?.toLowerCase()) {
@@ -1163,40 +1346,46 @@ export function useUserManagement({
       dbStorage.setItem('mdc_users', nextList);
     } catch (e) {}
 
-    await syncMasterUsersRegistry(nextList, deletedIds);
-
     if (supabase) {
       if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
       try {
         let deletedViaRpc = false;
         try {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('admin_delete_user', {
-            p_email: cleanEmail,
-            p_user_id: isUUID(targetId) ? targetId : null,
-            p_admin_email: getActiveUser()?.email || currentUser?.email || null
-          });
+          const { data: rpcData, error: rpcErr } = await withOpTimeout(
+            supabase.rpc('admin_delete_user', {
+              p_email: cleanEmail,
+              p_user_id: isUUID(targetId) ? targetId : null,
+              p_admin_email: getActiveUser()?.email || currentUser?.email || null,
+              p_session_token: getActiveUser()?.sessionToken || currentUser?.sessionToken || null
+            }),
+            8000,
+            'admin_delete_user RPC'
+          );
           if (!rpcErr && rpcData?.success) {
             deletedViaRpc = true;
-          } else if (rpcErr) {
-            console.debug('admin_delete_user notice:', rpcErr.message);
+          } else if (rpcErr || rpcData?.error) {
+            console.warn('admin_delete_user notice:', rpcErr?.message || rpcData?.error);
           }
         } catch (rpcEx) {
-          console.debug('admin_delete_user RPC notice:', rpcEx);
+          console.warn('admin_delete_user RPC notice:', rpcEx?.message || rpcEx);
         }
 
         if (!deletedViaRpc) {
           try {
             if (isUUID(targetId)) {
-              await supabase.from('user_page_permissions').delete().eq('user_id', targetId);
-              await supabase.from('profiles').delete().eq('id', targetId);
+              await withOpTimeout(supabase.from('user_page_permissions').delete().eq('user_id', targetId), 5000, 'delete permissions');
+              await withOpTimeout(supabase.from('profiles').delete().eq('id', targetId), 5000, 'delete profile by id');
             }
             if (cleanEmail) {
-              await supabase.from('profiles').delete().ilike('email', cleanEmail);
+              await withOpTimeout(supabase.from('profiles').delete().ilike('email', cleanEmail), 5000, 'delete profile by email');
             }
           } catch (directDelErr) {
-            console.warn('Direct profile deletion fallback notice:', directDelErr.message);
+            console.warn('Direct profile deletion fallback notice:', directDelErr?.message || directDelErr);
           }
         }
+
+        // Non-blocking background sync for registry mirror so Delete modal closes immediately
+        syncMasterUsersRegistry(nextList, deletedIds).catch(() => {});
 
         if (setCloudSyncStatus) setCloudSyncStatus({ isSaving: false, lastSaved: new Date(), isOnline: true });
         if (broadcastCloudEvent) {
@@ -1204,7 +1393,7 @@ export function useUserManagement({
           broadcastCloudEvent('USER_REGISTRY_UPDATED', { userId: targetId, email: cleanEmail, action: 'DELETE', table: 'saved_records' });
         }
       } catch (e) {
-        console.error('Supabase delete user error:', e.message);
+        console.error('Delete user sync error:', e?.message || e);
         if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false, isOnline: false }));
         if (enqueueOfflineAction) enqueueOfflineAction('PROFILE_DELETE', { id: targetId, email: cleanEmail });
         if (broadcastCloudEvent) {
@@ -1223,6 +1412,121 @@ export function useUserManagement({
     return { success: true };
   };
 
+  // Self-healing: push accounts that only exist on this device (pending first-time setup) to the shared database
+  // through the trusted provisioning function, so a failed/slow save never leaves a user who "cannot sign in".
+  const reconcileMissingProfiles = async ({ silent = false } = {}) => {
+    if (!supabase) return { success: false, created: 0 };
+    const caller = getActiveUser() || currentUser;
+    const callerRole = String(caller?.role || '').toLowerCase();
+    if (callerRole !== 'superadmin' && callerRole !== 'admin') return { success: false, created: 0 };
+
+    try {
+      let rows = null;
+      let error = null;
+      const rpcList = await withOpTimeout(
+        supabase.rpc('get_all_active_users', {
+          p_caller_email: caller?.email || null,
+          p_session_token: caller?.sessionToken || null
+        }),
+        15000,
+        'get_all_active_users'
+      ).catch(() => ({ data: null, error: null }));
+
+      if (Array.isArray(rpcList?.data) && rpcList.data.length > 0) {
+        rows = rpcList.data;
+      } else {
+        const directRes = await withOpTimeout(
+          supabase.from('profiles').select('email'),
+          15000,
+          'profiles list'
+        );
+        rows = directRes.data;
+        error = directRes.error;
+      }
+
+      if (error || !Array.isArray(rows)) {
+        if (!silent) showToast(`Could not check the shared database: ${error?.message || 'no response'}`, 'error');
+        return { success: false, created: 0, error: error?.message };
+      }
+
+      const existing = new Set(rows.map(r => String(r.email || '').toLowerCase()));
+
+      // The account list the admin is looking at is authoritative: if an account is visible here it must exist in the
+      // shared database, even if an old delete marker for the same email is still lingering (e.g. delete → re-add).
+      const missing = (usersList || []).filter(u => {
+        const email = String(u.email || '').toLowerCase();
+        return email
+          && !existing.has(email)
+          && !LEGACY_MOCK_EMAILS.includes(email)
+          && u.isActive !== false
+          && !(u.hasSetPassword && u.passwordHash);
+      }).slice(0, 10);
+
+      if (missing.length === 0) {
+        if (!silent) showToast('All accounts are already saved in the shared database.', 'info');
+        return { success: true, created: 0 };
+      }
+
+      let created = 0;
+      let lastError = null;
+      const createdEmails = [];
+      for (const u of missing) {
+        let siteUuid = (u.siteId && isUUID(u.siteId)) ? u.siteId : null;
+        if (!siteUuid && u.siteId) {
+          const resolved = resolveSite(u.siteId, Array.isArray(sites) ? sites : undefined);
+          if (resolved?.id && isUUID(resolved.id)) siteUuid = resolved.id;
+        }
+        const pages = (u.permittedPages && u.permittedPages.length > 0) ? u.permittedPages : (ROLE_PRESETS[u.role] || []);
+        try {
+          const { data, error: rpcErr } = await withOpTimeout(
+            supabase.rpc('admin_provision_user', {
+              p_email: String(u.email).toLowerCase(),
+              p_full_name: (u.fullName || String(u.email).split('@')[0]).trim(),
+              p_role: u.role || 'user',
+              p_role_position: u.rolePosition || getDefaultRolePosition(u.role || 'user'),
+              p_site_id: siteUuid,
+              p_permitted_pages: pages,
+              p_admin_email: caller?.email || null,
+              p_session_token: caller?.sessionToken || null
+            }),
+            20000,
+            'admin_provision_user (reconcile)'
+          );
+          if (!rpcErr && data?.success) {
+            created += 1;
+            createdEmails.push(String(u.email).toLowerCase());
+          } else {
+            lastError = rpcErr?.message || data?.error || 'The database did not confirm the save';
+          }
+        } catch (e) {
+          lastError = e?.message || String(e);
+        }
+      }
+
+      // Clear lingering delete markers for accounts that now exist, so login and sync stop treating them as deleted
+      if (createdEmails.length > 0) {
+        try {
+          const clean = (JSON.parse(localStorage.getItem('mdc_deleted_user_ids') || '[]'))
+            .filter(id => !createdEmails.includes(String(id).toLowerCase()));
+          localStorage.setItem('mdc_deleted_user_ids', JSON.stringify(clean));
+          sessionStorage.setItem('mdc_deleted_user_ids', JSON.stringify(clean));
+          syncMasterUsersRegistry(usersList, clean).catch(() => {});
+        } catch (e) {}
+      }
+
+      if (!silent) {
+        if (created > 0 && !lastError) showToast(`Synced ${created} pending account${created === 1 ? '' : 's'} to the shared database. They can now sign in.`, 'success');
+        else if (created > 0) showToast(`Synced ${created} account(s), but one failed: ${lastError}`, 'error');
+        else showToast(`Could not sync pending accounts: ${lastError}`, 'error');
+      }
+      return { success: !lastError, created, error: lastError };
+    } catch (e) {
+      console.warn('reconcileMissingProfiles notice:', e?.message || e);
+      if (!silent) showToast(`Could not sync pending accounts: ${e?.message || e}`, 'error');
+      return { success: false, created: 0, error: e?.message };
+    }
+  };
+
   return {
     usersList,
     setUsersList,
@@ -1234,6 +1538,7 @@ export function useUserManagement({
     toggleUserPagePermission,
     applyRolePresetToUser,
     toggleUserActiveStatus,
+    reconcileMissingProfiles,
     syncMasterUsersRegistry,
     syncAllUsersToDatabase
   };

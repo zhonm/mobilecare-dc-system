@@ -144,7 +144,7 @@ function MainApp() {
         return (
           <ScanInReceiving
             initialTab={
-              currentUser?.role === 'parts_management'
+              (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor')
                 ? (pmgSubTab === 'station' ? 'station' : (pmgSubTab === 'stock_on_hand' ? 'stock' : null))
                 : 'station'
             }
@@ -159,7 +159,7 @@ function MainApp() {
       case 'shipments':
         return <Shipments />;
       case 'request-parts':
-        if (currentUser?.role === 'parts_management' && pmgSubTab === 'stock_on_hand') {
+        if ((currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') && pmgSubTab === 'stock_on_hand') {
           return <ScanInReceiving initialTab="stock" />;
         }
         return <RequestParts defaultTab={pmgSubTab || 'requests_table'} key="request-parts" />;
@@ -203,8 +203,8 @@ function MainApp() {
   return (
     <div className="app-container">
       <MobileNoticeModal isLoginScreen={false} />
-      {currentUser?.role === 'parts_management' ? <PmgSidebar /> : <Sidebar />}
-      <div className={`main-content ${currentUser?.role === 'parts_management' ? 'pmg-main-content' : ''}`}>
+      {(currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? <PmgSidebar /> : <Sidebar />}
+      <div className={`main-content ${(currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'pmg-main-content' : ''}`}>
         <Header />
         <main className="page-body">
           <Suspense fallback={<ModuleLoadingFallback />}>

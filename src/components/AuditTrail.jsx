@@ -1971,6 +1971,7 @@ export default function AuditTrail() {
                 >
                   <option value="ALL">All User Roles</option>
                   <option value="superadmin">Super Admin (Central DC)</option>
+                  <option value="site_supervisor">Site Supervisor (Retail ASP)</option>
                   <option value="parts_management">PMG Specialist (Retail ASP)</option>
                   <option value="technician">Service Technician</option>
                   <option value="warehouse_staff">Warehouse &amp; Logistics</option>

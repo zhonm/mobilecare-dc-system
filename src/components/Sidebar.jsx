@@ -394,7 +394,7 @@ export default function Sidebar() {
             </div>
             <div className="user-tags-row">
               <span className={`user-role-badge user-role-${currentUser?.role || 'user'}`}>
-                {currentUser?.role === 'superadmin' ? 'SUPERADMIN' : currentUser?.role === 'parts_management' ? 'PMG SPECIALIST' : currentUser?.role?.replace('_', ' ')}
+                {currentUser?.role === 'superadmin' ? 'SUPERADMIN' : currentUser?.role === 'site_supervisor' ? 'SITE SUPERVISOR' : currentUser?.role === 'parts_management' ? 'PMG SPECIALIST' : currentUser?.role?.replace('_', ' ')}
               </span>
               {userSite && (
                 <span className="user-site-code">

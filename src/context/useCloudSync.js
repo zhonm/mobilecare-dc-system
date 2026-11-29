@@ -629,7 +629,8 @@ export function useCloudSync({
     }
 
     try {
-      const isPmgUser = curUser?.role === 'parts_management';
+      const isSiteSupervisor = curUser?.role === 'site_supervisor';
+      const isPmgUser = curUser?.role === 'parts_management' || isSiteSupervisor;
       const userSiteId = curUser?.siteId || curUser?.site_id || curUser?.siteCode || curUser?.site_code;
       const resolvedUserSite = resolveSite(userSiteId, sites);
       const resolvedUserSiteId = isUUID(userSiteId)
@@ -642,12 +643,12 @@ export function useCloudSync({
 
       const shouldFetch = (tbl) => {
         if (tbl === 'profiles' || tbl === 'user_page_permissions') {
-          if (isSiteRestrictedPmg) return false;
+          if (isSiteRestrictedPmg && !isSiteSupervisor) return false;
           const curTab = activeTabRef.current || (typeof window !== 'undefined' ? window.location.hash.replace(/^#\/?/, '') : '');
           if (curTab === 'user-access' || (selectiveTables && selectiveTables.includes(tbl))) {
             return true;
           }
-          if (isForce && (curUser?.role === 'superadmin' || curUser?.role === 'admin')) {
+          if (isForce && (curUser?.role === 'superadmin' || curUser?.role === 'admin' || isSiteSupervisor)) {
             return true;
           }
           return false;
@@ -1741,7 +1742,10 @@ export function useCloudSync({
           try {
             // 1. Direct bulk retrieval via SECURITY DEFINER RPC (recovers all dynamically provisioned DB users)
             try {
-              const { data: allActive, error: allErr } = await supabase.rpc('get_all_active_users');
+              const { data: allActive, error: allErr } = await supabase.rpc('get_all_active_users', {
+                p_caller_email: currentUser?.email || null,
+                p_session_token: currentUser?.sessionToken || null
+              });
               if (!allErr && Array.isArray(allActive) && allActive.length > 0) {
                 effectiveDbProfiles = allActive.map(d => ({
                   id: d.id || d.user_id,
@@ -5066,7 +5070,7 @@ export function useCloudSync({
       }
 
       if (supabase && typeof supabase.channel === 'function') {
-        const isPmg = currentUser?.role === 'parts_management';
+        const isPmg = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
         const userSiteId = currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode || currentUser?.site_code;
         const realtimeSite = resolveSite(userSiteId, sites);
         const realtimeSiteId = isUUID(userSiteId)

@@ -3486,8 +3486,8 @@ export default function ScanOutPacking() {
                 <input
                   type="text"
                   className="packing-inline-input packing-inline-input-left packing-sig-val"
-                  value={currentShipment.received_by_name ?? (currentUser?.role === 'parts_management' ? (currentUser?.fullName || currentUser?.name || '') : '')}
-                  placeholder={currentUser?.role === 'parts_management' ? (currentUser?.fullName || currentUser?.name || 'PMG Staff Name') : 'Branch Staff Name'}
+                  value={currentShipment.received_by_name ?? ((currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? (currentUser?.fullName || currentUser?.name || '') : '')}
+                  placeholder={(currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? (currentUser?.fullName || currentUser?.name || 'PMG Staff Name') : 'Branch Staff Name'}
                   title="Click to edit Receiving Staff Name (auto-filled for PMG users)"
                   onChange={(e) => setCurrentShipment(prev => ({ ...prev, received_by_name: e.target.value }))}
                 />

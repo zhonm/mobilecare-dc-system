@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { clearOperationalLocalStorage } from '../utils/cacheManager';
-import { Search, RefreshCw, Calendar, Menu } from 'lucide-react';
+import { Search, RefreshCw, Calendar, Menu, CheckCircle2, CloudOff } from 'lucide-react';
 import HeaderCategoryFilter from './HeaderCategoryFilter';
 import { formatTo12HourTime } from '../utils/dateUtils';
 
@@ -46,7 +46,7 @@ export default function Header() {
     orders: { title: 'Purchase Orders', section: 'Planning', showCategories: false },
     'scan-in': { 
       title: 'Receive Scan-In', 
-      section: currentUser?.role === 'parts_management' ? 'Branch Operations' : 'Warehouse Operations', 
+      section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Branch Operations' : 'Warehouse Operations', 
       showCategories: false 
     },
     'intake-records': { title: 'DC Parts Stock Records', section: 'Warehouse Operations', showCategories: false },
@@ -59,14 +59,18 @@ export default function Header() {
     'forecast-reports': { title: 'Forecasting Reports & Analytics', section: 'Reports & Analytics', showCategories: true },
     audit: { title: 'Serialized Audit Trail', section: 'Traceability', showCategories: false },
     settings: { title: 'Settings', section: 'Admin', showCategories: true },
-    'user-access': { title: 'User Access Management', section: 'Admin', showCategories: false },
+    'user-access': {
+      title: currentUser?.role === 'site_supervisor' ? 'Site PMG Team Management' : 'User Access Management',
+      section: currentUser?.role === 'site_supervisor' ? 'Site Administration' : 'Admin',
+      showCategories: false
+    },
     'request-parts': (pmgSubTab === 'stock_on_hand')
-      ? { title: 'Branch Stock On Hand', section: currentUser?.role === 'parts_management' ? 'Branch Operations' : 'Operations & Logistics', showCategories: false }
+      ? { title: 'Branch Stock On Hand', section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Branch Operations' : 'Operations & Logistics', showCategories: false }
       : (pmgSubTab === 'usage_history')
-        ? { title: currentUser?.role === 'parts_management' ? 'Parts Consumption Log' : 'Used Parts History', section: currentUser?.role === 'parts_management' ? 'Branch Operations' : 'Operations & Logistics', showCategories: false }
+        ? { title: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Parts Consumption Log' : 'Used Parts History', section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Branch Operations' : 'Operations & Logistics', showCategories: false }
         : (pmgSubTab === 'all_stocks' || pmgSubTab === 'multi_site')
-          ? { title: currentUser?.role === 'parts_management' ? 'Multi-Site Inventory Dashboard' : 'All Stocks & Multi-Site', section: currentUser?.role === 'parts_management' ? 'Network Visibility' : 'Operations & Logistics', showCategories: false }
-          : { title: currentUser?.role === 'parts_management' ? 'Parts Requests' : 'Parts Requests & Replenishment', section: currentUser?.role === 'parts_management' ? 'Branch Operations' : 'Operations & Logistics', showCategories: false },
+          ? { title: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Multi-Site Inventory Dashboard' : 'All Stocks & Multi-Site', section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Network Visibility' : 'Operations & Logistics', showCategories: false }
+          : { title: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Parts Requests' : 'Parts Requests & Replenishment', section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Branch Operations' : 'Operations & Logistics', showCategories: false },
     'all-stocks': { 
       title: 'All Stocks & Inventory', 
       section: 'Operations & Logistics', 
@@ -74,7 +78,7 @@ export default function Header() {
     },
     'multi-site': { 
       title: 'Multi-Site Inventory Dashboard', 
-      section: currentUser?.role === 'parts_management' ? 'Network Visibility' : 'Operations & Logistics', 
+      section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Network Visibility' : 'Operations & Logistics', 
       showCategories: false 
     },
     feedback: {
@@ -189,10 +193,42 @@ export default function Header() {
     return `${currentMonthName} ${pYear}`;
   })();
 
-  const isPmg = currentUser?.role === 'parts_management';
+  const isPmg = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
+  const pmgBranchCode = String(currentUser?.siteCode || currentUser?.site_code || 'Branch').trim();
+  const isSyncActive = Boolean(isSupabaseConfigured && !isOffline && (isAutoRefreshing || cloudSyncStatus?.isSaving));
+  const isSavingOnly = Boolean(cloudSyncStatus?.isSaving && !isAutoRefreshing);
+  const [justSynced, setJustSynced] = useState(false);
+  const [syncElapsedSec, setSyncElapsedSec] = useState(0);
+  const wasSyncActiveRef = useRef(false);
+
+  useEffect(() => {
+    if (!isSyncActive) {
+      setSyncElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const interval = setInterval(() => {
+      setSyncElapsedSec((Date.now() - startedAt) / 1000);
+    }, 200);
+    return () => clearInterval(interval);
+  }, [isSyncActive]);
+
+  useEffect(() => {
+    if (wasSyncActiveRef.current && !isSyncActive && isSupabaseConfigured && !isOffline) {
+      setJustSynced(true);
+      const timer = setTimeout(() => setJustSynced(false), 2400);
+      wasSyncActiveRef.current = false;
+      return () => clearTimeout(timer);
+    }
+    wasSyncActiveRef.current = isSyncActive;
+  }, [isSyncActive, isSupabaseConfigured, isOffline]);
 
   return (
-    <header className={`header-bar ${isPmg ? 'floating-header pmg-floating-header' : ''}`}>
+    <header
+      className={`header-bar ${isPmg ? 'floating-header pmg-floating-header' : ''} ${
+        isSyncActive ? 'header-is-syncing' : ''
+      } ${isSyncActive || justSynced ? 'header-has-sync-banner' : ''}`}
+    >
       {/* Left: Hamburger, Section Breadcrumb, Page Title & Category Filters */}
       <div className="header-left">
         <button
@@ -228,7 +264,8 @@ export default function Header() {
         </div>
 
         {/* Live Cloud DB Auto-Refresh & Auto-Save Indicator */}
-        <div
+        <button
+          type="button"
           className={`header-sync-badge ${
             !isSupabaseConfigured
               ? 'sync-local'
@@ -238,20 +275,23 @@ export default function Header() {
               ? 'sync-refreshing'
               : cloudSyncStatus?.isSaving
               ? 'sync-saving'
+              : justSynced
+              ? 'sync-online sync-just-completed'
               : 'sync-online'
           }`}
           onClick={handleManualSync}
-          style={{ cursor: 'pointer' }}
+          aria-live="polite"
+          aria-busy={isSyncActive}
           title={
             !isSupabaseConfigured
-              ? 'Supabase credentials missing — local fallback mode active'
+              ? 'Cloud sync is not configured — working in local mode'
               : isOffline
-              ? `Offline mode active. ${offlineQueue?.length || 0} change(s) queued for sync.`
+              ? `You are offline. ${offlineQueue?.length || 0} change(s) will sync automatically when reconnected.`
               : isAutoRefreshing
-              ? 'Synchronizing latest data from cloud database...'
+              ? 'Updating your latest stock and records in the background...'
               : cloudSyncStatus?.isSaving
-              ? 'Saving changes to database...'
-              : `Connected to Supabase Realtime. Verified at ${formattedSyncTime}. Click to refresh.`
+              ? 'Saving your latest changes...'
+              : `All data is up to date (last checked at ${formattedSyncTime}). Click to refresh now.`
           }
         >
           {!isSupabaseConfigured ? (
@@ -261,25 +301,31 @@ export default function Header() {
             </>
           ) : isOffline ? (
             <>
-              <RefreshCw size={12} className="spin" color="#d97706" />
+              <CloudOff size={13} className="sync-icon" />
               <span>Offline {offlineQueue && offlineQueue.length > 0 ? `(${offlineQueue.length})` : ''}</span>
             </>
           ) : isAutoRefreshing ? (
             <>
-              <RefreshCw size={12} className="spin" color="#0284c7" />
-              <span className="sync-text-full">Syncing...</span>
-              <span className="sync-text-short">Sync</span>
+              <RefreshCw size={13} className="spin sync-icon" />
+              <span className="sync-text-full">{isPmg ? 'Syncing Branch...' : 'Syncing Cloud Data...'}</span>
+              <span className="sync-text-short">Syncing...</span>
             </>
           ) : cloudSyncStatus?.isSaving ? (
             <>
-              <RefreshCw size={12} className="spin" color="#d97706" />
-              <span className="sync-text-full">Saving...</span>
-              <span className="sync-text-short">Save</span>
+              <RefreshCw size={13} className="spin sync-icon" />
+              <span className="sync-text-full">Saving Changes...</span>
+              <span className="sync-text-short">Saving...</span>
             </>
           ) : offlineQueue && offlineQueue.length > 0 ? (
             <>
-              <RefreshCw size={12} className="spin" color="#0284c7" />
+              <RefreshCw size={13} className="spin sync-icon" />
               <span>{offlineQueue.length} pending</span>
+            </>
+          ) : justSynced ? (
+            <>
+              <CheckCircle2 size={13} className="sync-icon" />
+              <span className="sync-text-full">Synced Just Now</span>
+              <span className="sync-text-short">Synced</span>
             </>
           ) : (
             <>
@@ -288,7 +334,7 @@ export default function Header() {
               <span className="sync-text-short">Synced</span>
             </>
           )}
-        </div>
+        </button>
 
         {/* Mobile Search Icon Button */}
         <button
@@ -317,6 +363,77 @@ export default function Header() {
         </button>
       </div>
 
+      {/* Full-width indeterminate background sync/save progress indicator along the header bottom edge */}
+      {isSyncActive && (
+        <div
+          className={`header-sync-progress-track ${isSavingOnly ? 'is-saving' : 'is-syncing'}`}
+          aria-hidden="true"
+        >
+          <div className="header-sync-progress-bar" />
+        </div>
+      )}
+
+      {/* Prominent Global Live Synchronization Banner (visible across all pages while syncing, saving, or just completed) */}
+      {(isSyncActive || justSynced) && (
+        <div
+          className={`global-sync-banner ${
+            justSynced && !isSyncActive
+              ? 'banner-complete'
+              : isSavingOnly
+              ? 'banner-saving'
+              : 'banner-syncing'
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="global-sync-banner-left">
+            <span className="global-sync-banner-icon">
+              {justSynced && !isSyncActive ? (
+                <CheckCircle2 size={15} />
+              ) : (
+                <RefreshCw size={15} className="spin" />
+              )}
+            </span>
+            <div className="global-sync-banner-copy">
+              <span className="global-sync-banner-title">
+                {justSynced && !isSyncActive
+                  ? (isPmg ? `${pmgBranchCode} Data Up to Date` : 'All Data Up to Date')
+                  : isSavingOnly
+                  ? (isPmg ? `Saving ${pmgBranchCode} Changes...` : 'Saving Your Changes...')
+                  : (isPmg ? `Syncing ${pmgBranchCode} Data...` : 'Syncing Latest Data...')}
+              </span>
+              <span className="global-sync-banner-subtitle">
+                {justSynced && !isSyncActive
+                  ? (isPmg
+                      ? `${pmgBranchCode} inventory, tools & branch records are synced (${formattedSyncTime})`
+                      : `Inventory, stock levels & branch records are synced (${formattedSyncTime})`)
+                  : isSavingOnly
+                  ? (isPmg
+                      ? `Updating your latest changes for ${pmgBranchCode}`
+                      : 'Updating your changes across Central DC and all connected service branches')
+                  : (isPmg
+                      ? `Updating ${pmgBranchCode} stock, requests, tools & branch records`
+                      : 'Updating Central DC stock, branch inventory & recent changes across the system')}
+              </span>
+            </div>
+          </div>
+
+          <div className="global-sync-banner-right">
+            {isSyncActive ? (
+              <>
+                <div className="global-sync-inline-track" aria-hidden="true">
+                  <div className="global-sync-inline-fill" />
+                </div>
+                <span className="global-sync-elapsed">
+                  {syncElapsedSec > 0 ? `${syncElapsedSec.toFixed(1)}s` : 'Live'}
+                </span>
+              </>
+            ) : (
+              <span className="global-sync-done-pill">Up to Date</span>
+            )}
+          </div>
+        </div>
+      )}
     </header>
   );
 }

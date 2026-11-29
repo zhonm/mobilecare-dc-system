@@ -222,7 +222,7 @@ export function setSessionCookie(name, value, days = 30) {
     const encoded = encodeURIComponent(typeof value === 'string' ? value : JSON.stringify(value));
     const isHttps = typeof window !== 'undefined' && window.location && window.location.protocol === 'https:';
     const secureFlag = isHttps ? '; Secure' : '';
-    document.cookie = `${name}=${encoded}; expires=${expires}; path=/; SameSite=Lax${secureFlag}`;
+    document.cookie = `${name}=${encoded}; expires=${expires}; path=/; SameSite=Strict${secureFlag}`;
   } catch (e) {
     console.debug('Cookie set error:', e);
   }
@@ -345,12 +345,18 @@ export function getStoredUserSession() {
 
 export function persistUserSession(user) {
   if (!user || typeof user !== 'object' || !user.email) return;
-  const sig = generateSessionSignature(user);
+  // Never persist raw passwordHash into browser storage or cookies
+  const safeUser = { ...user };
+  delete safeUser.passwordHash;
+  delete safeUser.password_hash;
+  delete safeUser.password;
+
+  const sig = generateSessionSignature(safeUser);
 
   // 1. LocalStorage
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem('mdc_current_user', JSON.stringify(user));
+      window.localStorage.setItem('mdc_current_user', JSON.stringify(safeUser));
       window.localStorage.setItem('mdc_session_sig', sig);
     }
   } catch (e) {}
@@ -358,14 +364,16 @@ export function persistUserSession(user) {
   // 2. SessionStorage
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem('mdc_current_user', JSON.stringify(user));
+      window.sessionStorage.setItem('mdc_current_user', JSON.stringify(safeUser));
       window.sessionStorage.setItem('mdc_session_sig', sig);
     }
   } catch (e) {}
 
-  // 3. Cookie
-  setSessionCookie('mdc_current_user', user, 30);
-  setSessionCookie('mdc_session_sig', sig, 30);
+  // 3. Cookie (omit sessionToken from cookie to minimize header size & exposure)
+  const cookiePayload = { ...safeUser };
+  delete cookiePayload.sessionToken;
+  setSessionCookie('mdc_current_user', cookiePayload, 30);
+  setSessionCookie('mdc_session_sig', generateSessionSignature(cookiePayload), 30);
 }
 
 export function clearStoredUserSession() {

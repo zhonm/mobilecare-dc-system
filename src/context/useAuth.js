@@ -99,6 +99,8 @@ export function useAuth({
 
         if (savedUser.role === 'parts_management') {
           savedUser.permittedPages = ROLE_PRESETS.parts_management || ['request-parts', 'scan-in', 'multi-site', 'feedback'];
+        } else if (savedUser.role === 'site_supervisor') {
+          savedUser.permittedPages = ROLE_PRESETS.site_supervisor || ['request-parts', 'scan-in', 'multi-site', 'user-access', 'feedback'];
         } else if (savedUser.role === 'admin') {
           savedUser.permittedPages = resolveEffectivePermittedPages(
             'admin',
@@ -305,6 +307,8 @@ export function useAuth({
 
           if (dbUser.role === 'parts_management') {
             dbUser.permittedPages = ROLE_PRESETS.parts_management || ['request-parts', 'scan-in', 'multi-site', 'feedback'];
+          } else if (dbUser.role === 'site_supervisor') {
+            dbUser.permittedPages = ROLE_PRESETS.site_supervisor || ['request-parts', 'scan-in', 'multi-site', 'user-access', 'feedback'];
           } else if (dbUser.role === 'admin') {
             dbUser.permittedPages = resolveEffectivePermittedPages(
               'admin',
@@ -505,8 +509,10 @@ export function useAuth({
     // 1. Superadmin has full unrestricted access to all modules
     if (currentUser.role === 'superadmin' || Boolean(currentUser.isSuperAdmin)) return true;
 
-    // 2. User Access Management, All Stocks & Inventory, and Drive Document Hub are strictly restricted to Superadmin
-    if (pageId === 'user-access' || pageId === 'all-stocks' || pageId === 'drive-hub') return false;
+    // 2. All Stocks & Inventory and Drive Document Hub are strictly restricted to Superadmin;
+    //    User Access Management is restricted to Superadmin and Site Supervisor (branch-scoped PMG team management only)
+    if (pageId === 'all-stocks' || pageId === 'drive-hub') return false;
+    if (pageId === 'user-access' && currentUser.role !== 'site_supervisor') return false;
 
     // 3. Deactivated accounts have zero access
     if (currentUser.isActive === false) return false;
@@ -516,7 +522,12 @@ export function useAuth({
       return ROLE_PRESETS.user.includes(pageId);
     }
 
-    // 5. Parts Management (PMG) role: Allow all pages in ROLE_PRESETS.parts_management
+    // 5. Site Supervisor role: Full PMG portal access + branch-scoped Site PMG Team Management
+    if (currentUser.role === 'site_supervisor') {
+      return (ROLE_PRESETS.site_supervisor || ['request-parts', 'scan-in', 'multi-site', 'user-access', 'feedback']).includes(pageId);
+    }
+
+    // 6. Parts Management (PMG) role: Allow all pages in ROLE_PRESETS.parts_management
     if (currentUser.role === 'parts_management') {
       return (ROLE_PRESETS.parts_management || ['request-parts', 'scan-in', 'multi-site', 'feedback']).includes(pageId);
     }
@@ -585,6 +596,8 @@ export function useAuth({
           if (rpcErr && isTransientAuthError(rpcErr)) {
             rpcTimedOut = true;
             console.warn('[useAuth] verify_login_credentials transient error; falling back to local cache:', rpcErr.message);
+          } else if (!rpcErr && creds && creds.exists === false) {
+            rpcResolved = true;
           } else if (!rpcErr && creds && (creds.exists === true || creds.success === true)) {
             rpcResolved = true;
 
@@ -892,6 +905,12 @@ export function useAuth({
           if (rpcErr && isTransientAuthError(rpcErr)) {
             rpcTimedOut = true;
             console.warn('[useAuth] signIn verify_login_credentials transient error; continuing to auth fallback:', rpcErr.message);
+          } else if (!rpcErr && creds && creds.locked === true) {
+            return {
+              success: false,
+              locked: true,
+              error: creds.error || 'Too many failed login attempts. Account is temporarily locked for security.'
+            };
           } else if (!rpcErr && creds && (creds.exists === true || creds.success === true)) {
             rpcResolved = true;
 
@@ -932,6 +951,7 @@ export function useAuth({
               siteId: creds.site_id || creds.siteId || 'site-dc',
               hasSetPassword: hasPasswordSet,
               passwordHash: null,
+              sessionToken: creds.is_valid && creds.session_token ? creds.session_token : null,
               isActive: true,
               permittedPages: perms,
               revokedDefaultModules
@@ -1235,7 +1255,7 @@ export function useAuth({
     const hasDashboard = user.role === 'superadmin' || user.role === 'admin' || user.role === 'user' || user.permittedPages?.includes('dashboard');
     const initialPage = hasDashboard
       ? 'dashboard'
-      : (user.role === 'parts_management' ? 'request-parts' : (user.permittedPages?.[0] || 'request-parts'));
+      : ((user.role === 'parts_management' || user.role === 'site_supervisor') ? 'request-parts' : (user.permittedPages?.[0] || 'request-parts'));
     if (typeof setActiveTab === 'function') setActiveTab(initialPage);
     showToast(`Welcome back, ${user.fullName}!`, 'success');
     return { success: true, user };
@@ -1393,10 +1413,10 @@ export function useAuth({
     const updatedUser = {
       ...user,
       hasSetPassword: true,
-      passwordHash: secureHash
+      passwordHash: null
     };
 
-    // Update profiles directly in Supabase PostgreSQL (via set_initial_user_password RPC or fallback query)
+    // Update profiles directly in Supabase PostgreSQL (via set_initial_user_password RPC)
     if (supabase) {
       try {
         let rpcSaved = false;
@@ -1408,6 +1428,11 @@ export function useAuth({
           });
           if (!rpcErr && rpcRes && rpcRes.success) {
             rpcSaved = true;
+            if (rpcRes.session_token) {
+              updatedUser.sessionToken = rpcRes.session_token;
+            }
+          } else if (!rpcErr && rpcRes && rpcRes.success === false && rpcRes.error) {
+            return { success: false, error: rpcRes.error };
           }
         } catch (rpcEx) {}
 
@@ -1551,7 +1576,7 @@ export function useAuth({
     const hasDashboard = updatedUser.role === 'superadmin' || updatedUser.role === 'admin' || updatedUser.role === 'user' || updatedUser.permittedPages?.includes('dashboard');
     const initialPage = hasDashboard
       ? 'dashboard'
-      : (updatedUser.role === 'parts_management' ? 'request-parts' : (updatedUser.permittedPages?.[0] || 'request-parts'));
+      : ((updatedUser.role === 'parts_management' || updatedUser.role === 'site_supervisor') ? 'request-parts' : (updatedUser.permittedPages?.[0] || 'request-parts'));
     if (typeof setActiveTab === 'function') setActiveTab(initialPage);
     showToast(`Password successfully configured! Welcome to DC System, ${updatedUser.fullName}.`, 'success');
     return { success: true, user: updatedUser };

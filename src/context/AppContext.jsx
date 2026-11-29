@@ -841,6 +841,7 @@ export function AppProvider({ children }) {
         toggleUserPagePermission: userManagement.toggleUserPagePermission,
         applyRolePresetToUser: userManagement.applyRolePresetToUser,
         toggleUserActiveStatus: userManagement.toggleUserActiveStatus,
+        reconcileMissingProfiles: userManagement.reconcileMissingProfiles,
         canUserDeleteRecord,
 
         // Data Stores

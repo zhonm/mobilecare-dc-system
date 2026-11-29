@@ -227,7 +227,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
   const [copiedSerial, setCopiedSerial] = useState(null);
 
   const isSuperadmin = currentUser?.role === 'superadmin' || currentUser?.role === 'SUPERADMIN';
-  const isPmgUser = currentUser?.role === 'parts_management';
+  const isPmgUser = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
   const isAdmin = isSuperadmin || currentUser?.role === 'admin' || currentUser?.isSuperAdmin;
   const currentUserSiteRef = currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode || currentUser?.site_code;
   const isDcUser = isSuperadmin || isAdmin || currentUser?.siteId === 'site-dc' || currentUserSiteRef === 'site-dc' || currentUserSiteRef === 'DC-MDC' || currentUserSiteRef === 'DC';

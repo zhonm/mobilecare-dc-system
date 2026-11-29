@@ -1015,36 +1015,343 @@
 
 /* Status Badge in Header */
 .header-sync-badge {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4.5px 10px;
+  gap: 6px;
+  padding: 5.5px 12px;
   border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   white-space: nowrap;
-  transition: all 0.2s ease;
+  cursor: pointer;
+  outline: none;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease, border-color 0.2s ease;
   user-select: none;
+  flex-shrink: 0;
+}
+
+.header-sync-badge:hover {
+  transform: translateY(-0.5px);
+}
+
+.header-sync-badge:active {
+  transform: translateY(0);
+}
+
+.header-sync-badge .sync-icon {
   flex-shrink: 0;
 }
 
 .header-sync-badge.sync-online {
   background: #ecfdf5;
-  color: #059669;
-  border: 1px solid #a7f3d0;
+  color: #047857;
+  border: 1px solid #86efac;
+  box-shadow: 0 1px 2px rgba(16, 185, 129, 0.08);
+}
+
+.header-sync-badge.sync-online:hover {
+  background: #d1fae5;
+  border-color: #34d399;
+}
+
+.header-sync-badge.sync-just-completed {
+  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+  color: #ffffff;
+  border: 1px solid #059669;
+  box-shadow: 0 2px 10px rgba(16, 185, 129, 0.35);
 }
 
 .header-sync-badge.sync-offline {
-  background: #fffbeb;
-  color: #d97706;
-  border: 1px solid #fde68a;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1.5px solid #f59e0b;
+  box-shadow: 0 1px 4px rgba(245, 158, 11, 0.2);
 }
 
-.header-sync-badge.sync-refreshing,
+.header-sync-badge.sync-refreshing {
+  background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
+  color: #ffffff;
+  border: 1px solid #0369a1;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35), 0 0 0 3px rgba(59, 130, 246, 0.18);
+  animation: headerSyncPulseBlue 1.8s ease-in-out infinite;
+}
+
 .header-sync-badge.sync-saving {
-  background: #f0f9ff;
-  color: #0284c7;
-  border: 1px solid #bae6fd;
+  background: linear-gradient(135deg, #d97706 0%, #ea580c 100%);
+  color: #ffffff;
+  border: 1px solid #b45309;
+  box-shadow: 0 2px 10px rgba(234, 88, 12, 0.35), 0 0 0 3px rgba(245, 158, 11, 0.22);
+  animation: headerSyncPulseAmber 1.6s ease-in-out infinite;
+}
+
+.header-sync-badge.sync-refreshing::after,
+.header-sync-badge.sync-saving::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: headerSyncShimmer 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes headerSyncPulseBlue {
+  0%, 100% {
+    box-shadow: 0 2px 10px rgba(37, 99, 235, 0.32), 0 0 0 2px rgba(59, 130, 246, 0.16);
+  }
+  50% {
+    box-shadow: 0 3px 14px rgba(37, 99, 235, 0.48), 0 0 0 5px rgba(59, 130, 246, 0.26);
+  }
+}
+
+@keyframes headerSyncPulseAmber {
+  0%, 100% {
+    box-shadow: 0 2px 10px rgba(234, 88, 12, 0.32), 0 0 0 2px rgba(245, 158, 11, 0.18);
+  }
+  50% {
+    box-shadow: 0 3px 14px rgba(234, 88, 12, 0.48), 0 0 0 5px rgba(245, 158, 11, 0.3);
+  }
+}
+
+@keyframes headerSyncShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* Full-width Top Header Indeterminate Sync Progress Line */
+.header-sync-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.5px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 105;
+  background: rgba(14, 165, 233, 0.16);
+}
+
+.header-sync-progress-track.is-saving {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.header-sync-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent 0%, #0284c7 25%, #3b82f6 65%, #38bdf8 100%);
+  animation: headerIndeterminateSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.header-sync-progress-track.is-saving .header-sync-progress-bar {
+  background: linear-gradient(90deg, transparent 0%, #d97706 25%, #f97316 65%, #fbbf24 100%);
+}
+
+@keyframes headerIndeterminateSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+/* Prominent Global Live Synchronization Banner (Pinned Directly Below Header Bar) */
+.global-sync-banner {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 99;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 24px;
+  color: #ffffff;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  animation: globalSyncBannerIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.global-sync-banner.banner-syncing {
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0.96) 0%, rgba(3, 105, 161, 0.96) 52%, rgba(37, 99, 235, 0.96) 100%);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 8px 22px rgba(2, 132, 199, 0.26);
+}
+
+.global-sync-banner.banner-saving {
+  background: linear-gradient(90deg, rgba(120, 53, 15, 0.96) 0%, rgba(180, 83, 9, 0.96) 52%, rgba(234, 88, 12, 0.96) 100%);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.5);
+  box-shadow: 0 8px 22px rgba(217, 119, 6, 0.26);
+}
+
+.global-sync-banner.banner-complete {
+  background: linear-gradient(90deg, rgba(6, 78, 59, 0.95) 0%, rgba(5, 150, 105, 0.95) 60%, rgba(16, 185, 129, 0.95) 100%);
+  border-bottom: 1px solid rgba(110, 231, 183, 0.5);
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.24);
+}
+
+.global-sync-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.global-sync-banner-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.global-sync-banner-copy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.global-sync-banner-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.global-sync-banner-subtitle {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.86);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.global-sync-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.global-sync-inline-track {
+  position: relative;
+  width: 140px;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.global-sync-inline-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 45%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.35) 0%, #ffffff 65%, rgba(255, 255, 255, 0.85) 100%);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.7);
+  animation: headerIndeterminateSlide 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.global-sync-elapsed {
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  min-width: 44px;
+  text-align: center;
+}
+
+.global-sync-done-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2.5px 10px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+}
+
+@keyframes globalSyncBannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Docked PMG Floating Header Sync Banner Integration (Zero overlap + matching rounded corners) */
+.header-bar.floating-header.header-has-sync-banner,
+.pmg-main-content .header-bar.header-has-sync-banner {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-bottom: 46px;
+}
+
+.header-bar.floating-header .global-sync-banner,
+.pmg-main-content .header-bar .global-sync-banner {
+  left: -1px;
+  right: -1px;
+  border-radius: 0 0 16px 16px;
+  padding: 8px 20px;
+}
+
+.header-bar.floating-header .header-sync-progress-track,
+.pmg-main-content .header-bar .header-sync-progress-track {
+  left: 0;
+  right: 0;
+}
+
+@media (max-width: 900px) {
+  .global-sync-banner {
+    padding: 7px 14px;
+  }
+  .global-sync-banner-subtitle,
+  .global-sync-inline-track {
+    display: none;
+  }
+  .header-bar.floating-header.header-has-sync-banner,
+  .pmg-main-content .header-bar.header-has-sync-banner {
+    margin-bottom: 42px;
+  }
+  .header-bar.floating-header .global-sync-banner,
+  .pmg-main-content .header-bar .global-sync-banner {
+    border-radius: 0 0 12px 12px;
+    padding: 7px 14px;
+  }
 }
 
 .header-sync-badge.sync-local {
@@ -4858,6 +5165,13 @@ input[type="password"]::-ms-clear {
 
 .pmg-main-content .page-body {
   padding: 18px 24px 24px 20px;
+}
+
+.header-bar.floating-header.header-has-sync-banner,
+.pmg-main-content .header-bar.header-has-sync-banner {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-bottom: 46px;
 }
 
 .header-bar.floating-header:hover,

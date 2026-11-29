@@ -1,11 +1,12 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { ALL_PAGES } from '../constants/navigation';
-import { ROLE_OPTIONS, ROLE_PRESETS, getDefaultRolePosition, sortUsersDeterministically } from '../constants/roles';
+import { ROLE_OPTIONS, ROLE_PRESETS, getDefaultRolePosition, sortUsersDeterministically, isBranchPortalRole } from '../constants/roles';
 import { resolveSite, isDcSite } from '../utils/appContextHelpers';
 import {
   ShieldCheck,
   UserPlus,
+  Users,
   CheckCircle2,
   XCircle,
   UserX,
@@ -67,8 +68,19 @@ export default function UserAccessManagement() {
     autoRefreshData,
     autoLogoutConfig,
     setActiveTab,
-    canAccess
+    canAccess,
+    reconcileMissingProfiles
   } = useApp();
+
+  // Auto-heal: push any accounts that were saved only on this device (pending setup) to the shared database
+  const reconcileRanRef = useRef(false);
+  useEffect(() => {
+    if (reconcileRanRef.current) return;
+    if (!(currentUser?.role === 'superadmin' || currentUser?.role === 'admin')) return;
+    if (typeof reconcileMissingProfiles !== 'function') return;
+    reconcileRanRef.current = true;
+    reconcileMissingProfiles({ silent: false });
+  }, [currentUser?.role, reconcileMissingProfiles]);
 
   // Auto-refresh registered users from database if list has 1 or fewer users on mount
   useEffect(() => {
@@ -81,6 +93,7 @@ export default function UserAccessManagement() {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [siteFilter, setSiteFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [sortKey, setSortKey] = useState('role_hierarchy');
 
   // Modals State
@@ -104,24 +117,60 @@ export default function UserAccessManagement() {
 
   const isSuperadmin = currentUser?.role === 'superadmin';
   const isAdmin = currentUser?.role === 'admin';
+  const isSiteSupervisor = currentUser?.role === 'site_supervisor';
+
+  // Resolve the Site Supervisor's assigned branch for strict site-scoped team oversight
+  const supervisorSite = useMemo(() => {
+    if (!isSiteSupervisor) return null;
+    return resolveSite(currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode, sites);
+  }, [isSiteSupervisor, currentUser, sites]);
+
+  const isSameBranchAsSupervisor = (user) => {
+    if (!isSiteSupervisor || !supervisorSite || !user) return false;
+    const uSite = resolveSite(user.siteId || user.site_id || user.siteCode, sites);
+    const sameId = supervisorSite.id && uSite?.id && String(supervisorSite.id).toLowerCase() === String(uSite.id).toLowerCase();
+    const sameCode = supervisorSite.code && uSite?.code && String(supervisorSite.code).toUpperCase() === String(uSite.code).toUpperCase();
+    return Boolean(sameId || sameCode);
+  };
+
+  // Site Supervisors only see accounts assigned to their exact branch (PMG Specialists + Branch Supervisors)
+  const scopedUsersList = useMemo(() => {
+    const all = usersList || [];
+    if (!isSiteSupervisor) return all;
+    return all.filter(u => {
+      if (!isBranchPortalRole(u.role)) return false;
+      const uSite = resolveSite(u.siteId || u.site_id || u.siteCode, sites);
+      const sameId = supervisorSite?.id && uSite?.id && String(supervisorSite.id).toLowerCase() === String(uSite.id).toLowerCase();
+      const sameCode = supervisorSite?.code && uSite?.code && String(supervisorSite.code).toUpperCase() === String(uSite.code).toUpperCase();
+      return Boolean(sameId || sameCode);
+    });
+  }, [usersList, isSiteSupervisor, supervisorSite, sites]);
 
   const matrixPages = ALL_PAGES.filter(p => p.id !== 'user-access' && p.id !== 'all-stocks' && p.id !== 'drive-hub');
   const adminUsers = useMemo(() => (usersList || []).filter(u => u.role === 'admin'), [usersList]);
 
   // Dynamic statistics calculations
   const stats = useMemo(() => {
-    const total = (usersList || []).length;
-    const superadmins = (usersList || []).filter(u => u.role === 'superadmin').length;
-    const admins = (usersList || []).filter(u => u.role === 'admin').length;
-    const pmgSpecialists = (usersList || []).filter(u => u.role === 'parts_management').length;
-    const standardUsers = (usersList || []).filter(u => u.role === 'user').length;
-    const activeAccounts = (usersList || []).filter(u => u.isActive !== false).length;
-    return { total, superadmins, admins, pmgSpecialists, standardUsers, activeAccounts };
-  }, [usersList]);
+    const list = scopedUsersList || [];
+    const total = list.length;
+    const superadmins = list.filter(u => u.role === 'superadmin').length;
+    const admins = list.filter(u => u.role === 'admin').length;
+    const siteSupervisors = list.filter(u => u.role === 'site_supervisor').length;
+    const pmgSpecialists = list.filter(u => u.role === 'parts_management').length;
+    const standardUsers = list.filter(u => u.role === 'user').length;
+    const activeAccounts = list.filter(u => u.isActive !== false).length;
+    const pendingSetup = list.filter(u => {
+      if (u.isActive === false) return false;
+      const hasPass = Boolean(u.hasSetPassword ?? u.has_set_password ?? u.passwordHash);
+      return !hasPass;
+    }).length;
+    const inactiveAccounts = list.filter(u => u.isActive === false).length;
+    return { total, superadmins, admins, siteSupervisors, pmgSpecialists, standardUsers, activeAccounts, pendingSetup, inactiveAccounts };
+  }, [scopedUsersList]);
 
   // Deterministic filtered and sorted user list
   const filteredUsers = useMemo(() => {
-    let list = [...(usersList || [])];
+    let list = [...(scopedUsersList || [])];
 
     // Search query
     if (searchQuery.trim()) {
@@ -140,15 +189,27 @@ export default function UserAccessManagement() {
     }
 
     // Role filter
-    if (roleFilter !== 'ALL') {
+    if (!isSiteSupervisor && roleFilter !== 'ALL') {
       list = list.filter(u => u.role === roleFilter);
     }
 
     // Site filter
-    if (siteFilter !== 'ALL') {
+    if (!isSiteSupervisor && siteFilter !== 'ALL') {
       list = list.filter(u => {
         const s = resolveSite(u.siteId || u.site_id || u.siteCode, sites);
         return s.id === siteFilter || s.code === siteFilter;
+      });
+    }
+
+    // Status filter (used by Site Supervisor branch KPI cards)
+    if (statusFilter !== 'ALL') {
+      list = list.filter(u => {
+        const isUserActive = u.isActive !== false;
+        const hasPass = Boolean(u.hasSetPassword ?? u.has_set_password ?? u.passwordHash);
+        if (statusFilter === 'INACTIVE') return !isUserActive;
+        if (statusFilter === 'PENDING') return isUserActive && !hasPass;
+        if (statusFilter === 'ACTIVE') return isUserActive && hasPass;
+        return true;
       });
     }
 
@@ -185,15 +246,17 @@ export default function UserAccessManagement() {
     }
 
     return sortUsersDeterministically(list);
-  }, [usersList, searchQuery, roleFilter, siteFilter, sortKey, sites]);
+  }, [scopedUsersList, searchQuery, roleFilter, siteFilter, statusFilter, sortKey, sites, isSiteSupervisor]);
 
   const openAddModal = () => {
-    const firstBranchSite = (sites || []).find(s => !s.is_dc && s.code !== 'DC' && s.code !== 'DC-MDC')?.id || sites?.[0]?.id || '';
+    const lockedBranchSite = isSiteSupervisor
+      ? (supervisorSite?.id || currentUser?.siteId || currentUser?.site_id || '')
+      : ((sites || []).find(s => !s.is_dc && s.code !== 'DC' && s.code !== 'DC-MDC')?.id || sites?.[0]?.id || '');
     setForm({
       ...emptyForm,
       role: 'parts_management',
       rolePosition: getDefaultRolePosition('parts_management'),
-      siteId: firstBranchSite,
+      siteId: lockedBranchSite,
       permittedPages: [...ROLE_PRESETS.parts_management]
     });
     setShowAddModal(true);
@@ -201,14 +264,16 @@ export default function UserAccessManagement() {
 
   const openEditModal = (user) => {
     setEditingUser(user);
-    const isPmg = user.role === 'parts_management';
-    const fallbackSite = isPmg ? ((sites || []).find(s => !s.is_dc)?.id || '') : 'site-dc';
+    const isBranchRole = isBranchPortalRole(user.role);
+    const fallbackSite = isBranchRole
+      ? (isSiteSupervisor ? (supervisorSite?.id || currentUser?.siteId || '') : ((sites || []).find(s => !s.is_dc)?.id || ''))
+      : 'site-dc';
     setForm({
       fullName: user.fullName,
       email: user.email,
-      role: user.role || 'user',
+      role: isSiteSupervisor ? 'parts_management' : (user.role || 'user'),
       rolePosition: user.rolePosition || getDefaultRolePosition(user.role || 'user'),
-      siteId: user.siteId || user.site_id || fallbackSite,
+      siteId: isSiteSupervisor ? (supervisorSite?.id || currentUser?.siteId || user.siteId || fallbackSite) : (user.siteId || user.site_id || fallbackSite),
       permittedPages: Array.isArray(user.permittedPages) ? [...user.permittedPages] : [...(ROLE_PRESETS[user.role] || ROLE_PRESETS.user)]
     });
   };
@@ -283,10 +348,11 @@ export default function UserAccessManagement() {
   };
 
   const handleRoleChangeInForm = (newRole) => {
+    if (isSiteSupervisor) return; // Site Supervisors can only assign parts_management
     const defaultPages = ROLE_PRESETS[newRole] || ROLE_PRESETS.user;
     setForm(prev => {
       let nextSiteId = prev.siteId;
-      if (newRole === 'parts_management' && (isDcSite(nextSiteId, sites) || !nextSiteId)) {
+      if (isBranchPortalRole(newRole) && (isDcSite(nextSiteId, sites) || !nextSiteId)) {
         const firstBranch = (sites || []).find(s => !s.is_dc && s.code !== 'DC' && s.code !== 'DC-MDC')?.id || '';
         nextSiteId = firstBranch;
       }
@@ -326,10 +392,16 @@ export default function UserAccessManagement() {
       return;
     }
 
-    if (form.role === 'parts_management') {
-      const isMissingSite = !form.siteId || !String(form.siteId).trim();
-      if (isMissingSite || isDcSite(form.siteId, sites)) {
-        showToast('Please select a valid ASP service branch location for Parts Management (PMG). Central DC is restricted.', 'error');
+    const effectiveRole = isSiteSupervisor ? 'parts_management' : form.role;
+    const effectiveSiteId = isSiteSupervisor
+      ? (supervisorSite?.id || currentUser?.siteId || currentUser?.site_id || '')
+      : form.siteId;
+
+    if (isBranchPortalRole(effectiveRole)) {
+      const isMissingSite = !effectiveSiteId || !String(effectiveSiteId).trim();
+      if (isMissingSite || isDcSite(effectiveSiteId, sites)) {
+        const roleLabel = effectiveRole === 'site_supervisor' ? 'Site Supervisor' : 'Parts Management (PMG)';
+        showToast(`Please select a valid ASP service branch location for ${roleLabel}. Central DC is restricted.`, 'error');
         return;
       }
     }
@@ -339,10 +411,10 @@ export default function UserAccessManagement() {
       const res = await provisionUser({
         fullName: form.fullName.trim(),
         email: form.email.trim(),
-        role: form.role,
-        rolePosition: form.rolePosition.trim() || getDefaultRolePosition(form.role),
-        siteId: form.siteId,
-        customPermissions: form.role === 'admin' ? form.permittedPages : undefined
+        role: effectiveRole,
+        rolePosition: form.rolePosition.trim() || getDefaultRolePosition(effectiveRole),
+        siteId: effectiveSiteId,
+        customPermissions: effectiveRole === 'admin' ? form.permittedPages : undefined
       });
 
       if (res && res.success !== false) {
@@ -368,10 +440,16 @@ export default function UserAccessManagement() {
       return;
     }
 
-    if (form.role === 'parts_management') {
-      const isMissingSite = !form.siteId || !String(form.siteId).trim();
-      if (isMissingSite || isDcSite(form.siteId, sites)) {
-        showToast('Please select a valid ASP service branch location for Parts Management (PMG). Central DC is restricted.', 'error');
+    const effectiveRole = isSiteSupervisor ? 'parts_management' : form.role;
+    const effectiveSiteId = isSiteSupervisor
+      ? (supervisorSite?.id || currentUser?.siteId || currentUser?.site_id || '')
+      : form.siteId;
+
+    if (isBranchPortalRole(effectiveRole)) {
+      const isMissingSite = !effectiveSiteId || !String(effectiveSiteId).trim();
+      if (isMissingSite || isDcSite(effectiveSiteId, sites)) {
+        const roleLabel = effectiveRole === 'site_supervisor' ? 'Site Supervisor' : 'Parts Management (PMG)';
+        showToast(`Please select a valid ASP service branch location for ${roleLabel}. Central DC is restricted.`, 'error');
         return;
       }
     }
@@ -382,10 +460,10 @@ export default function UserAccessManagement() {
         const res = await updateUser(editingUser.id, {
           fullName: form.fullName.trim(),
           email: form.email.trim(),
-          role: form.role,
-          rolePosition: form.rolePosition.trim() || getDefaultRolePosition(form.role),
-          siteId: form.siteId,
-          permittedPages: form.role === 'admin' ? form.permittedPages : (ROLE_PRESETS[form.role] || ROLE_PRESETS.user)
+          role: effectiveRole,
+          rolePosition: form.rolePosition.trim() || getDefaultRolePosition(effectiveRole),
+          siteId: effectiveSiteId,
+          permittedPages: effectiveRole === 'admin' ? form.permittedPages : (ROLE_PRESETS[effectiveRole] || ROLE_PRESETS.user)
         });
         if (res && res.success !== false) {
           closeModals();
@@ -433,6 +511,8 @@ export default function UserAccessManagement() {
         return { bg: '#e0f2fe', text: '#0369a1', border: '#bae6fd', avatarBg: '#0284c7', label: 'SUPERADMIN' };
       case 'admin':
         return { bg: '#ede9fe', text: '#6d28d9', border: '#ddd6fe', avatarBg: '#7c3aed', label: 'ADMIN' };
+      case 'site_supervisor':
+        return { bg: '#e0e7ff', text: '#3730a3', border: '#c7d2fe', avatarBg: '#4f46e5', label: 'SITE SUPERVISOR' };
       case 'parts_management':
         return { bg: '#fef3c7', text: '#b45309', border: '#fde68a', avatarBg: '#d97706', label: 'PMG SPECIALIST' };
       case 'user':
@@ -460,19 +540,21 @@ export default function UserAccessManagement() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}>
-              <div style={{ padding: '7px', background: 'rgba(2, 132, 199, 0.2)', borderRadius: '8px', color: '#38bdf8' }}>
-                <ShieldCheck size={22} />
+              <div style={{ padding: '7px', background: isSiteSupervisor ? 'rgba(99, 102, 241, 0.25)' : 'rgba(2, 132, 199, 0.2)', borderRadius: '8px', color: isSiteSupervisor ? '#818cf8' : '#38bdf8' }}>
+                {isSiteSupervisor ? <Users size={22} /> : <ShieldCheck size={22} />}
               </div>
               <div>
                 <h2 style={{ color: '#fff', fontSize: '19px', fontWeight: 800, margin: 0, letterSpacing: '-0.02em' }}>
-                  User Access &amp; Role Management
+                  {isSiteSupervisor
+                    ? `${supervisorSite?.code || 'Branch'} — Site PMG Team Management`
+                    : 'User Access & Role Management'}
                 </h2>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px', flexWrap: 'wrap' }}>
                   <span
                     style={{
-                      background: 'rgba(56, 189, 248, 0.15)',
-                      color: '#38bdf8',
-                      border: '1px solid rgba(56, 189, 248, 0.3)',
+                      background: isSiteSupervisor ? 'rgba(99, 102, 241, 0.22)' : 'rgba(56, 189, 248, 0.15)',
+                      color: isSiteSupervisor ? '#a5b4fc' : '#38bdf8',
+                      border: isSiteSupervisor ? '1px solid rgba(129, 140, 248, 0.35)' : '1px solid rgba(56, 189, 248, 0.3)',
                       fontSize: '11px',
                       padding: '2px 8px',
                       borderRadius: '4px',
@@ -481,11 +563,17 @@ export default function UserAccessManagement() {
                       letterSpacing: '0.03em'
                     }}
                   >
-                    Superadmin Full Governance
+                    {isSiteSupervisor
+                      ? `Site Supervisor Oversight • ${supervisorSite?.name || 'Assigned Branch'}`
+                      : isSuperadmin
+                        ? 'Superadmin Full Governance'
+                        : 'DC Operations Administration'}
                   </span>
                   <span style={{ fontSize: '12px', color: '#94a3b8' }}>•</span>
                   <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                    {stats.activeAccounts} of {stats.total} accounts active across {sites.length} facilities
+                    {isSiteSupervisor
+                      ? `${stats.pmgSpecialists} PMG specialist${stats.pmgSpecialists === 1 ? '' : 's'} assigned • ${stats.activeAccounts} of ${stats.total} branch accounts active`
+                      : `${stats.activeAccounts} of ${stats.total} accounts active across ${sites.length} facilities`}
                   </span>
                 </div>
               </div>
@@ -495,12 +583,15 @@ export default function UserAccessManagement() {
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               className="btn btn-secondary"
-              onClick={() => autoRefreshData && autoRefreshData({ force: true, silent: false, reason: 'manual_db_sync', tables: ['profiles', 'user_page_permissions', 'saved_records'] })}
+              onClick={() => {
+                if (autoRefreshData) autoRefreshData({ force: true, silent: false, reason: 'manual_db_sync', tables: ['profiles', 'user_page_permissions', 'saved_records'] });
+                if (typeof reconcileMissingProfiles === 'function' && (isSuperadmin || isAdmin)) reconcileMissingProfiles({ silent: false });
+              }}
               disabled={isAutoRefreshing}
               style={{ background: 'rgba(255, 255, 255, 0.08)', color: '#fff', borderColor: 'rgba(255, 255, 255, 0.2)', padding: '7px 12px', fontSize: '12.5px' }}
             >
               <RefreshCw size={13} className={isAutoRefreshing ? 'spin-anim' : ''} />
-              <span>{isAutoRefreshing ? 'Syncing...' : 'Sync DB'}</span>
+              <span>{isAutoRefreshing ? 'Syncing...' : 'Sync Data'}</span>
             </button>
 
             {canAccess?.('settings') && (
@@ -536,152 +627,312 @@ export default function UserAccessManagement() {
               </button>
             )}
 
-            {isSuperadmin && (
+            {(isSuperadmin || isAdmin || isSiteSupervisor) && (
               <button
                 className="btn btn-primary"
                 onClick={openAddModal}
                 style={{
-                  background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                  background: isSiteSupervisor
+                    ? 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)'
+                    : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
                   border: 'none',
-                  boxShadow: '0 4px 12px rgba(2, 132, 199, 0.35)',
+                  boxShadow: isSiteSupervisor
+                    ? '0 4px 12px rgba(79, 70, 229, 0.35)'
+                    : '0 4px 12px rgba(2, 132, 199, 0.35)',
                   fontWeight: 700,
                   padding: '7px 14px',
                   fontSize: '12.5px'
                 }}
               >
                 <UserPlus size={15} />
-                <span>Add New User</span>
+                <span>{isSiteSupervisor ? 'Add PMG Staff' : 'Add New User'}</span>
               </button>
             )}
           </div>
         </div>
       </div>
 
-      {/* 4 Interactive Role Overview & Filter Cards */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-          gap: '12px',
-          marginBottom: '18px'
-        }}
-      >
+      {/* Role Overview Cards (Superadmin/Admin) OR Branch Team KPI Cards (Site Supervisor) */}
+      {isSiteSupervisor ? (
         <div
-          onClick={() => setRoleFilter(prev => prev === 'superadmin' ? 'ALL' : 'superadmin')}
-          className="card"
           style={{
-            cursor: 'pointer',
-            borderLeft: '4px solid #0284c7',
-            background: roleFilter === 'superadmin' ? '#f0f9ff' : '#ffffff',
-            borderColor: roleFilter === 'superadmin' ? '#0284c7' : 'var(--border-light)',
-            padding: '14px 16px',
-            transition: 'all 0.15s ease',
-            boxShadow: roleFilter === 'superadmin' ? '0 0 0 2px rgba(2, 132, 199, 0.2)' : 'var(--shadow-sm)'
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+            gap: '12px',
+            marginBottom: '18px'
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-              <div style={{ padding: '5px', background: '#e0f2fe', borderRadius: '6px', color: '#0284c7' }}>
-                <ShieldCheck size={16} />
+          <div
+            onClick={() => setStatusFilter('ALL')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #4f46e5',
+              background: statusFilter === 'ALL' ? '#eef2ff' : '#ffffff',
+              borderColor: statusFilter === 'ALL' ? '#4f46e5' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: statusFilter === 'ALL' ? '0 0 0 2px rgba(79, 70, 229, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#e0e7ff', borderRadius: '6px', color: '#4f46e5' }}>
+                  <Users size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>Branch PMG Team</strong>
               </div>
-              <strong style={{ fontSize: '13px', color: '#0f172a' }}>1. Superadmin</strong>
+              <span className="badge" style={{ background: '#e0e7ff', color: '#3730a3', fontWeight: 800, fontSize: '11px' }}>
+                {stats.pmgSpecialists}
+              </span>
             </div>
-            <span className="badge" style={{ background: '#e0f2fe', color: '#0369a1', fontWeight: 800, fontSize: '11px' }}>
-              {stats.superadmins}
-            </span>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              PMG specialists assigned to {supervisorSite?.code || 'your branch'}.
+            </p>
           </div>
-          <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
-            Master governance across models, physical inventory, logs, and security.
-          </p>
-        </div>
 
-        <div
-          onClick={() => setRoleFilter(prev => prev === 'admin' ? 'ALL' : 'admin')}
-          className="card"
-          style={{
-            cursor: 'pointer',
-            borderLeft: '4px solid #8b5cf6',
-            background: roleFilter === 'admin' ? '#faf5ff' : '#ffffff',
-            borderColor: roleFilter === 'admin' ? '#8b5cf6' : 'var(--border-light)',
-            padding: '14px 16px',
-            transition: 'all 0.15s ease',
-            boxShadow: roleFilter === 'admin' ? '0 0 0 2px rgba(139, 92, 246, 0.2)' : 'var(--shadow-sm)'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-              <div style={{ padding: '5px', background: '#ede9fe', borderRadius: '6px', color: '#8b5cf6' }}>
-                <Sliders size={16} />
+          <div
+            onClick={() => setStatusFilter(prev => prev === 'ACTIVE' ? 'ALL' : 'ACTIVE')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #10b981',
+              background: statusFilter === 'ACTIVE' ? '#f0fdf4' : '#ffffff',
+              borderColor: statusFilter === 'ACTIVE' ? '#10b981' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: statusFilter === 'ACTIVE' ? '0 0 0 2px rgba(16, 185, 129, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#dcfce7', borderRadius: '6px', color: '#10b981' }}>
+                  <UserCheck size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>Active Accounts</strong>
               </div>
-              <strong style={{ fontSize: '13px', color: '#0f172a' }}>2. Admin</strong>
+              <span className="badge" style={{ background: '#dcfce7', color: '#047857', fontWeight: 800, fontSize: '11px' }}>
+                {Math.max(0, stats.activeAccounts - stats.pendingSetup)}
+              </span>
             </div>
-            <span className="badge" style={{ background: '#ede9fe', color: '#6d28d9', fontWeight: 800, fontSize: '11px' }}>
-              {stats.admins}
-            </span>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Verified branch staff with active login credentials.
+            </p>
           </div>
-          <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
-            Operations planning lead with customizable module permissions.
-          </p>
-        </div>
 
-        <div
-          onClick={() => setRoleFilter(prev => prev === 'parts_management' ? 'ALL' : 'parts_management')}
-          className="card"
-          style={{
-            cursor: 'pointer',
-            borderLeft: '4px solid #d97706',
-            background: roleFilter === 'parts_management' ? '#fffbeb' : '#ffffff',
-            borderColor: roleFilter === 'parts_management' ? '#d97706' : 'var(--border-light)',
-            padding: '14px 16px',
-            transition: 'all 0.15s ease',
-            boxShadow: roleFilter === 'parts_management' ? '0 0 0 2px rgba(217, 119, 6, 0.2)' : 'var(--shadow-sm)'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-              <div style={{ padding: '5px', background: '#fef3c7', borderRadius: '6px', color: '#d97706' }}>
-                <Package size={16} />
+          <div
+            onClick={() => setStatusFilter(prev => prev === 'PENDING' ? 'ALL' : 'PENDING')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #d97706',
+              background: statusFilter === 'PENDING' ? '#fffbeb' : '#ffffff',
+              borderColor: statusFilter === 'PENDING' ? '#d97706' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: statusFilter === 'PENDING' ? '0 0 0 2px rgba(217, 119, 6, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#fef3c7', borderRadius: '6px', color: '#d97706' }}>
+                  <KeyRound size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>Pending Setup</strong>
               </div>
-              <strong style={{ fontSize: '13px', color: '#0f172a' }}>3. PMG Specialist</strong>
+              <span className="badge" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800, fontSize: '11px' }}>
+                {stats.pendingSetup}
+              </span>
             </div>
-            <span className="badge" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800, fontSize: '11px' }}>
-              {stats.pmgSpecialists}
-            </span>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Newly created staff awaiting first-time password setup.
+            </p>
           </div>
-          <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
-            Retail branch portal for replenishment requests, scan-in, and local stock.
-          </p>
-        </div>
 
+          <div
+            onClick={() => setStatusFilter(prev => prev === 'INACTIVE' ? 'ALL' : 'INACTIVE')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #ef4444',
+              background: statusFilter === 'INACTIVE' ? '#fef2f2' : '#ffffff',
+              borderColor: statusFilter === 'INACTIVE' ? '#ef4444' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: statusFilter === 'INACTIVE' ? '0 0 0 2px rgba(239, 68, 68, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#fee2e2', borderRadius: '6px', color: '#ef4444' }}>
+                  <UserX size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>Inactive / Suspended</strong>
+              </div>
+              <span className="badge" style={{ background: '#fee2e2', color: '#b91c1c', fontWeight: 800, fontSize: '11px' }}>
+                {stats.inactiveAccounts}
+              </span>
+            </div>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Deactivated branch accounts blocked from signing in.
+            </p>
+          </div>
+        </div>
+      ) : (
         <div
-          onClick={() => setRoleFilter(prev => prev === 'user' ? 'ALL' : 'user')}
-          className="card"
           style={{
-            cursor: 'pointer',
-            borderLeft: '4px solid #10b981',
-            background: roleFilter === 'user' ? '#f0fdf4' : '#ffffff',
-            borderColor: roleFilter === 'user' ? '#10b981' : 'var(--border-light)',
-            padding: '14px 16px',
-            transition: 'all 0.15s ease',
-            boxShadow: roleFilter === 'user' ? '0 0 0 2px rgba(16, 185, 129, 0.2)' : 'var(--shadow-sm)'
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+            gap: '12px',
+            marginBottom: '18px'
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-              <div style={{ padding: '5px', background: '#dcfce7', borderRadius: '6px', color: '#10b981' }}>
-                <Eye size={16} />
+          <div
+            onClick={() => setRoleFilter(prev => prev === 'superadmin' ? 'ALL' : 'superadmin')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #0284c7',
+              background: roleFilter === 'superadmin' ? '#f0f9ff' : '#ffffff',
+              borderColor: roleFilter === 'superadmin' ? '#0284c7' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: roleFilter === 'superadmin' ? '0 0 0 2px rgba(2, 132, 199, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#e0f2fe', borderRadius: '6px', color: '#0284c7' }}>
+                  <ShieldCheck size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>1. Superadmin</strong>
               </div>
-              <strong style={{ fontSize: '13px', color: '#0f172a' }}>4. View &amp; Export</strong>
+              <span className="badge" style={{ background: '#e0f2fe', color: '#0369a1', fontWeight: 800, fontSize: '11px' }}>
+                {stats.superadmins}
+              </span>
             </div>
-            <span className="badge" style={{ background: '#dcfce7', color: '#047857', fontWeight: 800, fontSize: '11px' }}>
-              {stats.standardUsers}
-            </span>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Master governance across models, physical inventory, logs, and security.
+            </p>
           </div>
-          <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
-            Read-only analytics and corporate XLSX export for Forecasting and Reports.
-          </p>
+
+          <div
+            onClick={() => setRoleFilter(prev => prev === 'admin' ? 'ALL' : 'admin')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #8b5cf6',
+              background: roleFilter === 'admin' ? '#faf5ff' : '#ffffff',
+              borderColor: roleFilter === 'admin' ? '#8b5cf6' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: roleFilter === 'admin' ? '0 0 0 2px rgba(139, 92, 246, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#ede9fe', borderRadius: '6px', color: '#8b5cf6' }}>
+                  <Sliders size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>2. Admin</strong>
+              </div>
+              <span className="badge" style={{ background: '#ede9fe', color: '#6d28d9', fontWeight: 800, fontSize: '11px' }}>
+                {stats.admins}
+              </span>
+            </div>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Operations planning lead with customizable module permissions.
+            </p>
+          </div>
+
+          <div
+            onClick={() => setRoleFilter(prev => prev === 'site_supervisor' ? 'ALL' : 'site_supervisor')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #4f46e5',
+              background: roleFilter === 'site_supervisor' ? '#eef2ff' : '#ffffff',
+              borderColor: roleFilter === 'site_supervisor' ? '#4f46e5' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: roleFilter === 'site_supervisor' ? '0 0 0 2px rgba(79, 70, 229, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#e0e7ff', borderRadius: '6px', color: '#4f46e5' }}>
+                  <Users size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>3. Site Supervisor</strong>
+              </div>
+              <span className="badge" style={{ background: '#e0e7ff', color: '#3730a3', fontWeight: 800, fontSize: '11px' }}>
+                {stats.siteSupervisors}
+              </span>
+            </div>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Branch lead with full PMG portal plus local PMG team management.
+            </p>
+          </div>
+
+          <div
+            onClick={() => setRoleFilter(prev => prev === 'parts_management' ? 'ALL' : 'parts_management')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #d97706',
+              background: roleFilter === 'parts_management' ? '#fffbeb' : '#ffffff',
+              borderColor: roleFilter === 'parts_management' ? '#d97706' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: roleFilter === 'parts_management' ? '0 0 0 2px rgba(217, 119, 6, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#fef3c7', borderRadius: '6px', color: '#d97706' }}>
+                  <Package size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>4. PMG Specialist</strong>
+              </div>
+              <span className="badge" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800, fontSize: '11px' }}>
+                {stats.pmgSpecialists}
+              </span>
+            </div>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Retail branch portal for replenishment requests, scan-in, and local stock.
+            </p>
+          </div>
+
+          <div
+            onClick={() => setRoleFilter(prev => prev === 'user' ? 'ALL' : 'user')}
+            className="card"
+            style={{
+              cursor: 'pointer',
+              borderLeft: '4px solid #10b981',
+              background: roleFilter === 'user' ? '#f0fdf4' : '#ffffff',
+              borderColor: roleFilter === 'user' ? '#10b981' : 'var(--border-light)',
+              padding: '14px 16px',
+              transition: 'all 0.15s ease',
+              boxShadow: roleFilter === 'user' ? '0 0 0 2px rgba(16, 185, 129, 0.2)' : 'var(--shadow-sm)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <div style={{ padding: '5px', background: '#dcfce7', borderRadius: '6px', color: '#10b981' }}>
+                  <Eye size={16} />
+                </div>
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>5. View &amp; Export</strong>
+              </div>
+              <span className="badge" style={{ background: '#dcfce7', color: '#047857', fontWeight: 800, fontSize: '11px' }}>
+                {stats.standardUsers}
+              </span>
+            </div>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.35 }}>
+              Read-only analytics and corporate XLSX export for Forecasting and Reports.
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main Staff Accounts Card with Unified Horizontal Filter Bar */}
       <div className="card" style={{ padding: 0, overflow: 'hidden', marginBottom: '24px', boxShadow: 'var(--shadow-sm)' }}>
@@ -741,32 +992,56 @@ export default function UserAccessManagement() {
 
           {/* Inline Filter Selects in one horizontal row */}
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <select
-              className="form-select"
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-              style={{ height: '36px', fontSize: '12px', padding: '0 24px 0 10px', width: 'auto', minWidth: '120px', margin: 0, display: 'inline-block' }}
-            >
-              <option value="ALL">All Roles</option>
-              <option value="superadmin">Superadmin</option>
-              <option value="admin">Admin</option>
-              <option value="parts_management">PMG Specialist</option>
-              <option value="user">User (View Only)</option>
-            </select>
+            {isSiteSupervisor ? (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  height: '36px',
+                  padding: '0 12px',
+                  borderRadius: '6px',
+                  background: '#eef2ff',
+                  border: '1px solid #c7d2fe',
+                  color: '#3730a3',
+                  fontSize: '12px',
+                  fontWeight: 700
+                }}
+              >
+                <MapPin size={13} color="#4f46e5" />
+                <span>Branch Scope: {supervisorSite?.code || 'Assigned Site'}</span>
+              </div>
+            ) : (
+              <>
+                <select
+                  className="form-select"
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value)}
+                  style={{ height: '36px', fontSize: '12px', padding: '0 24px 0 10px', width: 'auto', minWidth: '120px', margin: 0, display: 'inline-block' }}
+                >
+                  <option value="ALL">All Roles</option>
+                  <option value="superadmin">Superadmin</option>
+                  <option value="admin">Admin</option>
+                  <option value="site_supervisor">Site Supervisor</option>
+                  <option value="parts_management">PMG Specialist</option>
+                  <option value="user">User (View Only)</option>
+                </select>
 
-            <select
-              className="form-select"
-              value={siteFilter}
-              onChange={(e) => setSiteFilter(e.target.value)}
-              style={{ height: '36px', fontSize: '12px', padding: '0 24px 0 10px', width: 'auto', minWidth: '135px', margin: 0, display: 'inline-block' }}
-            >
-              <option value="ALL">All Locations</option>
-              {sites.map(s => (
-                <option key={s.id || s.code} value={s.id}>
-                  {s.code} ({s.name})
-                </option>
-              ))}
-            </select>
+                <select
+                  className="form-select"
+                  value={siteFilter}
+                  onChange={(e) => setSiteFilter(e.target.value)}
+                  style={{ height: '36px', fontSize: '12px', padding: '0 24px 0 10px', width: 'auto', minWidth: '135px', margin: 0, display: 'inline-block' }}
+                >
+                  <option value="ALL">All Locations</option>
+                  {sites.map(s => (
+                    <option key={s.id || s.code} value={s.id}>
+                      {s.code} ({s.name})
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
 
             <select
               className="form-select"
@@ -777,16 +1052,17 @@ export default function UserAccessManagement() {
               <option value="role_hierarchy">Sort: Role Hierarchy</option>
               <option value="name_asc">Sort: Name (A to Z)</option>
               <option value="name_desc">Sort: Name (Z to A)</option>
-              <option value="site">Sort: Location</option>
+              {!isSiteSupervisor && <option value="site">Sort: Location</option>}
               <option value="status">Sort: Status</option>
             </select>
 
-            {(roleFilter !== 'ALL' || siteFilter !== 'ALL' || searchQuery) && (
+            {(roleFilter !== 'ALL' || siteFilter !== 'ALL' || statusFilter !== 'ALL' || searchQuery) && (
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => {
                   setRoleFilter('ALL');
                   setSiteFilter('ALL');
+                  setStatusFilter('ALL');
                   setSearchQuery('');
                   setSortKey('role_hierarchy');
                 }}
@@ -812,8 +1088,9 @@ export default function UserAccessManagement() {
           }}
         >
           <div>
-            Showing <strong>{filteredUsers.length}</strong> of <strong>{usersList.length}</strong> registered staff accounts
+            Showing <strong>{filteredUsers.length}</strong> of <strong>{scopedUsersList.length}</strong> {isSiteSupervisor ? `branch staff accounts (${supervisorSite?.code || 'Site'})` : 'registered staff accounts'}
             {roleFilter !== 'ALL' && <span style={{ marginLeft: '4px', fontWeight: 600, color: '#0284c7' }}>({roleFilter.toUpperCase()})</span>}
+            {statusFilter !== 'ALL' && <span style={{ marginLeft: '4px', fontWeight: 600, color: '#4f46e5' }}>({statusFilter})</span>}
           </div>
         </div>
 
@@ -849,8 +1126,11 @@ export default function UserAccessManagement() {
                   const isSuper = user.role === 'superadmin';
                   const isSelf = user.id === currentUser?.id || user.email?.toLowerCase() === currentUser?.email?.toLowerCase();
                   const siteObj = resolveSite(user.siteId || user.site_id || user.siteCode, sites);
-                  const canEditFull = isSuperadmin;
-                  const canEditPosition = isSuperadmin || (isAdmin && user.role === 'user');
+                  const canSupervisorManageRow = isSiteSupervisor && !isSelf && user.role === 'parts_management' && isSameBranchAsSupervisor(user);
+                  const canAdminManageRow = isAdmin && !isSelf && (user.role === 'site_supervisor' || user.role === 'parts_management' || user.role === 'user');
+                  const canEditFull = isSuperadmin || canSupervisorManageRow || canAdminManageRow;
+                  const canEditPosition = isSuperadmin || canSupervisorManageRow || canAdminManageRow;
+                  const canToggleOrDelete = (isSuperadmin || canSupervisorManageRow) && !isSelf;
                   const roleStyle = getRoleBadgeStyle(user.role);
 
                   return (
@@ -980,10 +1260,10 @@ export default function UserAccessManagement() {
                             ) : (
                               <>
                                 <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#334155' }}>
-                                  {siteObj.code || (user.role === 'parts_management' ? 'Unassigned' : 'DC-MDC')}
+                                  {siteObj.code || (isBranchPortalRole(user.role) ? 'Unassigned' : 'DC-MDC')}
                                 </div>
                                 <div style={{ fontSize: '10.5px', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '170px' }}>
-                                  {siteObj.name || (user.role === 'parts_management' ? 'Pending Branch Setup' : 'MobileCare Central DC')}
+                                  {siteObj.name || (isBranchPortalRole(user.role) ? 'Pending Branch Setup' : 'MobileCare Central DC')}
                                 </div>
                               </>
                             )}
@@ -1127,7 +1407,7 @@ export default function UserAccessManagement() {
                             </button>
                           ) : null}
 
-                          {isSuperadmin && !isSelf && (
+                          {canToggleOrDelete && (
                             <>
                               <button
                                 className={`btn btn-sm ${user.isActive !== false ? 'btn-secondary' : 'btn-primary'}`}
@@ -1292,10 +1572,14 @@ export default function UserAccessManagement() {
                 </div>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#0f172a' }}>
-                    {editingUser ? 'Edit User Profile & Access' : 'Create New Staff Account'}
+                    {isSiteSupervisor
+                      ? (editingUser ? 'Edit Branch PMG Account' : 'Add Branch PMG Specialist')
+                      : (editingUser ? 'Edit User Profile & Access' : 'Create New Staff Account')}
                   </h3>
                   <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#64748b' }}>
-                    {editingUser ? 'Update credentials, site assignment, and role permissions.' : 'Provision identity, security role, and branch location in PostgreSQL.'}
+                    {isSiteSupervisor
+                      ? `Manage Parts Management (PMG) staff assigned to ${supervisorSite?.code || 'your branch'}.`
+                      : (editingUser ? 'Update credentials, site assignment, and role permissions.' : 'Provision identity, security role, and branch location for this staff account.')}
                   </p>
                 </div>
               </div>
@@ -1361,38 +1645,69 @@ export default function UserAccessManagement() {
                   <Shield size={12} color="#0284c7" />
                   <span>Security Role</span>
                 </label>
-                <div className="modal-form-grid-2" style={{ gap: '8px' }}>
-                  {ROLE_OPTIONS.map(opt => {
-                    const isSelected = form.role === opt.value;
-                    return (
-                      <div
-                        key={opt.value}
-                        onClick={() => handleRoleChangeInForm(opt.value)}
-                        style={{
-                          padding: '8px 10px',
-                          borderRadius: '8px',
-                          border: isSelected ? '2px solid #0284c7' : '1px solid #e2e8f0',
-                          background: isSelected ? '#f0f9ff' : '#ffffff',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <span style={{ fontWeight: 700, fontSize: '12px', color: isSelected ? '#0284c7' : '#0f172a' }}>
-                            {opt.label}
-                          </span>
-                          {isSelected && <CheckCircle2 size={13} color="#0284c7" />}
-                        </div>
-                        <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '2px', lineHeight: 1.25 }}>
-                          {opt.value === 'superadmin' && 'Full governance access'}
-                          {opt.value === 'admin' && 'Operational lead controls'}
-                          {opt.value === 'parts_management' && 'Site parts requests & stock'}
-                          {opt.value === 'user' && 'View-only demand & export'}
-                        </div>
+                {isSiteSupervisor ? (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1.5px solid #fde68a',
+                      background: '#fffbeb',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px'
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '12.5px', color: '#b45309' }}>
+                        Parts Management (PMG)
                       </div>
-                    );
-                  })}
-                </div>
+                      <div style={{ fontSize: '11px', color: '#92400e', marginTop: '2px' }}>
+                        Locked to PMG Specialist role under Site Supervisor branch permissions.
+                      </div>
+                    </div>
+                    <Lock size={15} color="#d97706" />
+                  </div>
+                ) : (
+                  <div className="modal-form-grid-2" style={{ gap: '8px' }}>
+                    {ROLE_OPTIONS
+                      .filter(opt => isSuperadmin || (opt.value !== 'superadmin' && opt.value !== 'admin'))
+                      .map(opt => {
+                        const isSelected = form.role === opt.value;
+                        const isSupOpt = opt.value === 'site_supervisor';
+                        const activeColor = isSupOpt ? '#4f46e5' : '#0284c7';
+                        const activeBg = isSupOpt ? '#eef2ff' : '#f0f9ff';
+                        return (
+                          <div
+                            key={opt.value}
+                            onClick={() => handleRoleChangeInForm(opt.value)}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: '8px',
+                              border: isSelected ? `2px solid ${activeColor}` : '1px solid #e2e8f0',
+                              background: isSelected ? activeBg : '#ffffff',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ fontWeight: 700, fontSize: '12px', color: isSelected ? activeColor : '#0f172a' }}>
+                                {opt.label}
+                              </span>
+                              {isSelected && <CheckCircle2 size={13} color={activeColor} />}
+                            </div>
+                            <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '2px', lineHeight: 1.25 }}>
+                              {opt.value === 'superadmin' && 'Full governance access'}
+                              {opt.value === 'admin' && 'Operational lead controls'}
+                              {opt.value === 'site_supervisor' && 'Branch PMG & local team oversight'}
+                              {opt.value === 'parts_management' && 'Site parts requests & stock'}
+                              {opt.value === 'user' && 'View-only demand & export'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
 
               {/* Row 3: Role Position */}
@@ -1437,31 +1752,63 @@ export default function UserAccessManagement() {
                 <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 700 }}>
                   <MapPin size={12} color="#0284c7" />
                   <span>Assigned Location / Service Branch</span>
-                  {form.role === 'parts_management' && (
+                  {isBranchPortalRole(form.role) && !isSiteSupervisor && (
                     <span style={{ color: '#ef4444', fontSize: '10.5px', fontWeight: 600, marginLeft: '4px' }}>* Branch Required (DC Restricted)</span>
                   )}
                 </label>
-                <select
-                  className="form-select"
-                  value={form.siteId}
-                  onChange={(e) => setForm(prev => ({ ...prev, siteId: e.target.value }))}
-                >
-                  {form.role === 'parts_management' && !form.siteId && (
-                    <option value="" disabled>-- Select an ASP Service Branch --</option>
-                  )}
-                  {sites.map(s => {
-                    const isDcRestricted = form.role === 'parts_management' && s.is_dc;
-                    return (
-                      <option key={s.id || s.code} value={s.id} disabled={isDcRestricted}>
-                        {s.code} - {s.name} {s.is_dc ? (isDcRestricted ? '(Central DC - Restricted for PMG)' : '(Central DC)') : ''}
-                      </option>
-                    );
-                  })}
-                </select>
-                {form.role === 'parts_management' && (
-                  <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '4px' }}>
-                    Parts Management accounts are isolated to their designated ASP branch with serial privacy.
+                {isSiteSupervisor ? (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1.5px solid #c7d2fe',
+                      background: '#eef2ff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px'
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '12.5px', color: '#3730a3' }}>
+                        {supervisorSite?.code || 'Assigned Branch'} — {supervisorSite?.name || 'Service Branch'}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: '#4f46e5', marginTop: '2px' }}>
+                        Locked to your assigned service branch. Cross-branch provisioning is restricted.
+                      </div>
+                    </div>
+                    <Lock size={15} color="#4f46e5" />
                   </div>
+                ) : (
+                  <>
+                    <select
+                      className="form-select"
+                      value={form.siteId}
+                      onChange={(e) => setForm(prev => ({ ...prev, siteId: e.target.value }))}
+                    >
+                      {isBranchPortalRole(form.role) && !form.siteId && (
+                        <option value="" disabled>-- Select an ASP Service Branch --</option>
+                      )}
+                      {sites.map(s => {
+                        const isDcRestricted = isBranchPortalRole(form.role) && s.is_dc;
+                        return (
+                          <option key={s.id || s.code} value={s.id} disabled={isDcRestricted}>
+                            {s.code} - {s.name} {s.is_dc ? (isDcRestricted ? '(Central DC - Restricted for Branch Roles)' : '(Central DC)') : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {form.role === 'parts_management' && (
+                      <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '4px' }}>
+                        Parts Management accounts are isolated to their designated ASP branch with serial privacy.
+                      </div>
+                    )}
+                    {form.role === 'site_supervisor' && (
+                      <div style={{ fontSize: '10.5px', color: '#4f46e5', marginTop: '4px', fontWeight: 500 }}>
+                        Site Supervisors get the full PMG portal plus permission to create, edit, reset passwords, and manage PMG accounts assigned to this branch.
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1864,7 +2211,7 @@ export default function UserAccessManagement() {
               <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>Delete User Account</h3>
             </div>
             <p style={{ fontSize: '12.5px', color: '#64748b', marginBottom: '16px', lineHeight: 1.4 }}>
-              Are you sure you want to permanently delete <strong>{deletingUser.fullName}</strong> ({deletingUser.email}) from PostgreSQL?
+              Are you sure you want to permanently delete <strong>{deletingUser.fullName}</strong> ({deletingUser.email}) from the system?
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary" onClick={closeModals} disabled={isDeletingSubmitting}>

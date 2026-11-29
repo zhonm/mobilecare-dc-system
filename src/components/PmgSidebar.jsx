@@ -11,7 +11,9 @@ import {
   MessageSquare,
   ChevronRight,
   Building2,
-  PackageCheck
+  PackageCheck,
+  RefreshCw,
+  Users
 } from 'lucide-react';
 
 export default function PmgSidebar() {
@@ -23,6 +25,7 @@ export default function PmgSidebar() {
     currentUser,
     signOut,
     sites = [],
+    usersList = [],
     partsRequests = [],
     getStockOnHandForSite,
     inventoryUnits = [],
@@ -59,6 +62,21 @@ export default function PmgSidebar() {
   }, [partsRequests, userSite, currentUser?.id]);
 
   const pendingCount = branchRequests.filter(r => r.status === 'pending').length;
+
+  const isSiteSupervisor = currentUser?.role === 'site_supervisor';
+
+  // Count of PMG Specialist accounts assigned to this Site Supervisor's branch
+  const branchPmgCount = useMemo(() => {
+    if (!isSiteSupervisor) return 0;
+    const mySiteId = String(userSite?.id || '').trim().toLowerCase();
+    const mySiteCode = String(userSite?.code || '').trim().toLowerCase();
+    return (usersList || []).filter(u => {
+      if (u.role !== 'parts_management') return false;
+      const uSiteId = String(u.siteId || u.site_id || '').trim().toLowerCase();
+      const uSiteCode = String(u.siteCode || u.site_code || '').trim().toLowerCase();
+      return (mySiteId && uSiteId === mySiteId) || (mySiteCode && uSiteCode === mySiteCode);
+    }).length;
+  }, [isSiteSupervisor, usersList, userSite]);
 
   // PMG Navigation Items with rich subtitles and enlarged layout
   const pmgNavItems = [
@@ -125,6 +143,23 @@ export default function PmgSidebar() {
       },
       isActive: activeTab === 'multi-site'
     },
+    ...(isSiteSupervisor
+      ? [
+          {
+            id: 'user-access',
+            label: 'Site PMG Team',
+            description: `Manage ${userSite.code || 'branch'} PMG accounts`,
+            section: 'Site Administration',
+            icon: Users,
+            badge: branchPmgCount,
+            badgeColor: '#6366f1',
+            onClick: () => {
+              setActiveTab('user-access');
+            },
+            isActive: activeTab === 'user-access'
+          }
+        ]
+      : []),
     {
       id: 'feedback',
       label: 'Developer Contact',
@@ -138,7 +173,9 @@ export default function PmgSidebar() {
     }
   ];
 
-  const sections = ['Branch Operations', 'Network Visibility', 'Support & Help'];
+  const sections = isSiteSupervisor
+    ? ['Branch Operations', 'Network Visibility', 'Site Administration', 'Support & Help']
+    : ['Branch Operations', 'Network Visibility', 'Support & Help'];
 
   return (
     <>
@@ -163,7 +200,12 @@ export default function PmgSidebar() {
             <div className="sidebar-brand-info">
               <div className="sidebar-brand-title-row">
                 <h2 className="sidebar-brand-title">DC System</h2>
-                <span className="pmg-role-badge">PMG PORTAL</span>
+                <span
+                  className="pmg-role-badge"
+                  style={isSiteSupervisor ? { background: 'linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)', borderColor: '#818cf8' } : undefined}
+                >
+                  {isSiteSupervisor ? 'SUPERVISOR PORTAL' : 'PMG PORTAL'}
+                </span>
               </div>
               <div className="sidebar-company-row">
                 <span className="sidebar-status-dot" title="Live Database Synchronization Active"></span>
@@ -250,8 +292,27 @@ export default function PmgSidebar() {
               <Building2 size={12} />
               <span>{userSite.code || 'BRANCH'} STATION</span>
             </div>
-            <div className="pmg-station-status" style={{ color: isAutoRefreshing ? '#38bdf8' : '#10b981' }}>
-              <span className={`status-dot ${isAutoRefreshing ? 'dot-blue' : 'dot-green'}`} />
+            <div
+              className="pmg-station-status"
+              style={
+                isAutoRefreshing
+                  ? {
+                      color: '#ffffff',
+                      background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      fontWeight: 700,
+                      fontSize: '10.5px',
+                      boxShadow: '0 0 10px rgba(56, 189, 248, 0.35)'
+                    }
+                  : { color: '#10b981' }
+              }
+            >
+              {isAutoRefreshing ? (
+                <RefreshCw size={10} className="spin" />
+              ) : (
+                <span className="status-dot dot-green" />
+              )}
               <span>{isAutoRefreshing ? 'Syncing...' : 'Connected'}</span>
             </div>
           </div>
@@ -282,7 +343,14 @@ export default function PmgSidebar() {
         <div className="sidebar-footer pmg-sidebar-footer">
           <div className="user-profile-card">
             <div className="user-avatar-wrapper">
-              <div className="user-avatar" style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)' }}>
+              <div
+                className="user-avatar"
+                style={{
+                  background: isSiteSupervisor
+                    ? 'linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)'
+                    : 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)'
+                }}
+              >
                 <ShieldCheck size={18} color="#ffffff" />
               </div>
               <span className="user-online-ring"></span>
@@ -292,12 +360,15 @@ export default function PmgSidebar() {
               <h4 title={currentUser?.fullName || 'User'}>
                 {currentUser?.fullName || 'User'}
               </h4>
-              <div className="user-role-position" title={currentUser?.rolePosition || 'Parts Management Specialist'}>
-                {currentUser?.rolePosition || 'Parts Management Specialist'}
+              <div className="user-role-position" title={currentUser?.rolePosition || (isSiteSupervisor ? 'Site Supervisor' : 'Parts Management Specialist')}>
+                {currentUser?.rolePosition || (isSiteSupervisor ? 'Site Supervisor' : 'Parts Management Specialist')}
               </div>
               <div className="user-tags-row">
-                <span className="user-role-badge user-role-pmg">
-                  PMG SPECIALIST
+                <span
+                  className="user-role-badge user-role-pmg"
+                  style={isSiteSupervisor ? { background: 'rgba(99, 102, 241, 0.22)', color: '#c7d2fe', borderColor: 'rgba(129, 140, 248, 0.45)' } : undefined}
+                >
+                  {isSiteSupervisor ? 'SITE SUPERVISOR' : 'PMG SPECIALIST'}
                 </span>
                 <span className="user-site-code">
                   <span className="user-dot-sep">•</span>

@@ -2,12 +2,30 @@ export const ROLE_PRESETS = {
   superadmin: ['dashboard', 'import', 'forecast', 'orders', 'scan-in', 'intake-records', 'allocation', 'scan-out', 'shipments', 'site-transfers-fifo', 'dc-stock-monitoring', 'forecast-reports', 'audit', 'settings', 'user-access', 'request-parts', 'all-stocks', 'multi-site', 'consumables-tools', 'consumables-receiving', 'consumables-shipping', 'consumables-history', 'feedback', 'drive-hub'],
   admin: ['dashboard', 'forecast', 'allocation', 'scan-in', 'intake-records', 'scan-out', 'shipments', 'site-transfers-fifo', 'dc-stock-monitoring', 'forecast-reports', 'orders', 'audit', 'request-parts', 'multi-site', 'consumables-tools', 'consumables-receiving', 'consumables-shipping', 'consumables-history', 'feedback'],
   user: ['dashboard', 'forecast', 'allocation', 'forecast-reports', 'site-transfers-fifo', 'dc-stock-monitoring', 'orders', 'audit', 'consumables-tools', 'consumables-history', 'feedback'],
+  site_supervisor: ['request-parts', 'scan-in', 'multi-site', 'consumables-tools', 'consumables-receiving', 'consumables-shipping', 'consumables-history', 'user-access', 'feedback'],
   parts_management: ['request-parts', 'scan-in', 'multi-site', 'consumables-tools', 'consumables-receiving', 'consumables-shipping', 'consumables-history', 'feedback'],
   // Legacy aliases
   warehouse_staff: ['dashboard', 'scan-in', 'intake-records', 'allocation', 'scan-out', 'shipments', 'site-transfers-fifo', 'dc-stock-monitoring', 'forecast-reports', 'request-parts', 'multi-site', 'consumables-tools', 'consumables-receiving', 'consumables-shipping', 'consumables-history', 'feedback'],
   site_staff: ['request-parts', 'scan-in', 'multi-site', 'dashboard', 'forecast', 'allocation', 'shipments', 'site-transfers-fifo', 'dc-stock-monitoring', 'forecast-reports', 'consumables-tools', 'consumables-history', 'feedback'],
   management_viewer: ['dashboard', 'forecast', 'allocation', 'site-transfers-fifo', 'dc-stock-monitoring', 'forecast-reports', 'audit', 'consumables-tools', 'consumables-history', 'feedback']
 };
+
+/**
+ * Returns true if the role or user object is a Site Supervisor.
+ */
+export function isSiteSupervisorRole(roleOrUser) {
+  const r = typeof roleOrUser === 'string' ? roleOrUser : roleOrUser?.role;
+  return String(r || '').trim().toLowerCase() === 'site_supervisor';
+}
+
+/**
+ * Returns true if the role or user object operates inside the branch-scoped PMG / Site Supervisor portal.
+ */
+export function isBranchPortalRole(roleOrUser) {
+  const r = typeof roleOrUser === 'string' ? roleOrUser : roleOrUser?.role;
+  const clean = String(r || '').trim().toLowerCase();
+  return clean === 'parts_management' || clean === 'site_supervisor';
+}
 
 /**
  * Modules that newly rolled out for all existing admin accounts unless
@@ -97,6 +115,11 @@ export const ROLE_OPTIONS = [
     description: 'Operational administrator. Manages intake operations, allocations, shipments, and edits staff role positions.'
   },
   {
+    value: 'site_supervisor',
+    label: 'Site Supervisor',
+    description: 'Branch supervisor with full PMG operational access plus authority to create, manage, activate/deactivate, and reset passwords for PMG staff assigned to their designated site.'
+  },
+  {
     value: 'parts_management',
     label: 'Parts Management (PMG)',
     description: 'Site-restricted parts request management, branch scan-in (manual & bulk XLSX/CSV), and multi-site inventory visibility with serial privacy.'
@@ -112,6 +135,7 @@ export const getDefaultRolePosition = (role) => {
   switch (role) {
     case 'superadmin': return 'Parts Management Specialist';
     case 'admin': return 'Distribution Operations Lead';
+    case 'site_supervisor': return 'Site Supervisor';
     case 'parts_management': return 'Parts Management Specialist';
     case 'user': return 'Warehouse Operations Specialist';
     default: return 'Parts Management Specialist';
@@ -206,8 +230,9 @@ export function sortUsersDeterministically(users = []) {
   const roleRank = {
     superadmin: 1,
     admin: 2,
-    parts_management: 3,
-    user: 4
+    site_supervisor: 3,
+    parts_management: 4,
+    user: 5
   };
   return [...users].sort((a, b) => {
     // 1. Role hierarchy (Superadmin first, then Admin, PMG, User)

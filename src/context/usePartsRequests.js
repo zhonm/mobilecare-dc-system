@@ -1759,7 +1759,7 @@ export function usePartsRequests({
     const cleanSerial = String(serialNumber || '').trim().toUpperCase();
     if (!cleanSerial) return { success: false, error: 'Missing serial' };
 
-    const isPmgUser = currentUser?.role === 'parts_management';
+    const isPmgUser = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
     const isAdmin = currentUser?.role === 'superadmin' || currentUser?.role === 'SUPERADMIN' || currentUser?.role === 'admin' || currentUser?.isSuperAdmin;
     if (isPmgUser && !isAdmin) {
       showToast?.('Permission denied: Only administrators can restore or revert used parts.', 'error');
@@ -2007,7 +2007,7 @@ export function usePartsRequests({
     const cleanSerial = String(serialNumber || '').trim().toUpperCase();
     if (!cleanSerial) return { success: false, error: 'Missing serial' };
 
-    const isPmgUser = currentUser?.role === 'parts_management';
+    const isPmgUser = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
     const isAdmin = currentUser?.role === 'superadmin' || currentUser?.role === 'SUPERADMIN' || currentUser?.role === 'admin' || currentUser?.isSuperAdmin;
     if (isPmgUser && !isAdmin) {
       showToast?.('Permission denied: Only administrators can restore parts.', 'error');
@@ -2216,7 +2216,7 @@ export function usePartsRequests({
     const cleanSerial = String(serialNumber || '').trim().toUpperCase();
     if (!cleanSerial) return { success: false, error: 'Missing serial' };
 
-    const isPmgUser = currentUser?.role === 'parts_management';
+    const isPmgUser = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
     const isAdmin = currentUser?.role === 'superadmin' || currentUser?.role === 'SUPERADMIN' || currentUser?.role === 'admin' || currentUser?.isSuperAdmin;
     if (isPmgUser && !isAdmin) {
       showToast?.('Permission denied: Only administrators can restore parts.', 'error');

@@ -100,7 +100,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
   const onNavigateTab = propNavigateTab || setActiveTab;
 
-  const isPmgUser = currentUser?.role === 'parts_management';
+  const isPmgUser = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
   const isSuperadmin = currentUser?.role === 'SUPERADMIN' || currentUser?.role === 'superadmin';
 
   // Top Segmented Tab:

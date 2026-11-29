@@ -131,6 +131,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
   const isPmgOrSupervisor = Boolean(
     !isDcAdmin && (
       roleNorm === 'parts_management' ||
+      roleNorm === 'site_supervisor' ||
       roleNorm === 'pmg' ||
       roleNorm === 'supervisor' ||
       positionNorm.includes('supervisor') ||

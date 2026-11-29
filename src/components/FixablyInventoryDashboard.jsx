@@ -81,7 +81,7 @@ export default function FixablyInventoryDashboard({
 }) {
   const effectiveInventoryUnits = inventoryUnits?.length ? inventoryUnits : _inventoryUnits;
   const isSuperadmin = Boolean(currentUser?.role === 'superadmin' || currentUser?.role === 'SUPERADMIN' || currentUser?.isSuperAdmin);
-  const isPmgUser = currentUser?.role === 'parts_management';
+  const isPmgUser = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
 
   // Resolve user assigned branch
   const userAssignedSite = useMemo(() => {
