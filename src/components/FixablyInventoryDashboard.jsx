@@ -624,13 +624,13 @@ export default function FixablyInventoryDashboard({
           }
         }
 
-        // 2. Concurrently fetch local cached snapshot and Supabase Cloud record
-        let [cached, cloudResult] = await Promise.all([
+        // 2. Probe lightweight cloud updated_at header alongside local IndexedDB cache first (~80 bytes vs 2 MB)
+        let [cached, headerProbe] = await Promise.all([
           dbStorage.getItem('mdc_fixably_snapshot').catch(() => null),
           supabase
             ? supabase
                 .from('saved_records')
-                .select('*')
+                .select('id, updated_at, notes')
                 .eq('id', 'master_fixably_inventory_snapshot')
                 .maybeSingle()
                 .catch(() => ({ data: null, error: null }))
@@ -657,6 +657,32 @@ export default function FixablyInventoryDashboard({
             if (rawLocal) cached = JSON.parse(rawLocal);
           } catch (e) {}
         }
+
+        const localProbeTs = cached?.timestamp || (() => {
+          try {
+            return localStorage.getItem('mdc_fixably_snapshot_timestamp') || localStorage.getItem('mdc_fixably_updated_at') || '';
+          } catch {
+            return '';
+          }
+        })();
+        const localProbeMs = localProbeTs ? new Date(localProbeTs).getTime() : 0;
+        const remoteProbeMs = headerProbe?.data?.updated_at ? new Date(headerProbe.data.updated_at).getTime() : 0;
+        const hasCachedItems = Boolean(cached && Array.isArray(cached.items) && cached.items.length > 0);
+        const needsFullCloudSnap = Boolean(
+          supabase &&
+          headerProbe?.data &&
+          headerProbe.data.notes !== '__CLEARED__' &&
+          (!hasCachedItems || (remoteProbeMs > 0 && remoteProbeMs > localProbeMs))
+        );
+
+        const cloudResult = needsFullCloudSnap
+          ? await supabase
+              .from('saved_records')
+              .select('*')
+              .eq('id', 'master_fixably_inventory_snapshot')
+              .maybeSingle()
+              .catch(() => ({ data: null, error: null }))
+          : { data: null, error: null };
 
         const cloudRec = cloudResult?.data;
         const cloudSnapData = cloudRec?.snapshot_data;

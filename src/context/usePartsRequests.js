@@ -124,12 +124,19 @@ export function usePartsRequests({
     }
   }, [currentUser, isFulfillmentUser, persistPartsRequests]);
 
-  // Initial fetch on mount or user change only (isolated from parts/sites mutations)
+  // Initial fallback fetch only if useCloudSync has not already hydrated parts_requests
   useEffect(() => {
-    if (currentUser?.id) {
-      fetchPartsRequests();
-    }
-  }, [currentUser?.id, currentUser?.siteId, fetchPartsRequests]);
+    if (!currentUser?.id) return;
+    const timer = setTimeout(() => {
+      // useCloudSync already fetches parts_requests on mount and maintains realtime postgres_changes;
+      // only run fallback fetch if local state is still empty after initial hydration window.
+      if (!Array.isArray(partsRequests) || partsRequests.length === 0) {
+        fetchPartsRequests();
+      }
+    }, 2500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, currentUser?.siteId]);
 
   // 2. Submit New Parts Request (Atomic SECURITY DEFINER RPC with offline fallback)
   const submitPartsRequest = async ({

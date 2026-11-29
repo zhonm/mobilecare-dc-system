@@ -193,10 +193,29 @@ export function useCloudSync({
       inventoryUnits,
       _shipments,
       _dcIntakeRecords,
+      _fixablySnapshot,
+      _forecastingModel,
+      _usersList,
+      activePackingStations,
       masterlistData,
       activePeriod
     };
-  }, [currentUser, categories, sites, parts, allocations, forecastItems, inventoryUnits, _shipments, _dcIntakeRecords, masterlistData, activePeriod]);
+  }, [currentUser, categories, sites, parts, allocations, forecastItems, inventoryUnits, _shipments, _dcIntakeRecords, _fixablySnapshot, _forecastingModel, _usersList, activePackingStations, masterlistData, activePeriod]);
+
+  // Non-blocking background localStorage serializer for multi-KB/MB payloads so sync never freezes UI frames
+  const scheduleIdleStorageWrite = useCallback((key, valueOrFactory) => {
+    const flush = () => {
+      try {
+        const val = typeof valueOrFactory === 'function' ? valueOrFactory() : valueOrFactory;
+        localStorage.setItem(key, typeof val === 'string' ? val : JSON.stringify(val));
+      } catch (e) {}
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      window.requestIdleCallback(flush, { timeout: 1200 });
+    } else {
+      setTimeout(flush, 16);
+    }
+  }, []);
 
   // Broadcast event across peers and browser tabs (Site-Isolated with Global Alert Routing)
   const broadcastCloudEvent = useCallback((eventType, payload = {}) => {
@@ -532,9 +551,9 @@ export function useCloudSync({
         return existing.promise;
       }
     } else {
-      // If a full hydration is already in flight (and not forced), reuse it instead of firing duplicate queries
+      // If a full hydration is already in flight, reuse it instead of firing overlapping selective queries
       const existingFull = inFlightHydrationRef.current;
-      if (existingFull && !isForce) {
+      if (existingFull && (!isForce || existingFull.isForce)) {
         return existingFull.promise;
       }
       const existingSelective = inFlightSelectiveRef.current.get(selectiveKey);
@@ -554,6 +573,20 @@ export function useCloudSync({
     const executeHydration = async () => {
     const liveState = liveStateRef.current || {};
     const curUser = liveState.currentUser || currentUser;
+    const categories = liveState.categories ?? [];
+    const sites = liveState.sites ?? [];
+    const parts = liveState.parts ?? [];
+    const allocations = liveState.allocations ?? [];
+    const forecastItems = liveState.forecastItems ?? [];
+    const inventoryUnits = liveState.inventoryUnits ?? [];
+    const _shipments = liveState._shipments ?? [];
+    const _dcIntakeRecords = liveState._dcIntakeRecords ?? [];
+    const _fixablySnapshot = liveState._fixablySnapshot;
+    const _forecastingModel = liveState._forecastingModel;
+    const _usersList = liveState._usersList ?? [];
+    const activePackingStations = liveState.activePackingStations ?? {};
+    const masterlistData = liveState.masterlistData;
+    const activePeriod = liveState.activePeriod;
 
     // Guard: Skip cloud hydration if the current session already crossed the daily reset boundary
     // (e.g., browser tab waking up overnight) so we don't flood cold Postgres right before auto-logout.
@@ -624,9 +657,8 @@ export function useCloudSync({
         }
         if (tbl === 'parts') {
           if (selectiveTables && selectiveTables.includes(tbl)) return true;
-          if (isForce) return true;
-          // Egress defense: Skip routine background polling only once the full merged catalog (4,711 parts) is populated
-          if (Array.isArray(parts) && parts.length >= FULL_MERGED_CATALOG_MIN_PARTS) return false;
+          // Egress defense: Skip routine background polling once the full merged catalog is populated in memory
+          if (!isForce && Array.isArray(parts) && parts.length > 0 && parts.length >= FULL_MERGED_CATALOG_MIN_PARTS) return false;
           return true;
         }
         if (!selectiveTables) return true;
@@ -661,7 +693,9 @@ export function useCloudSync({
         const pageSize = 1000;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
-        if (!isForce && hasValidLocalCache && localInvUpdatedAt) {
+        // Always run the fast (~80-byte) authoritative cloud updated_at + count probe whenever local cache exists,
+        // even on manual/forced refreshes, so unchanged 2,600+ unit datasets resolve in ~40ms instead of multi-second scans.
+        if (hasValidLocalCache && localInvUpdatedAt) {
           try {
             const { data: latestRow, count: totalDbCount, error: probeErr } = await supabase
               .from('inventory_units')
@@ -820,7 +854,99 @@ export function useCloudSync({
         shouldFetch('profiles') ? supabase.from('profiles').select('id, email, full_name, role, role_position, site_id, has_set_password, is_active, is_deleted, created_at, updated_at').order('created_at', { ascending: true }).limit(100) : Promise.resolve({ data: null }),
         shouldFetch('user_page_permissions') ? supabase.from('user_page_permissions').select('*').limit(200) : Promise.resolve({ data: null }),
         shouldFetch('saved_records') ? (async () => {
-          // Egress Defense: PMG branch users fetch metadata registries plus recent shipment manifests for snapshot parity
+          const fetchIncrementalShipments = async () => {
+            const shipCache = shipmentRecordsCacheRef.current;
+            if (shipCache.maxUpdatedAt && shipCache.rowsById.size > 0) {
+              const deltaRes = await supabase
+                .from('saved_records')
+                .select('*')
+                .eq('record_type', 'shipment')
+                .gt('updated_at', shipCache.maxUpdatedAt)
+                .order('updated_at', { ascending: true })
+                .limit(150);
+              if (!deltaRes.error && Array.isArray(deltaRes.data)) {
+                for (const row of deltaRes.data) {
+                  if (row?.id) shipCache.rowsById.set(row.id, row);
+                  if (row?.updated_at && row.updated_at > shipCache.maxUpdatedAt) {
+                    shipCache.maxUpdatedAt = row.updated_at;
+                  }
+                }
+                return { data: Array.from(shipCache.rowsById.values()), error: null };
+              }
+            }
+            const fullRes = await supabase
+              .from('saved_records')
+              .select('*')
+              .eq('record_type', 'shipment')
+              .order('created_at', { ascending: false })
+              .limit(150);
+            if (!fullRes.error && Array.isArray(fullRes.data)) {
+              shipCache.rowsById.clear();
+              let maxTs = null;
+              for (const row of fullRes.data) {
+                if (row?.id) shipCache.rowsById.set(row.id, row);
+                if (row?.updated_at && (!maxTs || row.updated_at > maxTs)) {
+                  maxTs = row.updated_at;
+                }
+              }
+              shipCache.maxUpdatedAt = maxTs;
+            }
+            return fullRes;
+          };
+
+          const fetchChangedDocSet = async (docIds) => {
+            const allCached = docIds.every(id => savedRecordsHeaderCacheRef.current.has(id));
+            if (!allCached && savedRecordsHeaderCacheRef.current.size === 0) {
+              const res = await supabase.from('saved_records').select('*').in('id', docIds);
+              if (!res.error && Array.isArray(res.data)) {
+                res.data.forEach(row => {
+                  if (row?.id) savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
+                });
+              }
+              return res;
+            }
+            const { data: headers, error: hdrErr } = await supabase
+              .from('saved_records')
+              .select('id, updated_at')
+              .in('id', docIds);
+            if (hdrErr || !Array.isArray(headers)) {
+              return supabase.from('saved_records').select('*').in('id', docIds);
+            }
+            const changedIds = [];
+            const headerIds = new Set();
+            for (const h of headers) {
+              headerIds.add(h.id);
+              const cached = savedRecordsHeaderCacheRef.current.get(h.id);
+              if (!cached || cached.updated_at !== h.updated_at) {
+                changedIds.push(h.id);
+              }
+            }
+            if (changedIds.length > 0) {
+              const { data: changedRows, error: chgErr } = await supabase
+                .from('saved_records')
+                .select('*')
+                .in('id', changedIds);
+              if (chgErr) {
+                return supabase.from('saved_records').select('*').in('id', docIds);
+              }
+              (changedRows || []).forEach(row => {
+                if (row?.id) savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
+              });
+            }
+            const merged = [];
+            for (const id of docIds) {
+              if (headerIds.has(id)) {
+                const entry = savedRecordsHeaderCacheRef.current.get(id);
+                if (entry?.row) merged.push(entry.row);
+              } else {
+                savedRecordsHeaderCacheRef.current.delete(id);
+              }
+            }
+            return { data: merged, error: null };
+          };
+
+          // Egress Defense: PMG branch users fetch metadata registries plus incremental shipment manifests
+          // using conditional updated_at header checks so multi-MB registries are NOT re-downloaded when unchanged!
           if (isSiteRestrictedPmg) {
             const PMG_DOC_IDS = [
               'master_supervisor_settings_registry',
@@ -833,15 +959,76 @@ export function useCloudSync({
               'deleted_unit_serials_registry',
               'master_fixably_inventory_snapshot'
             ];
-            const [resPmgDocs, resPmgShipments] = await Promise.all([
-              supabase.from('saved_records').select('*').in('id', PMG_DOC_IDS),
+            const PMG_HEAVY_IDS = [
+              'master_branch_inventory_registry',
+              'master_used_parts_registry',
+              'master_fixably_inventory_snapshot'
+            ];
+            const PMG_LIGHT_IDS = PMG_DOC_IDS.filter(id => !PMG_HEAVY_IDS.includes(id));
+
+            const [resPmgLight, resPmgHeavyHeaders, resPmgShipments] = await Promise.all([
+              fetchChangedDocSet(PMG_LIGHT_IDS),
               supabase.from('saved_records')
-                .select('*')
-                .eq('record_type', 'shipment')
-                .order('created_at', { ascending: false })
-                .limit(200)
+                .select('id, record_type, period_label, period_year, period_month, saved_by_name, notes, updated_at')
+                .in('id', PMG_HEAVY_IDS),
+              fetchIncrementalShipments()
             ]);
-            return { data: [...(resPmgDocs.data || []), ...(resPmgShipments?.data || [])] };
+
+            const pmgRows = [...(resPmgLight.data || [])];
+            const pmgHeavyHeaders = resPmgHeavyHeaders?.data || [];
+
+            await Promise.all(pmgHeavyHeaders.map(async (hdr) => {
+              if (!hdr || hdr.notes === '__CLEARED__') return;
+              if (hdr.id === 'master_branch_inventory_registry') {
+                const localTs = localStorage.getItem('mdc_branch_inventory_updated_at') || await dbStorage.getItem('mdc_branch_inventory_updated_at').catch(() => null);
+                const cachedBranch = await dbStorage.getItem('mdc_branch_inventory_units').catch(() => null);
+                if (!Array.isArray(cachedBranch) || cachedBranch.length === 0 || hdr.updated_at !== localTs) {
+                  const { data: doc } = await supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle();
+                  if (doc) {
+                    pmgRows.push(doc);
+                    if (doc.updated_at) {
+                      try { localStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at); } catch (e) {}
+                      dbStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at).catch(() => {});
+                    }
+                  }
+                } else {
+                  pmgRows.push({ ...hdr, snapshot_data: { units: cachedBranch } });
+                }
+              } else if (hdr.id === 'master_used_parts_registry') {
+                const localTs = localStorage.getItem('mdc_used_parts_registry_updated_at') || await dbStorage.getItem('mdc_used_parts_registry_updated_at').catch(() => null);
+                const cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null);
+                if (!Array.isArray(cachedUsed) || cachedUsed.length === 0 || hdr.updated_at !== localTs) {
+                  const { data: doc } = await withTimeout(
+                    supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
+                    8000,
+                    'pmg_used_parts'
+                  ).catch(() => ({ data: null }));
+                  if (doc) {
+                    pmgRows.push(doc);
+                    if (doc.updated_at) {
+                      try { localStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at); } catch (e) {}
+                      dbStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at).catch(() => {});
+                    }
+                  }
+                } else {
+                  pmgRows.push({ ...hdr, snapshot_data: { records: cachedUsed } });
+                }
+              } else if (hdr.id === 'master_fixably_inventory_snapshot') {
+                const localTs = localStorage.getItem('mdc_fixably_snapshot_timestamp') || localStorage.getItem('mdc_fixably_updated_at');
+                const cachedFix = await dbStorage.getItem('mdc_fixably_snapshot').catch(() => null);
+                const hasLocal = Boolean(cachedFix?.items?.length);
+                const remoteMs = hdr.updated_at ? new Date(hdr.updated_at).getTime() : 0;
+                const localMs = Math.max(localTs ? new Date(localTs).getTime() : 0, cachedFix?.timestamp ? new Date(cachedFix.timestamp).getTime() : 0);
+                if (!hasLocal || (remoteMs > 0 && remoteMs > localMs)) {
+                  const { data: doc } = await supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle();
+                  if (doc) pmgRows.push(doc);
+                } else {
+                  pmgRows.push({ ...hdr, snapshot_data: cachedFix });
+                }
+              }
+            }));
+
+            return { data: [...pmgRows, ...(resPmgShipments?.data || [])] };
           }
 
           const SYSTEM_DOC_IDS = [
@@ -878,95 +1065,7 @@ export function useCloudSync({
           ];
           const LIGHTWEIGHT_SYSTEM_DOC_IDS = SYSTEM_DOC_IDS.filter(id => !HEAVY_DOC_IDS.includes(id));
 
-          const fetchChangedLightweightDocs = async () => {
-            if (isForce || savedRecordsHeaderCacheRef.current.size === 0) {
-              const res = await supabase.from('saved_records').select('*').in('id', LIGHTWEIGHT_SYSTEM_DOC_IDS);
-              if (!res.error && Array.isArray(res.data)) {
-                res.data.forEach(row => {
-                  if (row?.id) savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
-                });
-              }
-              return res;
-            }
-            const { data: headers, error: hdrErr } = await supabase
-              .from('saved_records')
-              .select('id, updated_at')
-              .in('id', LIGHTWEIGHT_SYSTEM_DOC_IDS);
-            if (hdrErr || !Array.isArray(headers)) {
-              return supabase.from('saved_records').select('*').in('id', LIGHTWEIGHT_SYSTEM_DOC_IDS);
-            }
-            const changedIds = [];
-            const headerIds = new Set();
-            for (const h of headers) {
-              headerIds.add(h.id);
-              const cached = savedRecordsHeaderCacheRef.current.get(h.id);
-              if (!cached || cached.updated_at !== h.updated_at) {
-                changedIds.push(h.id);
-              }
-            }
-            if (changedIds.length > 0) {
-              const { data: changedRows, error: chgErr } = await supabase
-                .from('saved_records')
-                .select('*')
-                .in('id', changedIds);
-              if (chgErr) {
-                return supabase.from('saved_records').select('*').in('id', LIGHTWEIGHT_SYSTEM_DOC_IDS);
-              }
-              (changedRows || []).forEach(row => {
-                if (row?.id) savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
-              });
-            }
-            const merged = [];
-            for (const id of LIGHTWEIGHT_SYSTEM_DOC_IDS) {
-              if (headerIds.has(id)) {
-                const entry = savedRecordsHeaderCacheRef.current.get(id);
-                if (entry?.row) merged.push(entry.row);
-              } else {
-                savedRecordsHeaderCacheRef.current.delete(id);
-              }
-            }
-            return { data: merged, error: null };
-          };
-
-          const fetchIncrementalShipments = async () => {
-            const shipCache = shipmentRecordsCacheRef.current;
-            if (!isForce && shipCache.maxUpdatedAt && shipCache.rowsById.size > 0) {
-              const deltaRes = await supabase
-                .from('saved_records')
-                .select('*')
-                .eq('record_type', 'shipment')
-                .gt('updated_at', shipCache.maxUpdatedAt)
-                .order('updated_at', { ascending: true })
-                .limit(150);
-              if (!deltaRes.error && Array.isArray(deltaRes.data)) {
-                for (const row of deltaRes.data) {
-                  if (row?.id) shipCache.rowsById.set(row.id, row);
-                  if (row?.updated_at && row.updated_at > shipCache.maxUpdatedAt) {
-                    shipCache.maxUpdatedAt = row.updated_at;
-                  }
-                }
-                return { data: Array.from(shipCache.rowsById.values()), error: null };
-              }
-            }
-            const fullRes = await supabase
-              .from('saved_records')
-              .select('*')
-              .eq('record_type', 'shipment')
-              .order('created_at', { ascending: false })
-              .limit(200);
-            if (!fullRes.error && Array.isArray(fullRes.data)) {
-              shipCache.rowsById.clear();
-              let maxTs = null;
-              for (const row of fullRes.data) {
-                if (row?.id) shipCache.rowsById.set(row.id, row);
-                if (row?.updated_at && (!maxTs || row.updated_at > maxTs)) {
-                  maxTs = row.updated_at;
-                }
-              }
-              shipCache.maxUpdatedAt = maxTs;
-            }
-            return fullRes;
-          };
+          const fetchChangedLightweightDocs = () => fetchChangedDocSet(LIGHTWEIGHT_SYSTEM_DOC_IDS);
 
           const [resSystem, resHeavyHeaders, resStockHeader, resShipments] = await Promise.all([
             fetchChangedLightweightDocs(),
@@ -998,8 +1097,7 @@ export function useCloudSync({
             }
             const hasLocalLiveState = (Array.isArray(forecastItems) && forecastItems.length > 0) || (Array.isArray(allocations) && allocations.length > 0);
             const isTimestampMismatch = Boolean(remoteLiveHeader.updated_at && remoteLiveHeader.updated_at !== localLiveUpdatedAt);
-            const isTargetedSync = Boolean(selectiveTables && selectiveTables.includes('saved_records'));
-            const needsLiveDownload = (isForce || !hasLocalLiveState || isTimestampMismatch || isTargetedSync) && remoteLiveHeader.notes !== '__CLEARED__';
+            const needsLiveDownload = (!hasLocalLiveState || isTimestampMismatch) && remoteLiveHeader.notes !== '__CLEARED__';
 
             if (needsLiveDownload) {
               try {
@@ -1052,8 +1150,7 @@ export function useCloudSync({
             const isImportTab = currentTab === 'data-import';
             const hasLocalMasterlist = masterlistData && masterlistData.totalUnits > 0;
             const isTimestampMismatch = Boolean(remoteMasterlistHeader.updated_at && remoteMasterlistHeader.updated_at !== localMasterlistUpdatedAt);
-            const isTargetedSync = Boolean(selectiveTables && selectiveTables.includes('saved_records'));
-            const needsMasterlistDownload = (isForce || (!hasLocalMasterlist && isImportTab) || isTimestampMismatch || isTargetedSync) && remoteMasterlistHeader.notes !== '__CLEARED__';
+            const needsMasterlistDownload = ((!hasLocalMasterlist && isImportTab) || isTimestampMismatch) && remoteMasterlistHeader.notes !== '__CLEARED__';
 
             if (needsMasterlistDownload) {
               try {
@@ -1105,7 +1202,7 @@ export function useCloudSync({
             const remoteUpdatedMs = remoteLiveInvHeader.updated_at ? new Date(remoteLiveInvHeader.updated_at).getTime() : 0;
             const localUpdatedMs = localInvUpdatedAt ? new Date(localInvUpdatedAt).getTime() : 0;
             const isRemoteNewer = Boolean(remoteLiveInvHeader.updated_at && (!localInvUpdatedAt || remoteUpdatedMs > localUpdatedMs));
-            const needsInvDownload = (isForce || !hasLocalUnits || isRemoteNewer) && remoteLiveInvHeader.notes !== '__CLEARED__';
+            const needsInvDownload = (!hasLocalUnits || isRemoteNewer) && remoteLiveInvHeader.notes !== '__CLEARED__';
 
             if (needsInvDownload) {
               try {
@@ -1156,7 +1253,7 @@ export function useCloudSync({
             const remoteBranchMs = remoteBranchInvHeader.updated_at ? new Date(remoteBranchInvHeader.updated_at).getTime() : 0;
             const localBranchMs = localBranchInvUpdatedAt ? new Date(localBranchInvUpdatedAt).getTime() : 0;
             const isRemoteBranchNewer = Boolean(remoteBranchInvHeader.updated_at && (!localBranchInvUpdatedAt || remoteBranchMs > localBranchMs));
-            const needsBranchInvDownload = (isForce || !hasLocalBranchUnits || isRemoteBranchNewer) && remoteBranchInvHeader.notes !== '__CLEARED__';
+            const needsBranchInvDownload = (!hasLocalBranchUnits || isRemoteBranchNewer) && remoteBranchInvHeader.notes !== '__CLEARED__';
 
             if (needsBranchInvDownload) {
               try {
@@ -1204,22 +1301,52 @@ export function useCloudSync({
             try { cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry'); } catch (e) {}
             const hasLocalUsed = Array.isArray(cachedUsed) && cachedUsed.length > 0;
             const isTimestampMismatch = Boolean(remoteUsedHeader.updated_at && remoteUsedHeader.updated_at !== localUsedUpdatedAt);
-            if (isForce || !hasLocalUsed || isTimestampMismatch) {
-              try {
-                const { data: fullUsedDoc } = await withTimeout(
-                  supabase.from('saved_records').select('*').eq('id', 'master_used_parts_registry').maybeSingle(),
-                  10000,
-                  'master_used_parts_registry'
-                );
-                if (fullUsedDoc) {
-                  systemRows.push(fullUsedDoc);
-                  if (fullUsedDoc.updated_at) {
-                    try { localStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at); } catch (e) {}
-                    dbStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at).catch(() => {});
+            const currentTab = activeTabRef.current || (typeof window !== 'undefined' ? window.location.hash.replace(/^#\/?/, '') : '');
+            const isUsedPartsTab = currentTab === 'used-parts' || currentTab === 'parts-requests';
+
+            if (!hasLocalUsed || isTimestampMismatch) {
+              if (isUsedPartsTab) {
+                try {
+                  const { data: fullUsedDoc } = await withTimeout(
+                    supabase.from('saved_records').select('*').eq('id', 'master_used_parts_registry').maybeSingle(),
+                    10000,
+                    'master_used_parts_registry'
+                  );
+                  if (fullUsedDoc) {
+                    systemRows.push(fullUsedDoc);
+                    if (fullUsedDoc.updated_at) {
+                      try { localStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at); } catch (e) {}
+                      dbStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at).catch(() => {});
+                    }
                   }
+                } catch (usedErr) {
+                  console.warn('master_used_parts_registry conditional fetch note:', usedErr?.message || usedErr);
                 }
-              } catch (usedErr) {
-                console.warn('master_used_parts_registry conditional fetch note:', usedErr?.message || usedErr);
+              } else {
+                // Non-blocking background hydration for 6-10 MB historical used parts archive so Super Admin
+                // operational sync finishes immediately without waiting for 15,000+ historical rows.
+                if (hasLocalUsed) {
+                  systemRows.push({
+                    ...remoteUsedHeader,
+                    snapshot_data: { records: cachedUsed || [] }
+                  });
+                }
+                (async () => {
+                  try {
+                    const { data: fullUsedDoc } = await withTimeout(
+                      supabase.from('saved_records').select('*').eq('id', 'master_used_parts_registry').maybeSingle(),
+                      15000,
+                      'master_used_parts_registry_bg'
+                    );
+                    if (fullUsedDoc?.snapshot_data?.records && Array.isArray(fullUsedDoc.snapshot_data.records)) {
+                      await dbStorage.setItem('mdc_master_used_parts_registry', fullUsedDoc.snapshot_data.records, { skipLocalStorage: true });
+                      if (fullUsedDoc.updated_at) {
+                        try { localStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at); } catch (e) {}
+                        dbStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at).catch(() => {});
+                      }
+                    }
+                  } catch (e) {}
+                })();
               }
             } else {
               systemRows.push({
@@ -1331,9 +1458,7 @@ export function useCloudSync({
                         }
                         fixablyHandledInPreload = true;
                         await yieldToMain();
-                        try {
-                          localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(compactFixablySnapshot(hydrated)));
-                        } catch (e) {}
+                        scheduleIdleStorageWrite('mdc_fixably_snapshot', () => compactFixablySnapshot(hydrated));
                       }
                     } else {
                       // Local is newer OR has reconciled transfers that cloud lacks: retain local snapshot and heal cloud!
@@ -1454,9 +1579,24 @@ export function useCloudSync({
           })
         ) : Promise.resolve({ data: null }),
         shouldFetch('parts') ? (async () => {
+          // Fast count probe on forced/selective refresh: skip downloading 5,000 parts if catalog is already full and count matches
+          if (Array.isArray(parts) && parts.length >= FULL_MERGED_CATALOG_MIN_PARTS) {
+            try {
+              const cachedDbCount = parseInt(localStorage.getItem('mdc_parts_db_count') || '0', 10);
+              if (cachedDbCount > 0) {
+                const { count: livePartsCount, error: cntErr } = await supabase
+                  .from('parts')
+                  .select('id', { count: 'exact', head: true });
+                if (!cntErr && livePartsCount === cachedDbCount) {
+                  return { data: null, error: null, skippedUnchanged: true };
+                }
+              }
+            } catch (e) {}
+          }
+
           const allParts = [];
           const pageSize = 1000;
-          const PARALLEL_PART_PAGES = 5;
+          const PARALLEL_PART_PAGES = 3;
           let batchOffset = 0;
           while (true) {
             const offsets = Array.from({ length: PARALLEL_PART_PAGES }, (_, idx) => batchOffset + idx * pageSize);
@@ -1481,6 +1621,9 @@ export function useCloudSync({
             }
             if (done) break;
             batchOffset += PARALLEL_PART_PAGES * pageSize;
+          }
+          if (allParts.length > 0) {
+            try { localStorage.setItem('mdc_parts_db_count', String(allParts.length)); } catch (e) {}
           }
           return { data: allParts, error: null };
         })() : Promise.resolve({ data: null }),
@@ -1914,53 +2057,60 @@ export function useCloudSync({
         dbStorage.setItem('mdc_sites', cleanSites);
       }
 
-      // 4. Process Parts
+      // 4. Process Parts (O(1) hash map lookups across 4,700+ parts)
       if (shouldFetch('parts') && dbParts && dbParts.length > 0) {
         const gsxSeedParts = await loadGsxSeedParts();
-        setParts(prev => {
-          const isGenericModel = (m) => !m || /^iphone(\s+model)?$/i.test(String(m).trim());
-          const map = new Map((prev || []).map(p => [String(p.part_number || '').trim().toUpperCase(), p]));
-          dbParts.forEach(p => {
-            const cleanPn = String(p.part_number || '').trim().toUpperCase();
-            if (!cleanPn) return;
-            const existing = map.get(cleanPn);
-            const numPrice = parseFloat(p.stocking_price ?? existing?.stocking_price);
-            const defaultMatch = defaultPartsCatalog?.find(d => d.part_number === cleanPn);
-            const validStockPrice = (numPrice && numPrice > 0) ? numPrice : (defaultMatch?.stocking_price || 99);
+        startTransition(() => {
+          setParts(prev => {
+            const isGenericModel = (m) => !m || /^iphone(\s+model)?$/i.test(String(m).trim());
+            const map = new Map((prev || []).map(p => [String(p.part_number || '').trim().toUpperCase(), p]));
+            const defaultCatalogByPn = new Map(
+              (defaultPartsCatalog || []).map(d => [String(d.part_number || '').trim().toUpperCase(), d])
+            );
+            const categoriesById = new Map((categories || []).map(c => [c.id, c]));
 
-            // Auto-heal category_id so no part is falsely tagged under Battery
-            const trueCatCode = getPartCategory({ ...p, description: p.description || existing?.description });
-            const currentCat = categories.find(c => c.id === p.category_id);
-            const currentCode = currentCat ? String(currentCat.code || '').toUpperCase() : '';
-            let resolvedCatId = p.category_id || existing?.category_id;
-            if (currentCode !== trueCatCode && !(trueCatCode === 'OTHER' && (currentCode === 'GEN' || currentCode === 'ACC')) || !resolvedCatId) {
-              resolvedCatId = resolvePartCategoryId({ ...p, description: p.description || existing?.description }, categories);
-            }
+            dbParts.forEach(p => {
+              const cleanPn = String(p.part_number || '').trim().toUpperCase();
+              if (!cleanPn) return;
+              const existing = map.get(cleanPn);
+              const numPrice = parseFloat(p.stocking_price ?? existing?.stocking_price);
+              const defaultMatch = defaultCatalogByPn.get(cleanPn);
+              const validStockPrice = (numPrice && numPrice > 0) ? numPrice : (defaultMatch?.stocking_price || 99);
 
-            const resolvedModel = !isGenericModel(p.iphone_model)
-              ? p.iphone_model
-              : (!isGenericModel(existing?.iphone_model) ? existing.iphone_model : (p.iphone_model || existing?.iphone_model || 'iPhone'));
+              // Auto-heal category_id so no part is falsely tagged under Battery
+              const trueCatCode = getPartCategory({ ...p, description: p.description || existing?.description });
+              const currentCat = categoriesById.get(p.category_id);
+              const currentCode = currentCat ? String(currentCat.code || '').toUpperCase() : '';
+              let resolvedCatId = p.category_id || existing?.category_id;
+              if (currentCode !== trueCatCode && !(trueCatCode === 'OTHER' && (currentCode === 'GEN' || currentCode === 'ACC')) || !resolvedCatId) {
+                resolvedCatId = resolvePartCategoryId({ ...p, description: p.description || existing?.description }, categories);
+              }
 
-            const updatedPart = {
-              ...(existing || {}),
-              id: p.id || existing?.id,
-              part_number: cleanPn,
-              description: p.description || existing?.description,
-              iphone_model: resolvedModel,
-              stocking_price: validStockPrice,
-              category_id: resolvedCatId,
-              safety_stock_pct: p.safety_stock_pct || existing?.safety_stock_pct || 0.05,
-              is_active: p.is_active ?? existing?.is_active ?? true
-            };
-            delete updatedPart.exchange_price;
-            map.set(cleanPn, updatedPart);
+              const resolvedModel = !isGenericModel(p.iphone_model)
+                ? p.iphone_model
+                : (!isGenericModel(existing?.iphone_model) ? existing.iphone_model : (p.iphone_model || existing?.iphone_model || 'iPhone'));
+
+              const updatedPart = {
+                ...(existing || {}),
+                id: p.id || existing?.id,
+                part_number: cleanPn,
+                description: p.description || existing?.description,
+                iphone_model: resolvedModel,
+                stocking_price: validStockPrice,
+                category_id: resolvedCatId,
+                safety_stock_pct: p.safety_stock_pct || existing?.safety_stock_pct || 0.05,
+                is_active: p.is_active ?? existing?.is_active ?? true
+              };
+              delete updatedPart.exchange_price;
+              map.set(cleanPn, updatedPart);
+            });
+            const combinedCloudAndLocal = Array.from(map.values());
+            const merged = (Array.isArray(gsxSeedParts) && gsxSeedParts.length > 0)
+              ? mergeGsxPartsIntoCatalog(combinedCloudAndLocal, gsxSeedParts, categories).merged
+              : combinedCloudAndLocal.sort((a, b) => String(a.part_number || '').localeCompare(String(b.part_number || '')));
+            persistPartsCatalog(merged, dbStorage);
+            return merged;
           });
-          const combinedCloudAndLocal = Array.from(map.values());
-          const merged = (Array.isArray(gsxSeedParts) && gsxSeedParts.length > 0)
-            ? mergeGsxPartsIntoCatalog(combinedCloudAndLocal, gsxSeedParts, categories).merged
-            : combinedCloudAndLocal.sort((a, b) => String(a.part_number || '').localeCompare(String(b.part_number || '')));
-          persistPartsCatalog(merged, dbStorage);
-          return merged;
         });
       }
 
@@ -2110,10 +2260,10 @@ export function useCloudSync({
                     }
                   }
                 } catch (e) {}
-              } else if (resolvedMasterlist && setMasterlistData) {
+              } else if ( resolvedMasterlist && setMasterlistData) {
                 startTransition(() => setMasterlistData(resolvedMasterlist));
                 setActiveScannedMasterlist(resolvedMasterlist);
-                try { localStorage.setItem('mdc_masterlist_data', JSON.stringify(resolvedMasterlist)); } catch (e) {}
+                scheduleIdleStorageWrite('mdc_masterlist_data', resolvedMasterlist);
                 dbStorage.setItem('mdc_masterlist_data', resolvedMasterlist, { skipLocalStorage: true });
               }
 
@@ -3218,6 +3368,12 @@ export function useCloudSync({
             return { partObj, effectivePn, effectiveDesc };
           };
 
+          const sitesLookupMap = new Map();
+          (dbSites || sites || []).forEach(s => {
+            if (s?.id) sitesLookupMap.set(s.id, s);
+            if (s?.code) sitesLookupMap.set(s.code, s);
+          });
+
           // 1. Authoritative Source: Direct Supabase public.inventory_units table
           if (Array.isArray(dbUnits)) {
             dbUnits.filter(u => {
@@ -3289,7 +3445,7 @@ export function useCloudSync({
                   : 'MDC - Forecasting';
 
                 const targetSiteId = recvInfo ? recvInfo.site_id : (dbU.current_site_id || 'site-dc');
-                const siteJoined = (dbSites || sites || []).find(s => s.id === targetSiteId || s.code === targetSiteId) || dbU.sites || null;
+                const siteJoined = sitesLookupMap.get(targetSiteId) || dbU.sites || null;
                 const partJoined = dbU.parts || null;
                 const rawPn = meta?.part_number || dbU.part_number || partJoined?.part_number;
                 const rawDesc = meta?.description || dbU.description || partJoined?.description;
@@ -3936,7 +4092,7 @@ export function useCloudSync({
               if (cloudTimestamp && !cloudSnap.timestamp) {
                 cloudSnap.timestamp = cloudTimestamp;
               }
-              await dbStorage.setItem('mdc_fixably_snapshot', cloudSnap, { skipLocalStorage: true });
+              await dbStorage.setItem('mdc_fixably_snapshot', cloudSnap);
               await dbStorage.putSavedRecord({
                 id: 'master_fixably_inventory_snapshot',
                 record_type: 'fixably_snapshot',
@@ -3958,8 +4114,8 @@ export function useCloudSync({
                   localStorage.setItem('mdc_fixably_snapshot_timestamp', cloudTimestamp);
                   localStorage.setItem('mdc_fixably_updated_at', cloudTimestamp);
                 }
-                localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(compactFixablySnapshot(cloudSnap)));
               } catch (e) {}
+              scheduleIdleStorageWrite('mdc_fixably_snapshot', () => compactFixablySnapshot(cloudSnap));
             } else if (isLocalStrictlyNewer && supabase && localSnap?.items?.length > 0) {
               // Local is strictly newer or has reconciled transfers that cloud lacks: push local snapshot to cloud to auto-heal
               try {
@@ -4048,7 +4204,7 @@ export function useCloudSync({
     };
 
     const runWithWatchdog = () =>
-      withTimeout(executeHydration(), isForce ? 60000 : 45000, 'hydrateFromSupabase').catch((err) => {
+      withTimeout(executeHydration(), 25000, 'hydrateFromSupabase').catch((err) => {
         console.warn('[CloudSync] Hydration aborted/timed out:', err?.message);
         return false;
       });
@@ -4070,9 +4226,12 @@ export function useCloudSync({
     });
     inFlightSelectiveRef.current.set(selectiveKey, { promise, isForce });
     return promise;
-  }, [setCurrentUser, setMasterlistData, setPendingFirstTimeUser, showToast, setActivePackDraft, setActivePeriod, setAllocations, setCategories, setDcIntakeRecords, setDeletionAuditLogs, setForecastItems, setForecastingModel, setInventoryUnits, setIsInventoryLoaded, setParts, setPartsRequests, setPurchaseOrders, setRepairUsageRecords, setShipments, setSites, setUploadAuditLogs, setUsersList, setAutoLogoutConfig, setSessionAuditLogs, setSystemAuditLogs, setSupervisorSettings, setFixablySnapshot, broadcastCloudEvent, _dcIntakeRecords, _fixablySnapshot, _forecastingModel, _shipments, _usersList, activePackingStations, activePeriod, allocations, categories, currentUser, forecastItems, inventoryUnits, masterlistData, parts, sites]);
+    // Live state arrays/objects are read dynamically via liveStateRef.current to prevent
+    // recreating hydrateFromSupabase & autoRefreshData on every intermediate state update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, broadcastCloudEvent, scheduleIdleStorageWrite, showToast]);
 
-  // Centralized Auto-Refresh Controller with strict runaway loop prevention
+  // Centralized Auto-Refresh Controller with strict runaway loop prevention & fast peer delta coalescing
   const autoRefreshData = useCallback(async ({ silent = true, force = false, reason = 'auto', tables = null, isManual = false } = {}) => {
     // If user clicked any refresh button (manual refresh or non-silent sync),
     // clear the inactivity paused state immediately and re-arm watchdog
@@ -4090,17 +4249,21 @@ export function useCloudSync({
 
     const now = Date.now();
 
-    // Runaway protection & cooldown defense:
-    // 1. Manual user click: allow immediately.
-    // 2. All automatic / realtime / background refreshes: strictly enforce at least a 20000ms cooldown.
+    // Runaway protection & smart delta cooldown:
+    // 1. Manual user click: allow immediately (0ms).
+    // 2. Targeted Realtime / Peer Broadcast table syncs: fast 1500ms coalesce window for instant multi-user updates.
+    // 3. Blanket background sweeps: strictly enforce 20000ms cooldown.
     const minCooldown = isManual ? 0 : 20000;
-    if (now - lastRefreshTimeRef.current < minCooldown) {
+    const isTargetedPeerSync = !isManual && Array.isArray(tables) && tables.length > 0;
+    const effectiveCooldown = isTargetedPeerSync ? 1500 : minCooldown;
+
+    if (now - lastRefreshTimeRef.current < effectiveCooldown) {
       if (tables) {
         tables.forEach(t => pendingRealtimeTablesRef.current.add(t));
       }
       // Schedule a single coalesced trailing execution when the cooldown window expires
       if (!trailingRefreshTimerRef.current && !isManual) {
-        const remainingWait = Math.max(1000, minCooldown - (now - lastRefreshTimeRef.current));
+        const remainingWait = Math.max(400, effectiveCooldown - (now - lastRefreshTimeRef.current));
         trailingRefreshTimerRef.current = setTimeout(() => {
           trailingRefreshTimerRef.current = null;
           const targetTables = pendingRealtimeTablesRef.current.size > 0
@@ -4117,6 +4280,11 @@ export function useCloudSync({
         }, remainingWait);
       }
       return { success: true, throttled: true, reason: 'cooldown_active' };
+    }
+
+    // Stamp lastRefreshTimeRef immediately so concurrent mount/transition triggers don't double-fire while in flight
+    if (!isTargetedPeerSync) {
+      lastRefreshTimeRef.current = now;
     }
 
     activeSyncCountRef.current += 1;
@@ -4158,7 +4326,7 @@ export function useCloudSync({
     return await autoRefreshData({ silent: false, force: true, isManual: true, reason: 'Manual sync trigger' });
   };
 
-  // Debounced burst handler for Realtime Postgres & WebSocket events with safe 5000ms cooldown
+  // Debounced burst handler for Realtime Postgres & WebSocket events (800ms coalesces rapid scans while feeling instant)
   const triggerDebouncedRealtimeSync = useCallback((reason, table = null) => {
     if (isDataSyncPaused) return;
     if (table) {
@@ -4179,7 +4347,7 @@ export function useCloudSync({
         tables: targetTables,
         isManual: false
       });
-    }, 5000);
+    }, 800);
   }, [isDataSyncPaused]);
 
   // Instant zero-latency real-time inventory synchronizer across concurrent users
@@ -5238,13 +5406,15 @@ export function useCloudSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.id, currentUser?.role, currentUser?.siteId, isDataSyncPaused]);
 
-  // 1.5. Immediate auto-refresh when currentUser transitions
+  // 1.5. Immediate auto-refresh when currentUser transitions (skips if Effect 1 already launched hydration)
   const prevUserIdRef = useRef(currentUser?.id);
   useEffect(() => {
     if (currentUser?.id && currentUser.id !== prevUserIdRef.current) {
       prevUserIdRef.current = currentUser.id;
       const timer = setTimeout(() => {
-        autoRefreshDataRef.current?.({ silent: true, force: false, isManual: false, reason: 'User session active / login transition' });
+        if (!inFlightHydrationRef.current) {
+          autoRefreshDataRef.current?.({ silent: true, force: false, isManual: false, reason: 'User session active / login transition' });
+        }
       }, 300);
       return () => clearTimeout(timer);
     } else if (!currentUser?.id) {

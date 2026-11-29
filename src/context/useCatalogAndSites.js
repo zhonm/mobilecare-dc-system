@@ -125,7 +125,27 @@ export function useCatalogAndSites({
   const hasEnrichedSitesRef = useRef(false);
 
   useEffect(() => {
-    if (supabase) {
+    // Defer standalone lookup fetch briefly so useCloudSync's single unified hydration batch
+    // populates sites & part_categories without firing duplicate concurrent startup queries.
+    if (!supabase) return;
+    const timer = setTimeout(() => {
+      let hasActiveSessionUser = false;
+      try {
+        const rawUser = localStorage.getItem('mdc_current_user');
+        if (rawUser) {
+          const parsedUser = JSON.parse(rawUser);
+          hasActiveSessionUser = Boolean(parsedUser?.id);
+        }
+      } catch (e) {}
+
+      // If an authenticated user is active and sites/categories are already cached locally,
+      // useCloudSync handles authoritative background revalidation cleanly.
+      const hasCachedSites = Array.isArray(sites) && sites.length > 0 && Boolean(localStorage.getItem('mdc_sites'));
+      const hasCachedCats = Array.isArray(categories) && categories.length > 0 && Boolean(localStorage.getItem('mdc_categories'));
+      if (hasActiveSessionUser && hasCachedSites && hasCachedCats) {
+        return;
+      }
+
       supabase.from('sites').select('*').then(async ({ data: dbSites, error }) => {
         if (!error && dbSites && dbSites.length > 0) {
           const authoritative = dbSites
@@ -225,7 +245,9 @@ export function useCatalogAndSites({
           dbStorage.setItem('mdc_categories', authoritativeCats);
         }
       }).catch(() => {});
-    }
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const [parts, setParts] = useState(() => {
@@ -330,9 +352,14 @@ export function useCatalogAndSites({
           applyCatalogMerge([]);
         }
 
-        // 2. Ensure ALL Supabase public.parts rows (paginated past PostgREST 1,000-row cap) are merged for full parity
+        // 2. Ensure ALL Supabase public.parts rows (paginated past PostgREST 1,000-row cap) are merged for full parity.
+        // Defer slightly and skip if useCloudSync already populated the full merged catalog to avoid duplicate 5-page bursts.
         if (supabase && !hasAttemptedCloudPartsFetchRef.current) {
           hasAttemptedCloudPartsFetchRef.current = true;
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          if (isUnmountedRef.current || (partsRef.current && partsRef.current.length >= FULL_MERGED_CATALOG_MIN_PARTS)) {
+            return;
+          }
           const allDbParts = [];
           const pageSize = 1000;
           let fetchErr = null;
