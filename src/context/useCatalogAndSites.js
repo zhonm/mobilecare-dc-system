@@ -138,10 +138,9 @@ export function useCatalogAndSites({
         }
       } catch (e) {}
 
-      // If an authenticated user is active and sites/categories are already cached locally,
-      // useCloudSync handles authoritative background revalidation cleanly.
-      const hasCachedSites = Array.isArray(sites) && sites.length > 0 && Boolean(localStorage.getItem('mdc_sites'));
-      const hasCachedCats = Array.isArray(categories) && categories.length > 0 && Boolean(localStorage.getItem('mdc_categories'));
+      // Only skip if sites & categories ALREADY hold real Supabase UUIDs (not synthetic 'site-1' seed IDs!)
+      const hasCachedSites = Array.isArray(sites) && sites.some(s => isUUID(s?.id));
+      const hasCachedCats = Array.isArray(categories) && categories.some(c => isUUID(c?.id));
       if (hasActiveSessionUser && hasCachedSites && hasCachedCats) {
         return;
       }
@@ -357,7 +356,10 @@ export function useCatalogAndSites({
         if (supabase && !hasAttemptedCloudPartsFetchRef.current) {
           hasAttemptedCloudPartsFetchRef.current = true;
           await new Promise(resolve => setTimeout(resolve, 1200));
-          if (isUnmountedRef.current || (partsRef.current && partsRef.current.length >= FULL_MERGED_CATALOG_MIN_PARTS)) {
+          if (
+            isUnmountedRef.current ||
+            (partsRef.current && partsRef.current.length >= FULL_MERGED_CATALOG_MIN_PARTS && partsRef.current.some(p => isUUID(p?.id)))
+          ) {
             return;
           }
           const allDbParts = [];

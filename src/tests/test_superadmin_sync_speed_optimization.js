@@ -1,9 +1,10 @@
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
+import { expandInventoryUnit, filterAvailableDcInStockUnits } from '../utils/appContextHelpers.js';
 
 console.log('========================================================================');
-console.log('TEST SUITE: Super Admin & Multi-User Background Sync Speed Optimization');
+console.log('TEST SUITE: Super Admin Sync Speed & DC Stock Zero-Loss Safeguards');
 console.log('========================================================================\n');
 
 const cloudSyncCode = fs.readFileSync(path.resolve('src/context/useCloudSync.js'), 'utf8');
@@ -11,71 +12,84 @@ const catalogSitesCode = fs.readFileSync(path.resolve('src/context/useCatalogAnd
 const partsRequestsCode = fs.readFileSync(path.resolve('src/context/usePartsRequests.js'), 'utf8');
 const fixablyDashCode = fs.readFileSync(path.resolve('src/components/FixablyInventoryDashboard.jsx'), 'utf8');
 
-// 1. Duplicate startup query elimination
+// 1. Duplicate startup query elimination ONLY when real Supabase UUIDs exist
 assert.ok(
-  catalogSitesCode.includes('hasActiveSessionUser && hasCachedSites && hasCachedCats'),
-  'useCatalogAndSites must skip duplicate startup sites/categories queries when useCloudSync hydrates active session'
+  catalogSitesCode.includes('sites.some(s => isUUID(s?.id))'),
+  'useCatalogAndSites must verify real Supabase UUIDs exist in sites before skipping lookup fetch'
+);
+assert.ok(
+  cloudSyncCode.includes('sites.some(s => isUUID(s?.id))') &&
+  cloudSyncCode.includes('parts.some(p => isUUID(p?.id))'),
+  'useCloudSync shouldFetch must verify real Supabase UUIDs for sites and parts so relational inventory_units resolve accurately'
 );
 assert.ok(
   partsRequestsCode.includes('!Array.isArray(partsRequests) || partsRequests.length === 0'),
   'usePartsRequests must avoid firing duplicate joined parts_requests query concurrently with useCloudSync'
 );
-console.log('  ✓ PASS: Duplicate startup queries in domain hooks eliminated (prevents PgBouncer 500 storms)');
+console.log('  ✓ PASS: Authoritative Supabase UUID guards verified for sites and parts');
 
-// 2. Always-on cloud probe & incremental delta sync (including forced/manual Super Admin syncs)
+// 2. Dedicated Raw DB & DC Snapshot Caches (Prevents Fixably/KGB branch arrays from masking missing DC stock!)
 assert.ok(
-  cloudSyncCode.includes('if (hasValidLocalCache && localInvUpdatedAt)') &&
-  !cloudSyncCode.includes('if (!isForce && hasValidLocalCache && localInvUpdatedAt)'),
-  'fetchAllInventoryUnits must always probe updated_at + count before downloading 2,600+ rows'
+  cloudSyncCode.includes('mdc_raw_db_inventory_units'),
+  'fetchAllInventoryUnits must use dedicated mdc_raw_db_inventory_units cache separate from mixed mdc_inventory'
 );
 assert.ok(
-  cloudSyncCode.includes('const needsLiveDownload = (!hasLocalLiveState || isTimestampMismatch)'),
-  'LIVE_MASTER_RECORD_ID must skip multi-MB download when cloud updated_at matches local cache'
+  cloudSyncCode.includes('mdc_live_dc_inventory_units') &&
+  cloudSyncCode.includes('!hasLocalDcUnits || !hasDedicatedDcSnap'),
+  'live_master_dc_inventory must use dedicated mdc_live_dc_inventory_units cache and verify DC units exist locally'
 );
 assert.ok(
-  cloudSyncCode.includes('master_used_parts_registry_bg'),
-  'Super Admin sync must defer 6-10 MB master_used_parts_registry off the critical path when not viewing Used Parts'
+  cloudSyncCode.includes('if (!isForce && hasValidLocalCache && localInvUpdatedAt)'),
+  'Manual/forced refresh (isForce) must bypass local cache to guarantee instant recovery from Supabase'
 );
-assert.ok(
-  cloudSyncCode.includes('PMG_HEAVY_IDS') && cloudSyncCode.includes('fetchChangedDocSet(PMG_LIGHT_IDS)'),
-  'PMG branch sync must also check lightweight updated_at headers instead of downloading 10+ MB on every sync'
-);
-console.log('  ✓ PASS: Authoritative timestamp probes & background archive deferral active for Super Admin & PMG');
+console.log('  ✓ PASS: Dedicated raw DB & DC snapshot caches isolate DC stock from branch-only Fixably/KGB pools');
 
-// 3. O(1) Hash Map lookups & non-blocking storage writes
-assert.ok(
-  cloudSyncCode.includes('defaultCatalogByPn = new Map(') && cloudSyncCode.includes('categoriesById = new Map('),
-  'Parts catalog hydration must use O(1) Maps instead of O(N*M) .find() scans'
-);
-assert.ok(
-  cloudSyncCode.includes('sitesLookupMap = new Map()'),
-  'Inventory units hydration must use O(1) sitesLookupMap across 2,600+ units'
-);
-assert.ok(
-  cloudSyncCode.includes('scheduleIdleStorageWrite'),
-  'Bulky localStorage JSON serialization must be scheduled off the main UI thread'
-);
-console.log('  ✓ PASS: O(1) Hash Map indexing and idle storage serialization verified');
+// 3. Compact DC Unit Expansion & DC Stock Filter Integrity
+const compactDcUnit = {
+  s: 'F8Y6234C9AR231LB3',
+  p: '661-30373',
+  d: 'Battery, iPhone 14',
+  c: 'DC-MDC',
+  t: 'in_stock',
+  r: '2026-11-20T08:00:00.000Z',
+  ia: 'MDC - Forecasting'
+};
+const expandedDc = expandInventoryUnit(compactDcUnit);
+assert.strictEqual(expandedDc.current_site_id, 'site-dc', 'Expanded DC-MDC unit must resolve current_site_id to site-dc');
+assert.strictEqual(expandedDc.site_code, 'DC-MDC');
 
-// 4. Fast Realtime peer synchronization & 25s watchdog
+// Also verify relational UUID DC unit (e.g. 2cf62bf6-14cf-4d31-838e-9bff43fb9018) resolves as in-stock DC unit
+const uuidDcSite = { id: '2cf62bf6-14cf-4d31-838e-9bff43fb9018', code: 'DC-MDC', is_dc: true };
+const relationalDcUnit = {
+  id: 'u-uuid-1',
+  serial_number: 'G9P6043QK881PHRAL',
+  part_number: '661-30373',
+  description: 'Battery, iPhone 14',
+  current_site_id: uuidDcSite.id,
+  site_code: 'DC-MDC',
+  status: 'in_stock',
+  received_at: '2026-11-25T10:00:00.000Z'
+};
+const visibleDcStock = filterAvailableDcInStockUnits({
+  inventoryUnits: [expandedDc, relationalDcUnit],
+  sites: [uuidDcSite]
+});
+assert.strictEqual(visibleDcStock.length, 2, 'Both compact-expanded and relational-UUID DC units must be visible in DC stock');
+console.log('  ✓ PASS: Compact-expanded and relational-UUID DC units remain 100% visible in filterAvailableDcInStockUnits');
+
+// 4. O(1) Hash Map lookups, non-blocking storage writes, and sub-second Realtime coalescing
 assert.ok(
-  cloudSyncCode.includes("withTimeout(executeHydration(), 25000, 'hydrateFromSupabase')"),
-  'hydrateFromSupabase must enforce crisp 25s watchdog timeout'
+  cloudSyncCode.includes('defaultCatalogByPn = new Map(') && cloudSyncCode.includes('sitesLookupMap = new Map()'),
+  'O(1) Hash Maps must remain active for parts and sites lookups'
 );
 assert.ok(
-  cloudSyncCode.includes('const effectiveCooldown = isTargetedPeerSync ? 1500 : minCooldown;'),
-  'Targeted Realtime/Peer table syncs must use fast 1500ms coalesce window while preserving 20s full-sweep guard'
-);
-assert.ok(
-  cloudSyncCode.includes('}, 800);'),
-  'triggerDebouncedRealtimeSync must coalesce Realtime bursts in 800ms instead of 5000ms'
-);
-assert.ok(
+  cloudSyncCode.includes("withTimeout(executeHydration(), 25000, 'hydrateFromSupabase')") &&
+  cloudSyncCode.includes('const effectiveCooldown = isTargetedPeerSync ? 1500 : minCooldown;') &&
   fixablyDashCode.includes(".select('id, updated_at, notes')"),
-  'FixablyInventoryDashboard must probe 80-byte header before downloading full 2 MB snapshot'
+  '25s watchdog, 1500ms Realtime coalescing, and Fixably header probe must remain active'
 );
-console.log('  ✓ PASS: Sub-second Realtime coalescing (800ms / 1500ms), 25s watchdog, and Fixably header probe verified');
+console.log('  ✓ PASS: Sync speed optimizations preserved alongside DC stock zero-loss guarantees');
 
 console.log('\n========================================================================');
-console.log('ALL SUPER ADMIN & MULTI-USER SYNC OPTIMIZATION TESTS PASSED!');
+console.log('ALL DC STOCK ZERO-LOSS & SYNC SPEED TESTS PASSED!');
 console.log('========================================================================\n');

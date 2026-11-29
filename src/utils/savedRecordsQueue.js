@@ -40,6 +40,24 @@ const pendingClients = new Map();
 // Default debounce cooldown in milliseconds
 const DEFAULT_DEBOUNCE_MS = 1200;
 
+// Hard timeout per Supabase upsert so a stalled socket can never permanently deadlock the queue
+const UPSERT_TIMEOUT_MS = 15000;
+
+function raceWithTimeout(promise, ms, label) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => {
+        console.warn(`[SavedRecordsQueue] Timeout (${ms}ms) reached for ${label}; releasing queue lock.`);
+        resolve({ error: { message: `Timeout after ${ms}ms` }, timedOut: true });
+      }, ms);
+    })
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
  * Guarantees that every `saved_records` row payload satisfies NOT NULL constraints
  * on `period_year` and `period_month` (preventing PostgreSQL error 23502).
@@ -81,10 +99,14 @@ async function executeSequentialUpsert(recordId) {
   const payload = ensureSavedRecordPeriodFields(rawPayload);
 
   try {
-    const { error } = await client.from('saved_records').upsert(payload, { onConflict: 'id' });
+    const { error, timedOut } = await raceWithTimeout(
+      client.from('saved_records').upsert(payload, { onConflict: 'id' }),
+      UPSERT_TIMEOUT_MS,
+      recordId
+    );
     if (error) {
       console.warn(`[SavedRecordsQueue] Upsert notice for ${recordId}:`, error.message);
-      return { success: false, error: error.message };
+      return { success: false, error: error.message, timedOut: Boolean(timedOut) };
     }
     return { success: true };
   } catch (err) {

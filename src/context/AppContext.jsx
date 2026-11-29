@@ -33,7 +33,7 @@ import AutoLogoutWarningModal from '../components/AutoLogoutWarningModal';
 import { useInactivitySyncGuard } from '../hooks/useInactivitySyncGuard';
 import InactivityRefreshModal from '../components/InactivityRefreshModal';
 import { initOfflineDriveSyncListener } from '../services/driveOfflineQueueService';
-import { parseStockTransferCsv, hydrateFixablySnapshot } from '../utils/fixablyInventoryEngine';
+import { parseStockTransferCsv, hydrateFixablySnapshot, isFixablyDcSite, inferDcAssignmentFromStockName } from '../utils/fixablyInventoryEngine';
 import { syncFixablyTransfersToHistory } from '../services/transferHistoryService';
 
 // Re-export constants and helpers for backward compatibility
@@ -499,6 +499,122 @@ export function AppProvider({ children }) {
     logDeletionAudit: auditLogs.logDeletionAudit,
     logAuditEvent: auditLogs.logAuditEvent
   });
+
+  // Automatically hydrate Central DC stock from Fixably Inventory Value snapshot into inventoryUnits on boot & snapshot updates
+  useEffect(() => {
+    if (!Array.isArray(fixablySnapshot?.items) || fixablySnapshot.items.length === 0) return;
+    const fixablyDcItems = fixablySnapshot.items.filter(it => isFixablyDcSite(it) && it.status !== 'used' && !it.usedInKgb);
+    if (fixablyDcItems.length === 0) return;
+
+    const dcSite = (catalogAndSites.sites || []).find(
+      s => s?.is_dc || ['DC-MDC', 'DC'].includes(String(s?.code || '').toUpperCase()) || s?.id === 'site-dc'
+    );
+    const partsByPn = new Map(
+      (catalogAndSites.parts || []).map(p => [String(p?.part_number || '').trim().toUpperCase(), p])
+    );
+
+    inventory.setInventoryUnits(prev => {
+      const prevList = Array.isArray(prev) ? prev : [];
+      const existingBySerial = new Map();
+      prevList.forEach(u => {
+        const sn = String(u?.serial_number || '').trim().toUpperCase();
+        if (sn) existingBySerial.set(sn, u);
+      });
+
+      const seenDcSerials = new Map();
+      const targetDcMap = new Map();
+      let missingOrOutdatedCount = 0;
+      const snapTs = fixablySnapshot.timestamp || new Date().toISOString();
+
+      fixablyDcItems.forEach((it, idx) => {
+        const cleanPn = String(it.partNumber || it.part_number || '').trim().toUpperCase();
+        let sn = String(it.serialNumber || it.serial_number || '').trim().toUpperCase();
+        let isSynthetic = false;
+        if (!sn || ['NOT VISIBLE', 'N/A', 'N//A', 'NONE', 'UNKNOWN', 'FOR DELETE'].includes(sn)) {
+          const pnHint = (cleanPn || 'PART').replace(/[^A-Z0-9-]/g, '');
+          sn = `FIX-DC-${pnHint}-R${it.rowIndex ?? (idx + 1)}`;
+          isSynthetic = true;
+        } else if (seenDcSerials.has(sn)) {
+          const dupCount = seenDcSerials.get(sn) + 1;
+          seenDcSerials.set(sn, dupCount);
+          sn = `${sn}-DUP${dupCount}`;
+        } else {
+          seenDcSerials.set(sn, 1);
+        }
+
+        const existing = existingBySerial.get(sn);
+        const partObj = cleanPn ? partsByPn.get(cleanPn) : null;
+        const dcAssign = it.dcAssignment || inferDcAssignmentFromStockName(it.stockName || it.originalStockName || '', it.rawStockType || '');
+        const isPackedOrShipped = existing && (existing.status === 'packed' || existing.status === 'shipped');
+        const targetStatus = isPackedOrShipped ? existing.status : 'in_stock';
+        const targetSiteId = dcSite?.id || 'site-dc';
+
+        if (
+          !existing ||
+          !existing.is_fixably_synced ||
+          existing.site_code !== 'DC-MDC' ||
+          existing.current_site_id !== targetSiteId
+        ) {
+          missingOrOutdatedCount++;
+        }
+
+        targetDcMap.set(sn, {
+          ...(existing || {}),
+          id: existing?.id || `unit-fixably-${sn}`,
+          part_id: partObj?.id || existing?.part_id || `part-${cleanPn}`,
+          part_number: cleanPn,
+          description: partObj?.description || it.description || existing?.description || 'Apple Replacement Part',
+          serial_number: sn,
+          raw_serial: isSynthetic ? '' : sn,
+          raw_serial_number: isSynthetic ? '' : sn,
+          display_serial: isSynthetic ? 'Non-Serialized' : sn,
+          is_unserialized: isSynthetic,
+          is_fixably_synced: true,
+          source: 'fixably_inventory_value',
+          current_site_id: targetSiteId,
+          site_code: 'DC-MDC',
+          site_name: dcSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center',
+          current_owner: 'DC_MSPI-OWNED',
+          intake_assignment: dcAssign,
+          notes: dcAssign,
+          status: targetStatus,
+          received_at: it.lastReceivedDate || it.dateReceived || existing?.received_at || snapTs,
+          stocking_price: Number(it.partValue) > 0 ? Number(it.partValue) : (partObj?.stocking_price || existing?.stocking_price || 99),
+          updated_at: snapTs
+        });
+      });
+
+      const staleFixablyDcExists = prevList.some(u => {
+        const sn = String(u?.serial_number || '').trim().toUpperCase();
+        if (!sn || targetDcMap.has(sn)) return false;
+        const uCode = String(u?.site_code || '').toUpperCase();
+        const isAtDc = uCode === 'DC-MDC' || uCode === 'DC' || u?.current_site_id === 'site-dc' || (dcSite?.id && u?.current_site_id === dcSite.id);
+        return isAtDc && u?.status === 'in_stock' && (u?.is_fixably_synced || String(u?.id || '').startsWith('unit-fixably-'));
+      });
+
+      if (missingOrOutdatedCount === 0 && !staleFixablyDcExists) {
+        return prev;
+      }
+
+      const retained = prevList.filter(u => {
+        const sn = String(u?.serial_number || '').trim().toUpperCase();
+        if (!sn) return false;
+        if (targetDcMap.has(sn)) return false;
+        const uCode = String(u?.site_code || '').toUpperCase();
+        const isAtDc = uCode === 'DC-MDC' || uCode === 'DC' || u?.current_site_id === 'site-dc' || (dcSite?.id && u?.current_site_id === dcSite.id);
+        if (isAtDc && u?.status === 'in_stock' && (u?.is_fixably_synced || String(u?.id || '').startsWith('unit-fixably-'))) {
+          return false;
+        }
+        return true;
+      });
+
+      const nextPool = [...retained, ...Array.from(targetDcMap.values())];
+      dbStorage.setItem('mdc_inventory', nextPool);
+      dbStorage.setItem('mdc_live_dc_inventory_units', nextPool, { skipLocalStorage: true });
+      return nextPool;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixablySnapshot?.timestamp, fixablySnapshot?.items?.length, catalogAndSites.sites]);
 
   // 9. Shipments Domain
   const shipmentsDomain = useShipments({

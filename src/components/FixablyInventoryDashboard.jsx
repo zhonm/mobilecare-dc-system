@@ -55,6 +55,7 @@ import {
   exportInvestigationToCsv,
   exportInvestigationToExcel,
   exportSiteToExcel,
+  isFixablyDcSite,
   AGING_BRACKETS
 } from '../utils/fixablyInventoryEngine.js';
 
@@ -1083,20 +1084,42 @@ export default function FixablyInventoryDashboard({
         ).catch(() => {});
       }
 
-      // Cloud Persistence & Realtime Broadcast: Sync compact snapshot (<2.5MB) to Supabase Cloud
-      await syncSnapshotToCloud(reconciled);
+      // Helper to bound slow cloud persistence so the UI never hangs indefinitely at 90%
+      const withBoundedTimeout = (promise, ms, label) => {
+        let timer = null;
+        return Promise.race([
+          Promise.resolve(promise),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              console.warn(`[FixablyIngestion] ${label} exceeded ${ms}ms; continuing UI completion while background sync finishes.`);
+              resolve({ timedOut: true });
+            }, ms);
+          })
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+      };
 
-      // Synchronize with application active stock (inventoryUnits) only when stock or transfer files are part of this intake
-      let latestBatchUnits = null;
-      if (syncWithAppInventory && typeof batchAddScanInUnits === 'function' && (siteStockText || transferText)) {
-        setParseProgress({ stage: 'Synchronizing transferred & active stock with application database...', percent: 90 });
+      // Cloud Persistence & Realtime Broadcast: Sync compact snapshot (<2.5MB) to Supabase Cloud
+      await withBoundedTimeout(syncSnapshotToCloud(reconciled), 15000, 'syncSnapshotToCloud');
+
+      // Synchronize with application active stock (inventoryUnits) for Central DC & Branch Inventory
+      const dcItemsInSnapshot = reconciled.items.filter(it => isFixablyDcSite(it));
+      const branchItemsInSnapshot = reconciled.items.filter(it => !isFixablyDcSite(it));
+      let reconciledPoolUnits = null;
+      if ((syncWithAppInventory || dcItemsInSnapshot.length > 0) && typeof batchAddScanInUnits === 'function' && (siteStockText || transferText)) {
+        setParseProgress({ stage: 'Synchronizing Central DC & branch active stock with application database...', percent: 90 });
         try {
-          const validUnits = reconciled.items.map(it => ({
+          const sourceItemsToSync = syncWithAppInventory ? reconciled.items : dcItemsInSnapshot;
+          const validUnits = sourceItemsToSync.map((it, idx) => ({
             ...it,
+            rowIndex: it.rowIndex ?? (idx + 1),
             part_number: it.partNumber,
             serial_number: it.serialNumber,
             site_code: it.siteCode,
             current_site_id: it.siteId,
+            isDcSite: isFixablyDcSite(it),
+            dcAssignment: it.dcAssignment || null,
             current_owner: it.currentOwner,
             movement_history: it.movementHistory,
             transfer_count: it.transferCount,
@@ -1105,11 +1128,26 @@ export default function FixablyInventoryDashboard({
             status: 'VALID',
             lifecycle_status: 'in_stock'
           }));
-          const batchRes = await batchAddScanInUnits(validUnits, null, 'Branch Stock', 'ALL', 'ALL', 'All Retail Branches', {
-            replaceExistingBranchStock: false
-          });
-          if (Array.isArray(batchRes?.units) && batchRes.units.length > 0) {
-            latestBatchUnits = batchRes.units;
+          const batchRes = await withBoundedTimeout(
+            batchAddScanInUnits(validUnits, null, 'Branch Stock', 'ALL', 'ALL', 'Central DC & Service Branches', {
+              isFixablySync: true,
+              sourceFileName: uploadedFileName || slots.site_stock?.name || 'Custom reports - Inventory Value.csv',
+              replaceExistingBranchStock: Boolean(syncWithAppInventory && branchItemsInSnapshot.length > 0),
+              replaceExistingDcStock: Boolean(dcItemsInSnapshot.length > 0),
+              onProgress: ({ stage, percent }) => {
+                if (typeof percent === 'number') {
+                  const mapped = Math.min(95, Math.max(90, Math.round(90 + ((percent - 85) / 13) * 5)));
+                  setParseProgress({ stage: stage || 'Synchronizing cloud records...', percent: mapped });
+                }
+              }
+            }),
+            28000,
+            'batchAddScanInUnits'
+          );
+          if (Array.isArray(batchRes?.reconciledPool) && batchRes.reconciledPool.length > 0) {
+            reconciledPoolUnits = batchRes.reconciledPool;
+          } else if (Array.isArray(batchRes?.units) && batchRes.units.length > 0) {
+            reconciledPoolUnits = batchRes.units;
           }
         } catch (syncErr) {
           console.warn('Batch add sync warning:', syncErr);
@@ -1118,39 +1156,48 @@ export default function FixablyInventoryDashboard({
 
       // Synchronize GSX KGB consumed parts with Parts Consumption Log and Used Parts History
       if (kgbText) {
-        setParseProgress({ stage: 'Synchronizing GSX KGB consumed parts with Parts Consumption Log...', percent: 92 });
+        setParseProgress({ stage: 'Synchronizing GSX KGB consumed parts with Parts Consumption Log...', percent: 96 });
         try {
           const idbInv = await dbStorage.getItem('mdc_inventory').catch(() => []);
-          const baseInvUnits = latestBatchUnits
-            ? [...(Array.isArray(effectiveInventoryUnits) ? effectiveInventoryUnits : []), ...latestBatchUnits]
+          const baseInvUnits = reconciledPoolUnits
+            ? reconciledPoolUnits
             : (Array.isArray(idbInv) && idbInv.length > 0 ? idbInv : (effectiveInventoryUnits || []));
-          await executeKgbConsumptionSync({
-            fileOrContent: kgbText,
-            fileName: slots.kgb_used?.name || 'GSX_KGB_Used_Report.csv',
-            inventoryUnits: baseInvUnits,
-            setInventoryUnits,
-            fixablySnapshot: reconciled,
-            setFixablySnapshot: setSnapshot,
-            repairUsageRecords,
-            setRepairUsageRecords,
-            sites: sitesRef.current || sites,
-            parts: partsRef.current || effectiveParts || parts,
-            currentUser,
-            supabase,
-            broadcastCloudEvent
-          });
+          await withBoundedTimeout(
+            executeKgbConsumptionSync({
+              fileOrContent: kgbText,
+              fileName: slots.kgb_used?.name || 'GSX_KGB_Used_Report.csv',
+              inventoryUnits: baseInvUnits,
+              setInventoryUnits,
+              fixablySnapshot: reconciled,
+              setFixablySnapshot: setSnapshot,
+              repairUsageRecords,
+              setRepairUsageRecords,
+              sites: sitesRef.current || sites,
+              parts: partsRef.current || effectiveParts || parts,
+              currentUser,
+              supabase,
+              broadcastCloudEvent
+            }),
+            25000,
+            'executeKgbConsumptionSync'
+          );
         } catch (kgbErr) {
           console.warn('Fixably KGB consumption sync note:', kgbErr);
         }
       }
+      setParseProgress({ stage: 'Finalizing sync...', percent: 100 });
 
       // Record detailed activity log entry
       const trStats = reconciled.transferStats || {};
+      const dcSummarySegment = dcItemsInSnapshot.length > 0
+        ? ` (${dcItemsInSnapshot.length.toLocaleString()} Central DC + ${branchItemsInSnapshot.length.toLocaleString()} Branch units)`
+        : '';
+
       await appendActivityLog({
         actionType: sourceLabel,
         status: 'SUCCESS',
         fileName: uploadedFileName || slots.stock_transfer?.name || slots.site_stock?.name || 'Multi-File Upload',
-        summary: `Synced ${reconciled.items.length.toLocaleString()} inventory units across ${reconciled.sites.length} branches. Processed ${(trStats.totalTransfers || 0).toLocaleString()} stock transfers (${(trStats.siteToSiteCount || 0).toLocaleString()} site-to-site, ${(trStats.relocatedCount || 0) + (trStats.synthesizedTransferUnitsCount || 0)} relocated/synthesized active units).`,
+        summary: `Synced ${reconciled.items.length.toLocaleString()} inventory units${dcSummarySegment} across ${reconciled.sites.length} locations. Processed ${(trStats.totalTransfers || 0).toLocaleString()} stock transfers (${(trStats.siteToSiteCount || 0).toLocaleString()} site-to-site, ${(trStats.relocatedCount || 0) + (trStats.synthesizedTransferUnitsCount || 0)} relocated/synthesized active units).`,
         affectedRecords: reconciled.items.length,
         transferRecordsCount: trStats.totalTransfers || 0,
         siteToSiteCount: trStats.siteToSiteCount || 0,
@@ -1164,7 +1211,7 @@ export default function FixablyInventoryDashboard({
         : '';
 
       showToast?.(
-        `Successfully synced ${reconciled.items.length.toLocaleString()} units across ${reconciled.sites.length} sites${siteToSiteMsg}!`,
+        `Successfully synced ${reconciled.items.length.toLocaleString()} units${dcSummarySegment} across ${reconciled.sites.length} sites${siteToSiteMsg}!`,
         'success'
       );
       return reconciled;
@@ -1701,21 +1748,23 @@ export default function FixablyInventoryDashboard({
 
     const uploadedFileName = uploadedNames.join(', ') || 'Multi-File Upload';
 
-    await executeReconciliationAndSync({
-      siteStockText: effectiveSiteStock,
-      kgbText: slots.kgb_used.file || slots.kgb_used.content || null,
-      transferText: slots.stock_transfer.file || slots.stock_transfer.content || null,
-      sourceLabel: `Admin Multi-File Upload & Reconciliation (${uploadedNames.length} file${uploadedNames.length === 1 ? '' : 's'})`,
-      uploadedFileName,
-      closeDropzoneOnSuccess: false
-    });
-
-    // Clear pendingUpload flags on slots
-    setSlots(prev => ({
-      site_stock: { ...prev.site_stock, pendingUpload: false },
-      kgb_used: { ...prev.kgb_used, pendingUpload: false },
-      stock_transfer: { ...prev.stock_transfer, pendingUpload: false }
-    }));
+    try {
+      await executeReconciliationAndSync({
+        siteStockText: effectiveSiteStock,
+        kgbText: slots.kgb_used.file || slots.kgb_used.content || null,
+        transferText: slots.stock_transfer.file || slots.stock_transfer.content || null,
+        sourceLabel: `Admin Multi-File Upload & Reconciliation (${uploadedNames.length} file${uploadedNames.length === 1 ? '' : 's'})`,
+        uploadedFileName,
+        closeDropzoneOnSuccess: false
+      });
+    } finally {
+      // Always clear pendingUpload flags and update slot timestamps so UI immediately reflects saved state without refresh
+      setSlots(prev => ({
+        site_stock: { ...prev.site_stock, pendingUpload: false, updatedAt: prev.site_stock.valid ? nowIso : prev.site_stock.updatedAt },
+        kgb_used: { ...prev.kgb_used, pendingUpload: false, updatedAt: prev.kgb_used.valid ? nowIso : prev.kgb_used.updatedAt },
+        stock_transfer: { ...prev.stock_transfer, pendingUpload: false, updatedAt: prev.stock_transfer.valid ? nowIso : prev.stock_transfer.updatedAt }
+      }));
+    }
 
     // Auto-sync uploaded Fixably slots (Site Stock, KGB Used, Stock Transfers) into DC Stock Monitoring & SDR
     const syncedSlotKeys = activeSlots.filter(k => slots[k]?.valid && slots[k]?.content);
@@ -2072,16 +2121,23 @@ export default function FixablyInventoryDashboard({
     }));
   }, [currentSiteData?.items, canViewCurrentSiteSerials]);
 
-  // Available Sites grouped by region
-  const { metroManilaSitesList, provincialSitesList } = useMemo(() => {
-    if (!snapshot?.sites) return { metroManilaSitesList: [], provincialSitesList: [] };
+  // Available Sites grouped by region (cleanly separating Central DC from Metro Manila & Provincial Service Branches)
+  const { metroManilaSitesList, provincialSitesList, centralDcSitesList } = useMemo(() => {
+    if (!snapshot?.sites) return { metroManilaSitesList: [], provincialSitesList: [], centralDcSitesList: [] };
 
     const provCodes = new Set(['ABR', 'CDO', 'CEB', 'COT', 'CBO', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM']);
 
     const mm = [];
     const prov = [];
+    const dc = [];
 
     snapshot.sites.forEach(s => {
+      if (isFixablyDcSite(s)) {
+        if (isSuperadmin) {
+          dc.push(s);
+        }
+        return;
+      }
       const clean = s.siteCode.toUpperCase().replace(/^(ASP|APP)\s+/, '');
       if (provCodes.has(clean)) {
         prov.push(s);
@@ -2090,8 +2146,8 @@ export default function FixablyInventoryDashboard({
       }
     });
 
-    return { metroManilaSitesList: mm, provincialSitesList: prov };
-  }, [snapshot]);
+    return { metroManilaSitesList: mm, provincialSitesList: prov, centralDcSitesList: dc };
+  }, [snapshot, isSuperadmin]);
 
   // Copy helper
   const handleCopy = (text, label) => {
@@ -2319,8 +2375,9 @@ export default function FixablyInventoryDashboard({
 
     const provCodes = new Set(['ABR', 'CDO', 'CEB', 'COT', 'CBO', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM']);
 
-    // Find all matching items across all sites
+    // Find all matching items across all sites (excluding Central DC for PMG branch users)
     const matchingItems = (snapshot?.items || []).filter(it => {
+      if (!isSuperadmin && isFixablyDcSite(it)) return false;
       const itPn = String(it.partNumber || '').trim().toUpperCase();
       const itPnClean = itPn.replace(/[^A-Z0-9]/g, '');
       return itPn === targetPartQuery || (queryClean && itPnClean === queryClean);
@@ -2350,13 +2407,14 @@ export default function FixablyInventoryDashboard({
           return sc === cleanSiteCode;
         });
 
-        const isProv = provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: it.siteName });
+        const isDcItem = isFixablyDcSite(it);
+        const isProv = !isDcItem && (provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: it.siteName }));
 
         siteStockMap.set(cleanSiteCode, {
           siteCode: it.siteCode || cleanSiteCode,
           cleanCode: cleanSiteCode,
-          siteName: it.siteName || siteObj?.siteName || siteObj?.name || `Service Branch ${cleanSiteCode}`,
-          region: isProv ? 'provincial' : 'metro_manila',
+          siteName: it.siteName || siteObj?.siteName || siteObj?.name || (isDcItem ? 'Central DC Warehouse (DC-MDC)' : `Service Branch ${cleanSiteCode}`),
+          region: isDcItem ? 'central_dc' : (isProv ? 'provincial' : 'metro_manila'),
           totalUnits: 0,
           dcStockUnits: 0,
           mspiOwnedUnits: 0,
@@ -2393,7 +2451,7 @@ export default function FixablyInventoryDashboard({
       sitesWithStock,
       locatedSerial: matchedSerial
     };
-  }, [partSearchQuery, snapshot?.items, snapshot?.sites, sites, activePartCatalog, locatedSerialUnit]);
+  }, [partSearchQuery, snapshot?.items, snapshot?.sites, sites, activePartCatalog, locatedSerialUnit, isSuperadmin]);
 
   const handleSelectSerial = useCallback((unit) => {
     if (!unit) return;
@@ -2413,9 +2471,10 @@ export default function FixablyInventoryDashboard({
     });
 
     const provCodes = new Set(['ABR', 'CDO', 'CEB', 'COT', 'CBO', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM']);
-    const isProv = provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: unit.siteName });
+    const isDcUnit = isFixablyDcSite(unit);
+    const isProv = !isDcUnit && (provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: unit.siteName }));
 
-    setSelectedRegion(isProv ? 'provincial' : 'metro_manila');
+    setSelectedRegion(isDcUnit ? 'central_dc' : (isProv ? 'provincial' : 'metro_manila'));
     setSelectedSiteCode(cleanSiteCode);
     setSegmentedTab('part_aggregations');
     setExpandedPartPn(unit.partNumber);
@@ -2835,6 +2894,24 @@ export default function FixablyInventoryDashboard({
                             <span style={{ color: '#047857', fontWeight: 600 }}> • Saved {new Date(slots.site_stock.updatedAt).toLocaleDateString()}</span>
                           )}
                         </div>
+                        {isSuperadmin && slots.site_stock.validationDetails && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
+                            {slots.site_stock.validationDetails.dcUnitsCount > 0 ? (
+                              <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '999px', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
+                                Central DC: {slots.site_stock.validationDetails.dcUnitsCount.toLocaleString()} units
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '10.5px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', background: '#f8fafc', color: '#64748b', border: '1px solid #cbd5e1' }}>
+                                0 DC units (branch-only file)
+                              </span>
+                            )}
+                            {slots.site_stock.validationDetails.branchUnitsCount > 0 && (
+                              <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '999px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' }}>
+                                Branches: {slots.site_stock.validationDetails.branchUnitsCount.toLocaleString()} units ({slots.site_stock.validationDetails.branchSitesCount || 0} sites)
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <button
@@ -2916,7 +2993,7 @@ export default function FixablyInventoryDashboard({
                 <div style={{ border: '1.5px dashed #cbd5e1', borderRadius: '8px', padding: '18px 10px', textAlign: 'center', background: '#ffffff' }}>
                   <UploadCloud size={24} color="#0284c7" style={{ margin: '0 auto 6px' }} />
                   <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0284c7' }}>Select or drop CSV / XLSX</div>
-                  <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>Fixably branch on-hand stock export</div>
+                  <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>Fixably Central DC &amp; branch on-hand stock export</div>
                 </div>
               )}
             </div>
@@ -3268,7 +3345,7 @@ export default function FixablyInventoryDashboard({
                   checked={syncWithAppInventory}
                   onChange={(e) => setSyncWithAppInventory(e.target.checked)}
                 />
-                <span>Sync with App Active Stock (Branch Inventory)</span>
+                <span>Sync with App Active Stock (Central DC &amp; Branch Inventory)</span>
               </label>
             </div>
 
@@ -5821,6 +5898,42 @@ export default function FixablyInventoryDashboard({
                   {provincialSitesList.reduce((acc, s) => acc + s.totalUnits, 0).toLocaleString()} units
                 </span>
               </button>
+
+              {isSuperadmin && centralDcSitesList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRegion('central_dc');
+                    setSelectedSiteCode('DC');
+                  }}
+                  style={{
+                    flex: 1,
+                    minWidth: '220px',
+                    padding: '11px 18px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: selectedRegion === 'central_dc' ? 'linear-gradient(135deg, #4f46e5 0%, #3730a3 100%)' : '#f8fafc',
+                    color: selectedRegion === 'central_dc' ? '#ffffff' : '#1e293b',
+                    boxShadow: selectedRegion === 'central_dc' ? '0 4px 10px rgba(79, 70, 229, 0.25)' : 'none',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Boxes size={18} color={selectedRegion === 'central_dc' ? '#ffffff' : '#4f46e5'} />
+                    <div style={{ textAlign: 'left' }}>
+                      <div style={{ fontWeight: 800, fontSize: '13.5px' }}>Central DC Warehouse</div>
+                      <div style={{ fontSize: '11.5px', opacity: 0.9 }}>DC-MDC On-Hand Stock Pool</div>
+                    </div>
+                  </div>
+                  <span style={{ background: selectedRegion === 'central_dc' ? 'rgba(255, 255, 255, 0.25)' : '#e0e7ff', color: selectedRegion === 'central_dc' ? '#ffffff' : '#3730a3', padding: '3px 10px', borderRadius: '999px', fontSize: '11.5px', fontWeight: 800 }}>
+                    {centralDcSitesList.reduce((acc, s) => acc + s.totalUnits, 0).toLocaleString()} units
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Individual Branch Selector Chips with Crisp Contrast */}
@@ -5830,7 +5943,7 @@ export default function FixablyInventoryDashboard({
               </div>
               
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                {(selectedRegion === 'metro_manila' ? metroManilaSitesList : provincialSitesList).map(site => {
+                {(selectedRegion === 'central_dc' ? centralDcSitesList : selectedRegion === 'provincial' ? provincialSitesList : metroManilaSitesList).map(site => {
                   const cleanCode = site.siteCode.replace(/^(ASP|APP)\s+/, '');
                   const isSelected = Boolean(selectedSiteCode && selectedSiteCode.toUpperCase() === cleanCode.toUpperCase());
                   const isSiteAssignedToUser = isSiteMatchingUser(site);

@@ -488,6 +488,8 @@ export function compactInventoryUnit(u) {
   if (u.transferred_to_site_code) c.tc = u.transferred_to_site_code;
   if (u.box_number && u.box_number !== 1) c.b = u.box_number;
   if (u.updated_at) c.up = u.updated_at;
+  if (u.is_fixably_synced || String(u.source || '').includes('fixably')) c.fx = 1;
+  if (u.is_unserialized) c.un = 1;
   return c;
 }
 
@@ -501,13 +503,13 @@ export function expandInventoryUnit(c) {
   if (!s) return null;
   const siteCode = String(c.c || 'BRANCH').trim().toUpperCase();
   return {
-    id: `unit-${s}`,
+    id: c.fx ? `unit-fixably-${s}` : `unit-${s}`,
     serial_number: s,
     part_number: c.p || '',
     description: c.d || 'Service Replacement Part',
     site_code: siteCode,
-    site_name: c.sn || `${siteCode} Branch`,
-    current_site_id: c.i || `site-${siteCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+    site_name: c.sn || (siteCode === 'DC-MDC' || siteCode === 'DC' ? 'Distribution Center' : `${siteCode} Branch`),
+    current_site_id: c.i || (siteCode === 'DC-MDC' || siteCode === 'DC' ? 'site-dc' : `site-${siteCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}`),
     status: c.t || 'in_stock',
     work_order_number: c.w || null,
     repair_number: c.rn || null,
@@ -517,12 +519,15 @@ export function expandInventoryUnit(c) {
     used_at: c.u || null,
     usage_notes: c.n || null,
     notes: c.nt || `${siteCode} Stock`,
-    intake_assignment: c.ia || `${siteCode} Stock`,
+    intake_assignment: c.ia || (siteCode === 'DC-MDC' || siteCode === 'DC' ? 'MDC - Forecasting' : `${siteCode} Stock`),
     received_at: c.r || new Date().toISOString(),
     stocking_price: c.pr || 99,
-    raw_serial: c.rs || s,
-    raw_serial_number: c.rs || s,
-    display_serial: s,
+    raw_serial: c.un ? '' : (c.rs || s),
+    raw_serial_number: c.un ? '' : (c.rs || s),
+    display_serial: c.un ? 'Non-Serialized' : s,
+    is_unserialized: Boolean(c.un),
+    is_fixably_synced: Boolean(c.fx),
+    ...(c.fx ? { source: 'fixably_inventory_value' } : {}),
     po_id: c.po || null,
     po_number: c.pn || null,
     outtake_at: c.oa || null,
@@ -1790,10 +1795,12 @@ export function filterAvailableDcInStockUnits({
 } = {}) {
   // 1. Track serials in active packing drafts and finalized shipments with their event timestamps
   const packedSerialsTimeMap = new Map();
+  const activeDraftSerialsSet = new Set();
 
-  const recordPackedSerial = (serial, eventTimeStr) => {
+  const recordPackedSerial = (serial, eventTimeStr, isDraft = false) => {
     const s = String(serial || '').trim().toUpperCase();
     if (!s) return;
+    if (isDraft) activeDraftSerialsSet.add(s);
     const tMs = eventTimeStr ? (new Date(eventTimeStr).getTime() || 0) : 0;
     const prevMs = packedSerialsTimeMap.get(s);
     if (prevMs === undefined || tMs > prevMs) {
@@ -1805,7 +1812,7 @@ export function filterAvailableDcInStockUnits({
   if (activePackDraft?.items && Array.isArray(activePackDraft.items) && activePackDraft.status !== 'cancelled') {
     const draftTime = activePackDraft.updated_at || activePackDraft.created_at || activePackDraft.shipment_date || null;
     activePackDraft.items.forEach(it => {
-      recordPackedSerial(it.serial_number || it.serialNumber || it.serial, it.scanned_at || it.updated_at || draftTime);
+      recordPackedSerial(it.serial_number || it.serialNumber || it.serial, it.scanned_at || it.updated_at || draftTime, true);
     });
   }
 
@@ -1817,7 +1824,7 @@ export function filterAvailableDcInStockUnits({
         if (localDraft?.items && Array.isArray(localDraft.items) && localDraft.status !== 'shipped' && localDraft.status !== 'delivered' && localDraft.status !== 'cancelled') {
           const draftTime = localDraft.updated_at || localDraft.created_at || localDraft.shipment_date || null;
           localDraft.items.forEach(it => {
-            recordPackedSerial(it.serial_number || it.serialNumber || it.serial, it.scanned_at || it.updated_at || draftTime);
+            recordPackedSerial(it.serial_number || it.serialNumber || it.serial, it.scanned_at || it.updated_at || draftTime, true);
           });
         }
       }
@@ -1834,7 +1841,7 @@ export function filterAvailableDcInStockUnits({
             if (d?.items && Array.isArray(d.items) && d.status !== 'shipped' && d.status !== 'delivered' && d.status !== 'cancelled') {
               const draftTime = d.updated_at || d.created_at || d.shipment_date || null;
               d.items.forEach(it => {
-                recordPackedSerial(it.serial_number || it.serialNumber || it.serial, it.scanned_at || it.updated_at || draftTime);
+                recordPackedSerial(it.serial_number || it.serialNumber || it.serial, it.scanned_at || it.updated_at || draftTime, true);
               });
             }
           }
@@ -1894,7 +1901,10 @@ export function filterAvailableDcInStockUnits({
     if (u.status !== 'in_stock' && u.status) return false;
 
     // Exclude items in active packing draft or shipments UNLESS the unit was scanned in the current receiving session
-    // or newly received into DC warehouse after that historical shipment/draft
+    // or newly received/synced into DC warehouse after that historical shipment
+    if (activeDraftSerialsSet.has(cleanSerial) && !sessionSerialsSet.has(cleanSerial)) {
+      return false;
+    }
     if (packedSerialsTimeMap.has(cleanSerial) && !sessionSerialsSet.has(cleanSerial)) {
       const packEventMs = packedSerialsTimeMap.get(cleanSerial) || 0;
       const uReceiveMs = Math.max(
@@ -1914,12 +1924,20 @@ export function filterAvailableDcInStockUnits({
                  (Array.isArray(sites) && sites.find(s => (s.id === u.current_site_id || s.code === u.current_site_id) && s.is_dc));
     if (!isDc) return false;
 
-    // Exclude outdated parts prior to September 2026 (delivered to sites prior to September period)
+    const isFixablyAuthoritative = Boolean(
+      u.is_fixably_synced ||
+      String(u.source || '').toLowerCase().includes('fixably') ||
+      String(u.id || '').startsWith('unit-fixably-') ||
+      String(u.id || '').startsWith('fixably-') ||
+      cleanSerial.startsWith('FIX-DC-')
+    );
+
+    // Exclude outdated non-Fixably legacy parts prior to September 2026 (while preserving 100% of Fixably Inventory Value.csv DC stock of any age)
     const recvDate = (u.received_at || u.created_at || u.intake_date || '').substring(0, 10);
-    if (recvDate && recvDate < '2026-09-01') return false;
+    if (!isFixablyAuthoritative && recvDate && recvDate < '2026-09-01') return false;
 
     // Exclude virtual / PO items that belong strictly to PO history tracking, not active physical warehouse inventory
-    if (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number)) return false;
+    if (!isFixablyAuthoritative && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
 
     return true;
   });

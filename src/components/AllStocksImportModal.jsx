@@ -267,15 +267,20 @@ export default function AllStocksImportModal({
         percent: 55
       }));
 
+      const hasDcInImport = validItems.some(
+        i => i.isDcSite || i.site_code === 'DC' || i.site_code === 'DC-MDC' || i.current_site_id === 'site-dc'
+      );
       const res = await batchAddScanInUnits(
         validItems,
         null,
         'Branch Stock',
         'ALL',
         'ALL',
-        'All Retail Branches',
+        'Central DC & Service Branches',
         {
+          isFixablySync: true,
           replaceExistingBranchStock: Boolean(clearBeforeImport),
+          replaceExistingDcStock: Boolean(clearBeforeImport && hasDcInImport),
           onProgress: ({ stage, detail, percent, current, total }) => {
             const mappedPercent = Math.min(96, Math.max(45, Math.round(45 + ((percent || 0) * 0.52))));
             setImportProgress(prev => ({

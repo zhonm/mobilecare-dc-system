@@ -438,6 +438,13 @@ export function matchAndReconcileKgbConsumption({
     // Check if unit currently exists in inventory_units
     const existingUnit = updatedUnitsMap.get(serial);
     if (existingUnit) {
+      const existingSiteCode = String(existingUnit.site_code || '').toUpperCase();
+      const isExistingDc = existingSiteCode === 'DC-MDC' || existingSiteCode === 'DC' || existingUnit.current_site_id === 'site-dc';
+      const existingRecvDate = String(existingUnit.received_at || existingUnit.lastReceivedDate || '').substring(0, 10);
+      // Protect Central DC warehouse units that were received/returned on or after an older KGB repair date
+      if (isExistingDc && existingRecvDate && dateUsedString && existingRecvDate >= dateUsedString) {
+        continue;
+      }
       // Existing on-hand unit transitioning to USED
       const updatedUnit = {
         ...existingUnit,
@@ -514,7 +521,8 @@ export function matchAndReconcileKgbConsumption({
 
     const reconciledItems = fixablySnapshot.items.map(it => {
       const s = String(it.serialNumber || it.serial_number || '').trim().toUpperCase();
-      if (s && kgbMatchedSerialsSet.has(s)) {
+      const isItemDc = it.isDcSite || it.siteCode === 'DC' || it.siteCode === 'DC-MDC';
+      if (s && kgbMatchedSerialsSet.has(s) && !isItemDc) {
         return {
           ...it,
           status: 'used',
@@ -682,6 +690,7 @@ export async function executeKgbConsumptionSync({
     } catch (e) {}
   } catch (e) {}
   await dbStorage.setItem('mdc_inventory', updatedInventoryUnits);
+  await dbStorage.setItem('mdc_live_dc_inventory_units', updatedInventoryUnits, { skipLocalStorage: true });
 
   // B. Master Used Parts Registry (persist under both canonical keys for full cross-module parity)
   let existingUsedReg = [];

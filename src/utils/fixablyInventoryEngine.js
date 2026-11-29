@@ -120,6 +120,36 @@ export function calculateAging(lastReceivedDate, currentDate = new Date()) {
 }
 
 /**
+ * Determines whether a normalized site code or item belongs to Central DC Warehouse.
+ */
+export function isFixablyDcSite(siteOrItem) {
+  if (!siteOrItem) return false;
+  if (typeof siteOrItem === 'object') {
+    if (siteOrItem.isDcSite || siteOrItem.is_dc) return true;
+    const rawCode = String(siteOrItem.siteCode || siteOrItem.site_code || siteOrItem.cleanSiteCode || siteOrItem.code || '').trim().toUpperCase();
+    if (rawCode === 'DC' || rawCode === 'DC-MDC' || rawCode === 'MDC') return true;
+    const rawId = String(siteOrItem.siteId || siteOrItem.current_site_id || siteOrItem.id || '').trim().toLowerCase();
+    if (rawId === 'site-dc') return true;
+    const norm = normalizeSite(siteOrItem.stockName || siteOrItem.originalStockName || '');
+    return norm.code === 'DC';
+  }
+  const clean = String(siteOrItem).trim().toUpperCase();
+  if (clean === 'DC' || clean === 'DC-MDC' || clean === 'MDC' || clean === 'SITE-DC') return true;
+  return normalizeSite(clean).code === 'DC';
+}
+
+/**
+ * Infers the canonical Central DC intake assignment tag from Fixably Stock Name / Stock Type.
+ */
+export function inferDcAssignmentFromStockName(stockName = '', stockType = '') {
+  const combined = `${stockName || ''} ${stockType || ''}`.toUpperCase();
+  if (combined.includes('CRBR')) return 'DC - CRBR';
+  if (combined.includes('SVNR')) return 'SVNR - Service Non-Repair';
+  if (combined.includes('TRANSFER')) return 'Transfer Parts';
+  return 'MDC - Forecasting';
+}
+
+/**
  * Classifies an item/serial as DC Stock vs MSPI-Owned / C/I REP.
  */
 export function classifyStockType(serial, stockName = '', stockType = '', dynamicDcSerials = null) {
@@ -327,12 +357,17 @@ export async function validateFixablyFile(fileOrContent, expectedType = null) {
 
     if (detectedType === 'site_stock') {
       const rawHeaderRow = parseDelimitedLine(lines[headerIdx], delimiter).map(h => h.trim().toLowerCase().replace(/^"|"$/g, '').replace(/^\ufeff/, ''));
+      const idxStockName = rawHeaderRow.findIndex(h => h.includes('stock name') || h.includes('location') || h.includes('site') || h.includes('branch'));
       const idxQty = rawHeaderRow.findIndex(h => h.includes('quantity') || h.includes('qty'));
       const idxSerial = rawHeaderRow.findIndex(h => h.includes('serial') || h.includes('s/n'));
       const idxPart = rawHeaderRow.findIndex(h => h.includes('part number') || h.includes('product code'));
       const seenSerials = new Set();
+      const branchSitesSet = new Set();
       let duplicateSerialsCount = 0;
       let missingFieldsCount = 0;
+      let dcUnitsCount = 0;
+      let branchUnitsCount = 0;
+      let unserializedUnitsCount = 0;
 
       for (let i = headerIdx + 1; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -341,16 +376,33 @@ export async function validateFixablyFile(fileOrContent, expectedType = null) {
         if (!cols || cols.length <= 1) continue;
         const qty = idxQty !== -1 ? (parseInt((cols[idxQty] || '1').replace(/[^0-9]/g, ''), 10) || 1) : 1;
         calculatedRowCount += qty;
+        const rawStock = idxStockName !== -1 ? String(cols[idxStockName] || '').replace(/^"|"$/g, '').trim() : '';
+        const normStockSite = normalizeSite(rawStock);
+        if (normStockSite.code === 'DC') {
+          dcUnitsCount += qty;
+        } else {
+          branchUnitsCount += qty;
+          if (normStockSite.code && normStockSite.code !== 'UNKNOWN') {
+            branchSitesSet.add(normStockSite.code);
+          }
+        }
         const sn = idxSerial !== -1 ? String(cols[idxSerial] || '').replace(/^"|"$/g, '').trim().toUpperCase() : '';
         const pn = idxPart !== -1 ? String(cols[idxPart] || '').replace(/^"|"$/g, '').trim() : '';
         if (!pn) missingFieldsCount++;
-        if (sn && !['NOT VISIBLE', 'N/A', 'NONE', 'UNKNOWN'].includes(sn)) {
+        if (sn && !['NOT VISIBLE', 'N/A', 'N//A', 'NONE', 'UNKNOWN', 'FOR DELETE'].includes(sn)) {
           if (seenSerials.has(sn)) duplicateSerialsCount++;
           else seenSerials.add(sn);
+        } else {
+          unserializedUnitsCount += qty;
         }
       }
       validationDetails = {
         totalRows: calculatedRowCount,
+        dcUnitsCount,
+        branchUnitsCount,
+        hasDcStock: dcUnitsCount > 0,
+        branchSitesCount: branchSitesSet.size,
+        unserializedUnitsCount,
         uniqueSerials: seenSerials.size,
         duplicateCount: duplicateSerialsCount,
         missingFieldsCount,
@@ -379,13 +431,17 @@ export async function validateFixablyFile(fileOrContent, expectedType = null) {
       calculatedRowCount = Math.max(0, lines.length - headerIdx - 1);
     }
 
+    const dcBreakdownSuffix = detectedType === 'site_stock' && validationDetails?.dcUnitsCount > 0
+      ? ` — ${validationDetails.dcUnitsCount.toLocaleString()} Central DC + ${validationDetails.branchUnitsCount.toLocaleString()} Branch units`
+      : '';
+
     return {
       valid: true,
       detectedType,
       rowCount: calculatedRowCount,
       delimiter,
       validationDetails,
-      message: `Valid ${detectedType === 'site_stock' ? 'Site Stocks' : detectedType === 'kgb_used' ? 'KGB Used' : 'Stock Transfers'} file (${calculatedRowCount.toLocaleString()} rows)`
+      message: `Valid ${detectedType === 'site_stock' ? 'Site Stocks' : detectedType === 'kgb_used' ? 'KGB Used' : 'Stock Transfers'} file (${calculatedRowCount.toLocaleString()} rows${dcBreakdownSuffix})`
     };
   } catch (err) {
     return { valid: false, error: `Validation error: ${err?.message || err}` };
@@ -812,20 +868,24 @@ export async function parseFixablyExportCsv(fileOrContent, options = {}) {
     const siteCatalog = options.sites || [];
 
     const resolveMatchedSite = (normSite) => {
+      const isDcNorm = normSite.code === 'DC' || normSite.code === 'DC-MDC';
       const matchedSite = siteCatalog.find(s => {
         if (!s) return false;
         const code = String(s.code || '').toUpperCase();
         const clean = code.replace(/^(ASP|APP)\s+/, '');
+        if (isDcNorm) {
+          return Boolean(s.is_dc || code === 'DC-MDC' || code === 'DC' || s.id === 'site-dc');
+        }
         return code === normSite.code || clean === normSite.code ||
           (normSite.code === 'VER' && (clean === 'VN' || code === 'ASP VN')) ||
           (normSite.code === 'MAG' && (clean === 'RM' || code === 'APP RM')) ||
           (normSite.code === 'ILO' && (clean === 'ILO' || code === 'ASP ILO')) ||
           (normSite.code === 'COT' && (clean === 'COT' || code === 'ASP COT'));
       });
-      const siteCode = normSite.code;
+      const siteCode = isDcNorm ? 'DC' : normSite.code;
       const siteName = matchedSite?.name || normSite.name;
-      const siteId = matchedSite?.id || `site-${siteCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
-      return { matchedSite, siteCode, siteName, siteId };
+      const siteId = matchedSite?.id || (isDcNorm ? 'site-dc' : `site-${siteCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}`);
+      return { matchedSite, siteCode, siteName, siteId, isDcSite: isDcNorm };
     };
 
     const items = [];
@@ -895,23 +955,30 @@ export async function parseFixablyExportCsv(fileOrContent, options = {}) {
       if (
         latestTr &&
         latestTr.toSiteCode &&
-        latestTr.toSiteCode !== 'DC' &&
         latestTr.toSiteCode !== 'UNKNOWN' &&
-        !latestTr.isReturnToDc &&
         !latestTr.isAdjustment &&
         latestTr.toSiteCode !== originalNormCode &&
-        latestTr.receivedDate &&
-        (!originalReceivedDate || latestTr.receivedDate >= originalReceivedDate)
+        latestTr.receivedDate
       ) {
-        const destNormSite = normalizeSite(latestTr.toStock || latestTr.toSiteCode);
-        const destResolved = resolveMatchedSite(destNormSite);
-        matchedSite = destResolved.matchedSite;
-        siteCode = destResolved.siteCode;
-        siteName = destResolved.siteName;
-        siteId = destResolved.siteId;
-        effectiveStockName = latestTr.toStock || `${destNormSite.code}_MSPI-Owned`;
-        effectiveLastReceived = latestTr.receivedDate;
-        wasRelocatedByTransfer = true;
+        // For live DC stock in Inventory Value.csv, only relocate out of DC if the outbound transfer happened STRICTLY AFTER
+        // the DC received date. Same-day or undated historical transfers must never steal active Central DC stock.
+        const canRelocateFromDc = originalNormCode === 'DC'
+          ? Boolean(originalReceivedDate && latestTr.receivedDate > originalReceivedDate && latestTr.toSiteCode !== 'DC' && !latestTr.isReturnToDc)
+          : (latestTr.toSiteCode === 'DC' || latestTr.isReturnToDc)
+            ? Boolean(originalReceivedDate && latestTr.receivedDate > originalReceivedDate)
+            : (!originalReceivedDate || latestTr.receivedDate >= originalReceivedDate);
+
+        if (canRelocateFromDc) {
+          const destNormSite = normalizeSite(latestTr.toStock || latestTr.toSiteCode);
+          const destResolved = resolveMatchedSite(destNormSite);
+          matchedSite = destResolved.matchedSite;
+          siteCode = destResolved.siteCode;
+          siteName = destResolved.siteName;
+          siteId = destResolved.siteId;
+          effectiveStockName = latestTr.toStock || `${destNormSite.code}_MSPI-Owned`;
+          effectiveLastReceived = latestTr.receivedDate;
+          wasRelocatedByTransfer = true;
+        }
       }
 
       // Stock Classification
@@ -943,6 +1010,9 @@ export async function parseFixablyExportCsv(fileOrContent, options = {}) {
         ? transferChain.transferCount
         : (stockClassification === 'DC Stock' ? 1 : 0);
 
+      const isItemDc = siteCode === 'DC' || siteCode === 'DC-MDC' || resolvedNormCode === 'DC';
+      const itemDcAssignment = isItemDc ? inferDcAssignmentFromStockName(effectiveStockName, rawStockType) : null;
+
       for (let q = 1; q <= qtyUnits; q++) {
         const itemRecord = {
           id: `fixably-${i}-${cleanPn}-${cleanSerial || 'noserial'}${qtyUnits > 1 ? `-${q}` : ''}`,
@@ -973,6 +1043,8 @@ export async function parseFixablyExportCsv(fileOrContent, options = {}) {
           site_name: siteName,
           siteId,
           current_site_id: siteId,
+          isDcSite: isItemDc,
+          dcAssignment: itemDcAssignment,
           agingDays: aging.days,
           agingBracket: aging.bracket,
           statusLabel: aging.statusLabel,
@@ -1209,6 +1281,13 @@ export async function parseFixablyExportCsv(fileOrContent, options = {}) {
 
     siteSummaries.sort((a, b) => a.siteCode.localeCompare(b.siteCode));
 
+    const dcSiteSummary = siteSummaries.find(s => isFixablyDcSite(s));
+    const dcUnitsCount = dcSiteSummary?.totalUnits || 0;
+    const dcValue = dcSiteSummary?.totalValue || 0;
+    const branchUnitsCount = Math.max(0, totalNetworkUnits - dcUnitsCount);
+    const branchValue = Math.max(0, totalNetworkValue - dcValue);
+    const branchSitesCount = siteSummaries.filter(s => !isFixablyDcSite(s)).length;
+
     return {
       success: true,
       fileName,
@@ -1225,6 +1304,12 @@ export async function parseFixablyExportCsv(fileOrContent, options = {}) {
       globalMetrics: {
         totalUnits: totalNetworkUnits,
         totalValue: totalNetworkValue,
+        dcUnitsCount,
+        dcValue,
+        branchUnitsCount,
+        branchValue,
+        branchSitesCount,
+        hasDcStock: dcUnitsCount > 0,
         uniqueParts: partsCatalogMap.size,
         sitesCount: siteSummaries.length,
         investigationCount: investigationItems.length,
@@ -1796,6 +1881,9 @@ export function compactFixablySnapshot(snapshot) {
       agingDays: typeof it.agingDays === 'number' ? it.agingDays : 0,
       agingBracket: it.agingBracket || AGING_BRACKETS.IN_STOCK
     };
+    if (it.rowIndex !== undefined) item.rowIndex = it.rowIndex;
+    if (it.isDcSite) item.isDcSite = true;
+    if (it.dcAssignment) item.dcAssignment = it.dcAssignment;
     if (it.stockName) item.stockName = it.stockName;
     if (it.originalStockName && it.originalStockName !== it.stockName) {
       item.originalStockName = it.originalStockName;
@@ -1988,6 +2076,12 @@ export function hydrateFixablySnapshot(snapshot, sitesList = []) {
     const siteCode = normSite.code || 'UNKNOWN';
     it.siteCode = siteCode;
     it.cleanSiteCode = siteCode;
+    if (siteCode === 'DC' || siteCode === 'DC-MDC') {
+      it.isDcSite = true;
+      if (!it.dcAssignment) {
+        it.dcAssignment = inferDcAssignmentFromStockName(it.stockName || it.originalStockName || '', it.rawStockType || '');
+      }
+    }
     if (it.wasRelocatedByTransfer || it.relocatedByTransfer) {
       it.relocatedByTransfer = true;
       it.wasRelocatedByTransfer = true;
@@ -2007,20 +2101,26 @@ export function hydrateFixablySnapshot(snapshot, sitesList = []) {
     }
 
     if (!siteMap.has(siteCode)) {
-      const matchedSite = (sitesList || []).find(s => (s.code || '').toUpperCase().replace(/^(ASP|APP)\s+/, '') === siteCode);
+      const isDc = siteCode === 'DC' || siteCode === 'DC-MDC';
+      const matchedSite = (sitesList || []).find(s =>
+        isDc
+          ? Boolean(s.is_dc || ['DC', 'DC-MDC'].includes(String(s.code || '').toUpperCase()) || s.id === 'site-dc')
+          : (s.code || '').toUpperCase().replace(/^(ASP|APP)\s+/, '') === siteCode
+      );
       const dirEntry = OFFICIAL_BRANCH_DIRECTORY[siteCode] || OFFICIAL_BRANCH_DIRECTORY[`APP ${siteCode}`] || OFFICIAL_BRANCH_DIRECTORY[`ASP ${siteCode}`] || {};
-      const siteName = dirEntry.name || matchedSite?.name || it.siteName || siteCode;
+      const siteName = dirEntry.name || matchedSite?.name || it.siteName || (isDc ? 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center' : siteCode);
 
       siteMap.set(siteCode, {
         siteCode,
         siteName,
-        siteId: matchedSite?.id || it.siteId || it.current_site_id || `site-${siteCode.toLowerCase()}`,
+        siteId: matchedSite?.id || it.siteId || it.current_site_id || (isDc ? 'site-dc' : `site-${siteCode.toLowerCase()}`),
+        isDcSite: isDc,
         shipTo: dirEntry.ship_to || matchedSite?.ship_to || null,
-        supervisor: dirEntry.contact_person || matchedSite?.contact_person || 'Store Supervisor',
+        supervisor: dirEntry.contact_person || matchedSite?.contact_person || (isDc ? 'DC Warehouse Supervisor' : 'Store Supervisor'),
         phone: dirEntry.contact_phone || matchedSite?.contact_phone || '',
         email: dirEntry.contact_email || matchedSite?.contact_email || '',
         address: dirEntry.full_address || matchedSite?.full_address || matchedSite?.address || '',
-        region: dirEntry.region || (['ABR', 'CDO', 'CEB', 'COT', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM'].includes(siteCode) ? 'Provincial' : 'Metro Manila'),
+        region: isDc ? 'Central DC' : (dirEntry.region || (['ABR', 'CDO', 'CEB', 'COT', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM'].includes(siteCode) ? 'Provincial' : 'Metro Manila')),
         items: []
       });
     }
@@ -2064,9 +2164,22 @@ export function hydrateFixablySnapshot(snapshot, sitesList = []) {
     }
   });
 
+  const dcHydratedSummary = siteSummaries.find(s => isFixablyDcSite(s));
+  const dcHydratedUnits = dcHydratedSummary?.totalUnits || 0;
+  const dcHydratedValue = dcHydratedSummary?.totalValue || 0;
+  const branchHydratedUnits = Math.max(0, totalNetworkUnits - dcHydratedUnits);
+  const branchHydratedValue = Math.max(0, totalNetworkValue - dcHydratedValue);
+  const branchHydratedSites = siteSummaries.filter(s => !isFixablyDcSite(s)).length;
+
   const reconstructedGlobalMetrics = {
     totalUnits: totalNetworkUnits,
     totalValue: totalNetworkValue,
+    dcUnitsCount: dcHydratedUnits,
+    dcValue: dcHydratedValue,
+    branchUnitsCount: branchHydratedUnits,
+    branchValue: branchHydratedValue,
+    branchSitesCount: branchHydratedSites,
+    hasDcStock: dcHydratedUnits > 0,
     uniqueParts: uniquePartsSet.size,
     sitesCount: siteSummaries.length,
     investigationCount: investigationItems.length,

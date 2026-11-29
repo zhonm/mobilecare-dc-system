@@ -3573,11 +3573,15 @@ export async function parseFixablyInventoryValueCsv(
     function resolveBranchSite(stockName) {
       const cleanStock = String(stockName || '').trim();
       const norm = normalizeSite(cleanStock);
+      const isDcNorm = norm.code === 'DC' || norm.code === 'DC-MDC';
 
       let siteMatch = (sites || []).find(s => {
         if (!s) return false;
         const sCode = String(s.code || '').toUpperCase();
         const sClean = sCode.replace(/^(ASP|APP)\s+/, '');
+        if (isDcNorm) {
+          return Boolean(s.is_dc || sCode === 'DC-MDC' || sCode === 'DC' || s.id === 'site-dc');
+        }
         return sCode === norm.code || sClean === norm.code ||
                (norm.code === 'VER' && (sClean === 'VN' || sCode === 'ASP VN')) ||
                (norm.code === 'MAG' && (sClean === 'RM' || sCode === 'APP RM')) ||
@@ -3588,8 +3592,18 @@ export async function parseFixablyInventoryValueCsv(
       if (siteMatch) {
         return {
           id: siteMatch.id,
-          code: siteMatch.code,
-          name: siteMatch.name
+          code: isDcNorm ? 'DC-MDC' : siteMatch.code,
+          name: siteMatch.name,
+          isDc: isDcNorm
+        };
+      }
+
+      if (isDcNorm) {
+        return {
+          id: 'site-dc',
+          code: 'DC-MDC',
+          name: 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center',
+          isDc: true
         };
       }
 
@@ -3682,6 +3696,9 @@ export async function parseFixablyInventoryValueCsv(
           site_code: site.code,
           site_name: site.name,
           current_site_id: site.id,
+          isDcSite: Boolean(site.isDc),
+          is_fixably_synced: true,
+          source: 'fixably_inventory_value',
           sheetName: site.code,
           stockName,
           stockType
@@ -3707,6 +3724,9 @@ export async function parseFixablyInventoryValueCsv(
           site_code: site.code,
           site_name: site.name,
           current_site_id: site.id,
+          isDcSite: Boolean(site.isDc),
+          is_fixably_synced: true,
+          source: 'fixably_inventory_value',
           sheetName: site.code,
           stockName,
           stockType

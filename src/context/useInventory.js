@@ -27,6 +27,22 @@ import { parseKgbUsedFile, matchAndReconcileKgbConsumption, MASTER_USED_PARTS_RE
 
 export { getBasePoNumber, consolidatePurchaseOrdersList, consolidateDcIntakeRecordsList };
 
+// Bounded timeout helper so stalled cloud HTTP requests never freeze the UI or keep "Saving..." stuck
+function runWithTimeout(promise, ms = 12000, label = 'cloud operation') {
+  let timer = null;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => {
+      timer = setTimeout(() => {
+        console.warn(`[useInventory] ${label} timed out after ${ms}ms; continuing safely.`);
+        resolve({ timedOut: true, data: null, error: { message: `Timeout after ${ms}ms` } });
+      }, ms);
+    })
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 
 export function useInventory({
   parts = [],
@@ -690,14 +706,24 @@ export function useInventory({
             if (Array.isArray(idbInv) && idbInv.length > 0) currentInv = idbInv;
           } catch (e) {}
         }
-        if (options.replaceExistingBranchStock) {
-          // If replacing branch stock (clean slate import), preserve DC units while replacing branch units
-          const isDc = (item) => {
-            const sId = String(item.current_site_id || '').toLowerCase();
-            const sCode = String(item.site_code || '').toUpperCase();
-            return sId === 'site-dc' || sCode === 'DC-MDC' || sCode === 'DC';
-          };
-          currentInv = (currentInv || []).filter(isDc);
+        const isDcCheck = (item) => {
+          const sId = String(item.current_site_id || item.site_id || item.siteId || '').toLowerCase();
+          const sCode = String(item.site_code || item.siteCode || '').toUpperCase();
+          const matchedDc = (sites || []).find(s => s?.is_dc && String(s.id).toLowerCase() === sId);
+          return sId === 'site-dc' || sCode === 'DC-MDC' || sCode === 'DC' || Boolean(matchedDc);
+        };
+        const isTerminalUnit = (item) => {
+          const st = String(item?.status || '').toLowerCase();
+          return st === 'used' || st === 'packed' || st === 'shipped' || st === 'dispatched' || Boolean(item?.used_at);
+        };
+        if (options.replaceExistingBranchStock || options.replaceExistingDcStock) {
+          currentInv = (currentInv || []).filter(item => {
+            if (isTerminalUnit(item)) return true;
+            const unitIsDc = isDcCheck(item);
+            if (unitIsDc && options.replaceExistingDcStock) return false;
+            if (!unitIsDc && options.replaceExistingBranchStock) return false;
+            return true;
+          });
         }
         const mergedMap = new Map();
         currentInv.forEach(u => {
@@ -745,32 +771,41 @@ export function useInventory({
           }
         });
         const allPoolUnits = Array.from(mergedMap.values());
+        // Cloud operational snapshots store active/in-transit units only (historical `used` KGB rows live in master_used_parts_registry)
+        const activeCloudPoolUnits = allPoolUnits.filter(
+          u => u && String(u.status || '').toLowerCase() !== 'used' && !String(u.id || '').startsWith('unit-kgb-')
+        );
 
         saveInventoryToLocalStorage(allPoolUnits);
         dbStorage.setItem('mdc_inventory', allPoolUnits);
+        dbStorage.setItem('mdc_live_dc_inventory_units', activeCloudPoolUnits, { skipLocalStorage: true });
         try {
           localStorage.setItem('mdc_live_inventory_updated_at', nowIso);
           localStorage.setItem('mdc_last_inventory_write_time', String(Date.now()));
         } catch (e) {}
         dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
 
-        await Promise.all([
-          unmarkPromise,
-          queuedSavedRecordsUpsert({
-            id: 'live_master_dc_inventory',
-            record_type: 'inventory_master',
-            period_label: 'Live Master DC Inventory',
-            period_year: new Date().getFullYear(),
-            period_month: new Date().getMonth() + 1,
-            period_week: 1,
-            notes: 'Master In-Stock inventory pool across all accounts',
-            saved_by_name: currentUser?.fullName || 'Warehouse Staff',
-            snapshot_data: {
-              units: allPoolUnits
-            },
-            updated_at: nowIso
-          }, { debounceMs: 800, immediate: Boolean(options.immediate) })
-        ]);
+        await runWithTimeout(
+          Promise.all([
+            unmarkPromise,
+            queuedSavedRecordsUpsert({
+              id: 'live_master_dc_inventory',
+              record_type: 'inventory_master',
+              period_label: 'Live Master DC Inventory',
+              period_year: new Date().getFullYear(),
+              period_month: new Date().getMonth() + 1,
+              period_week: 1,
+              notes: 'Master In-Stock inventory pool across all accounts',
+              saved_by_name: currentUser?.fullName || 'Warehouse Staff',
+              snapshot_data: {
+                units: activeCloudPoolUnits
+              },
+              updated_at: nowIso
+            }, { debounceMs: 800, immediate: Boolean(options.immediate) })
+          ]),
+          15000,
+          'live_master_dc_inventory upsert'
+        );
 
         // Synchronize dedicated retail branch inventory registry ONLY when branch units are modified
         const isDcUnit = (item) => {
@@ -780,26 +815,30 @@ export function useInventory({
         };
         const hasBranchChanges = Boolean(options.replaceExistingBranchStock) || units.some(item => !isDcUnit(item));
         if (hasBranchChanges) {
-          const branchUnitsList = allPoolUnits.filter(item => !isDcUnit(item));
+          const branchUnitsList = activeCloudPoolUnits.filter(item => !isDcUnit(item));
           if (branchUnitsList.length > 0) {
             dbStorage.setItem('mdc_branch_inventory_units', branchUnitsList);
             try { localStorage.setItem('mdc_branch_inventory_updated_at', nowIso); } catch (e) {}
             dbStorage.setItem('mdc_branch_inventory_updated_at', nowIso);
 
-            await queuedSavedRecordsUpsert({
-              id: 'master_branch_inventory_registry',
-              record_type: 'branch_inventory',
-              period_label: 'Master Retail Branch Inventory',
-              period_year: new Date().getFullYear(),
-              period_month: new Date().getMonth() + 1,
-              period_week: 1,
-              notes: 'Master In-Stock multi-site inventory across all MobileCare ASP service points',
-              saved_by_name: currentUser?.fullName || 'Warehouse Staff',
-              snapshot_data: {
-                units: branchUnitsList
-              },
-              updated_at: nowIso
-            }, { debounceMs: 800, immediate: Boolean(options.immediate) });
+            await runWithTimeout(
+              queuedSavedRecordsUpsert({
+                id: 'master_branch_inventory_registry',
+                record_type: 'branch_inventory',
+                period_label: 'Master Retail Branch Inventory',
+                period_year: new Date().getFullYear(),
+                period_month: new Date().getMonth() + 1,
+                period_week: 1,
+                notes: 'Master In-Stock multi-site inventory across all MobileCare ASP service points',
+                saved_by_name: currentUser?.fullName || 'Warehouse Staff',
+                snapshot_data: {
+                  units: branchUnitsList
+                },
+                updated_at: nowIso
+              }, { debounceMs: 800, immediate: Boolean(options.immediate) }),
+              15000,
+              'master_branch_inventory_registry upsert'
+            );
           }
         }
       } catch (poolErr) {
@@ -967,6 +1006,43 @@ export function useInventory({
         }
       }
 
+      if (options.replaceExistingDcStock && dcSiteId && isUUID(dcSiteId)) {
+        try {
+          const incomingDcSerials = new Set(
+            unitRows
+              .filter(r => r.current_site_id === dcSiteId)
+              .map(r => String(r.serial_number || '').trim().toUpperCase())
+              .filter(Boolean)
+          );
+          const { data: existingDcDbRows } = await runWithTimeout(
+            supabase
+              .from('inventory_units')
+              .select('id, serial_number, status')
+              .eq('current_site_id', dcSiteId)
+              .eq('status', 'in_stock')
+              .limit(5000),
+            10000,
+            'fetch stale DC rows'
+          );
+          if (Array.isArray(existingDcDbRows) && existingDcDbRows.length > 0) {
+            const staleDcIds = existingDcDbRows
+              .filter(r => !incomingDcSerials.has(String(r.serial_number || '').trim().toUpperCase()))
+              .map(r => r.id)
+              .filter(Boolean);
+            for (let i = 0; i < staleDcIds.length; i += 200) {
+              await runWithTimeout(
+                supabase.from('inventory_units').delete().in('id', staleDcIds.slice(i, i + 200)),
+                10000,
+                'delete stale DC rows'
+              );
+            }
+          }
+          dbStorage.removeItem('mdc_raw_db_inventory_units');
+        } catch (dcPruneErr) {
+          console.warn('DC stale rows cleanup notice:', dcPruneErr.message);
+        }
+      }
+
       if (unitRows.length > 0) {
         const uniqueUnitRows = Array.from(new Map(unitRows.map(r => [r.serial_number.trim().toUpperCase(), r])).values());
         const CHUNK_SIZE = 250;
@@ -978,7 +1054,11 @@ export function useInventory({
           const batch = chunks.slice(i, i + 4);
           await Promise.all(batch.map(async chunk => {
             try {
-              const { error: upsertErr } = await supabase.from('inventory_units').upsert(chunk, { onConflict: 'serial_number' });
+              const { error: upsertErr } = await runWithTimeout(
+                supabase.from('inventory_units').upsert(chunk, { onConflict: 'serial_number' }),
+                12000,
+                'inventory_units chunk upsert'
+              );
               if (upsertErr) {
                 console.warn('inventory_units chunk upsert notice:', upsertErr.message);
               }
@@ -1002,14 +1082,14 @@ export function useInventory({
         }
       }
 
-      if (setCloudSyncStatus) setCloudSyncStatus({ isSaving: false, lastSaved: new Date(), isOnline: true });
       if (broadcastCloudEvent && !options.skipBroadcast) {
         broadcastCloudEvent('STOCK_UPDATED', { count: units.length, timestamp: Date.now() });
         broadcastCloudEvent('UNITS_IMPORTED', { count: units.length, timestamp: Date.now() });
       }
     } catch (err) {
       console.warn('saveUnitsToSupabase notice:', err.message);
-      if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false }));
+    } finally {
+      if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false, lastSaved: new Date(), isOnline: true }));
     }
   };
 
@@ -1283,6 +1363,7 @@ export function useInventory({
       localStorage.setItem('mdc_parts', JSON.stringify(parts));
       localStorage.removeItem('mdc_recent_scans');
       dbStorage.setItem('mdc_inventory', syncNormalized);
+      dbStorage.setItem('mdc_live_dc_inventory_units', syncNormalized, { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
     } catch (e) {}
 
@@ -1300,6 +1381,7 @@ export function useInventory({
         console.warn('LocalStorage save error:', e);
       }
       dbStorage.setItem('mdc_inventory', normalized);
+      dbStorage.setItem('mdc_live_dc_inventory_units', normalized, { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
       return normalized;
     });
@@ -1607,6 +1689,7 @@ export function useInventory({
       }
 
       if (updatedUnits.length > 0) {
+        dbStorage.setItem('mdc_live_dc_inventory_units', updatedUnits, { skipLocalStorage: true });
         queuedSavedRecordsUpsert(supabase, {
           id: 'live_master_dc_inventory',
           record_type: 'master_inventory',
@@ -1734,8 +1817,10 @@ export function useInventory({
     const sitesByIdMap = new Map((sites || []).map(s => [s.id, s]));
     const sitesByCodeMap = new Map((sites || []).map(s => [String(s.code).toUpperCase(), s]));
     const sitesByCleanCodeMap = new Map((sites || []).map(s => [String(s.code).replace(/^(ASP|APP)\s+/, '').toUpperCase(), s]));
+    const canonicalDcSite = (sites || []).find(s => s?.is_dc || ['DC-MDC', 'DC'].includes(String(s?.code || '').toUpperCase()) || s?.id === 'site-dc') || null;
 
     const seenSerials = new Set();
+    const duplicateSerialCounters = new Map();
     const isMultiSite = targetSiteId === 'ALL' || itemsList.some(it => it.site_code && it.site_code !== targetSiteCode && it.site_code !== 'DC-MDC');
     const resolvedSiteId = isMultiSite ? 'ALL' : (targetSiteId || currentUser?.siteId || 'site-dc');
     const resolvedSiteCode = isMultiSite ? 'ALL' : (targetSiteCode || (currentUser?.siteId ? (currentUser.siteCode || 'BRANCH') : 'DC-MDC'));
@@ -1744,7 +1829,7 @@ export function useInventory({
     const siteInventoryUnits = (inventoryUnits || []).filter(u => {
       if (isMultiSite) return true;
       if (isDcDest) {
-        return u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC' || (!u.current_site_id && !u.site_code);
+        return u.current_site_id === 'site-dc' || u.current_site_id === canonicalDcSite?.id || u.site_code === 'DC-MDC' || u.site_code === 'DC' || (!u.current_site_id && !u.site_code);
       }
       return u.current_site_id === resolvedSiteId || u.site_code === resolvedSiteCode;
     });
@@ -1754,10 +1839,32 @@ export function useInventory({
       const item = itemsList[idx];
       const rawPN = String(item.part_number || item.partNumber || '').trim();
       const rawDesc = String(item.description || '').trim();
-      const cleanSerial = String(item.serial_number || item.serialNumber || '').trim().toUpperCase();
+      let cleanSerial = String(item.serial_number || item.serialNumber || '').trim().toUpperCase();
+      const isPlaceholderSerial = !cleanSerial || ['NOT VISIBLE', 'N/A', 'N//A', 'NONE', 'UNKNOWN', 'FOR DELETE'].includes(cleanSerial);
+      let isSyntheticSerial = Boolean(item.is_unserialized);
 
-      if ((!rawPN && !rawDesc) || !cleanSerial) continue;
-      if (seenSerials.has(cleanSerial)) continue;
+      if (!rawPN && !rawDesc) continue;
+      if (isPlaceholderSerial) {
+        if (options?.isFixablySync || item.allow_synthetic_serial) {
+          const itemSiteHint = String(item.site_code || item.siteCode || (isDcDest ? 'DC' : resolvedSiteCode) || 'DC')
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '') || 'DC';
+          const pnHint = (rawPN || 'PART').toUpperCase().replace(/[^A-Z0-9-]/g, '');
+          cleanSerial = `FIX-${itemSiteHint}-${pnHint}-R${item.rowIndex ?? (idx + 1)}`;
+          isSyntheticSerial = true;
+        } else {
+          continue;
+        }
+      }
+      if (seenSerials.has(cleanSerial)) {
+        if (options?.isFixablySync) {
+          const nextDup = (duplicateSerialCounters.get(cleanSerial) || 1) + 1;
+          duplicateSerialCounters.set(cleanSerial, nextDup);
+          cleanSerial = `${cleanSerial}-DUP${nextDup}`;
+        } else {
+          continue;
+        }
+      }
       seenSerials.add(cleanSerial);
 
       let part = (rawPN ? partsByPnMap.get(rawPN.toUpperCase()) : null) ||
@@ -1831,13 +1938,33 @@ export function useInventory({
         await new Promise(r => setTimeout(r, 0));
       }
 
-      const itemSiteId = resolvedItemSite?.id || item.current_site_id || item.site_id || (isMultiSite ? (resolvedItemSite?.id || (item.site_code ? `site-${item.site_code.toLowerCase().replace(/[^a-z0-9]/g, '-')}` : null)) : resolvedSiteId);
-      const itemSiteCode = resolvedItemSite?.code || item.site_code || item.siteCode || (isMultiSite ? (resolvedItemSite?.code || 'BRANCH') : resolvedSiteCode);
-      const itemSiteName = resolvedItemSite?.name || item.site_name || item.siteName || (isMultiSite ? (resolvedItemSite?.name || `${itemSiteCode} Branch`) : (targetSiteName || (isDcDest ? 'Distribution Center (DC)' : null)));
+      const rawCandidateSiteId = resolvedItemSite?.id || item.current_site_id || item.site_id || (isMultiSite ? (resolvedItemSite?.id || (item.site_code ? `site-${item.site_code.toLowerCase().replace(/[^a-z0-9]/g, '-')}` : null)) : resolvedSiteId);
+      const rawCandidateSiteCode = resolvedItemSite?.code || item.site_code || item.siteCode || (isMultiSite ? (resolvedItemSite?.code || 'BRANCH') : resolvedSiteCode);
+      const upperCandidateCode = String(rawCandidateSiteCode || '').trim().toUpperCase();
+      const isItemDc = Boolean(
+        item.isDcSite ||
+        resolvedItemSite?.is_dc ||
+        upperCandidateCode === 'DC' ||
+        upperCandidateCode === 'DC-MDC' ||
+        upperCandidateCode === 'MDC' ||
+        String(rawCandidateSiteId || '').toLowerCase() === 'site-dc' ||
+        (canonicalDcSite?.id && rawCandidateSiteId === canonicalDcSite.id) ||
+        isDcDest
+      );
 
-      const assignedType = item.intake_assignment || item.intakeAssignment || item.notes || defaultAssignment || (isDcDest ? 'MDC - Forecasting' : 'Branch Stock');
+      const itemSiteId = isItemDc
+        ? (canonicalDcSite?.id || 'site-dc')
+        : rawCandidateSiteId;
+      const itemSiteCode = isItemDc
+        ? 'DC-MDC'
+        : rawCandidateSiteCode;
+      const itemSiteName = isItemDc
+        ? (canonicalDcSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center')
+        : (resolvedItemSite?.name || item.site_name || item.siteName || (isMultiSite ? (resolvedItemSite?.name || `${itemSiteCode} Branch`) : targetSiteName));
+
+      const assignedType = item.dcAssignment || item.intake_assignment || item.intakeAssignment || item.notes || (isItemDc ? 'MDC - Forecasting' : (defaultAssignment || 'Branch Stock'));
       const assignedUpper = String(assignedType || '').trim().toUpperCase();
-      const effectiveAssignment = isDcDest
+      const effectiveAssignment = isItemDc
         ? (assignedUpper.includes('TRANSFER PARTS') || assignedUpper === 'TRANSFER'
             ? 'Transfer Parts'
             : assignedUpper.includes('SVNR')
@@ -1847,24 +1974,30 @@ export function useInventory({
             : 'MDC - Forecasting')
         : (item.intake_assignment || `${itemSiteCode || resolvedSiteCode} Stock`);
       const effectiveNotes = item.notes || effectiveAssignment;
+      const resolvedStockingPrice = Number(item.partValue || item.stocking_price) > 0
+        ? Number(item.partValue || item.stocking_price)
+        : (part.stocking_price || 99);
 
       const nowIso = new Date().toISOString();
       const processedUnit = {
-        id: existingUnit?.id || `unit-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+        id: existingUnit?.id || (options?.isFixablySync ? `unit-fixably-${validatedSerial}` : `unit-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`),
         part_id: part.id || `part-${part.part_number}`,
         part_number: part.part_number,
         description: part.description || rawDesc,
         serial_number: validatedSerial,
-        raw_serial: item.raw_serial || item.raw_serial_number || cleanSerial,
-        raw_serial_number: item.raw_serial_number || item.raw_serial || cleanSerial,
-        display_serial: item.display_serial || cleanSerial,
+        raw_serial: isSyntheticSerial ? '' : (item.raw_serial || item.raw_serial_number || cleanSerial),
+        raw_serial_number: isSyntheticSerial ? '' : (item.raw_serial_number || item.raw_serial || cleanSerial),
+        display_serial: isSyntheticSerial ? 'Non-Serialized' : (item.display_serial || cleanSerial),
+        is_unserialized: isSyntheticSerial,
+        is_fixably_synced: Boolean(options?.isFixablySync || item.is_fixably_synced),
+        source: options?.isFixablySync ? 'fixably_inventory_value' : (item.source || 'scan_in'),
         intake_assignment: effectiveAssignment,
         notes: effectiveNotes,
         current_site_id: itemSiteId,
         site_code: itemSiteCode,
         site_name: itemSiteName,
         po_id: assignedPoId || null,
-        status: item.lifecycle_status || item.status || 'in_stock',
+        status: item.lifecycle_status || (item.status && item.status !== 'VALID' ? item.status : 'in_stock'),
         used_at: item.dateUsed || item.used_at || (item.lifecycle_status === 'used' ? nowIso : null),
         work_order_number: item.workOrderNumber || item.work_order_number || null,
         usage_notes: item.usage_notes || (item.lifecycle_status === 'used' ? item.remarks : null),
@@ -1875,12 +2008,12 @@ export function useInventory({
         transferred_to_site_code: item.targetSiteCode || item.transferred_to_site_code || null,
         box_number: item.boxNumber || item.box_number || existingUnit?.box_number || 1,
         received_at: item.dateReceived || item.lastReceivedDate || item.received_at || existingUnit?.received_at || nowIso,
-        received_by: currentUser?.fullName || (isDcDest ? 'Warehouse Staff (Import)' : 'Branch Staff'),
+        received_by: currentUser?.fullName || (isItemDc ? 'Warehouse Staff (Import)' : 'Branch Staff'),
         received_by_id: currentUser?.id || null,
         added_by_user_id: currentUser?.id || null,
         created_by_site_id: itemSiteId,
-        stocking_price: part.stocking_price || 99,
-        current_owner: item.current_owner || item.currentOwner || existingUnit?.current_owner || null,
+        stocking_price: resolvedStockingPrice,
+        current_owner: isItemDc ? 'DC_MSPI-OWNED' : (item.current_owner || item.currentOwner || existingUnit?.current_owner || null),
         movement_history: item.movement_history || item.movementHistory || existingUnit?.movement_history || null,
         transfer_count: item.transfer_count ?? item.transferCount ?? existingUnit?.transfer_count ?? 0,
         latest_transfer_date: item.latest_transfer_date || item.latestTransfer?.receivedDate || existingUnit?.latest_transfer_date || null,
@@ -1943,22 +2076,36 @@ export function useInventory({
       setParts(currentParts);
     }
 
-    setInventoryUnits(prev => {
-      const isDc = (item) => {
-        const sId = String(item.current_site_id || '').toLowerCase();
-        const sCode = String(item.site_code || '').toUpperCase();
-        return sId === 'site-dc' || sCode === 'DC-MDC' || sCode === 'DC';
-      };
+    const isDcUnitMatch = (item) => {
+      const sId = String(item?.current_site_id || '').toLowerCase();
+      const sCode = String(item?.site_code || '').toUpperCase();
+      return sId === 'site-dc' || (canonicalDcSite?.id && String(canonicalDcSite.id).toLowerCase() === sId) || sCode === 'DC-MDC' || sCode === 'DC';
+    };
+    const isTerminalLifecycle = (item) => {
+      const st = String(item?.status || '').toLowerCase();
+      return st === 'used' || st === 'packed' || st === 'shipped' || st === 'dispatched' || Boolean(item?.used_at);
+    };
+    const dcNewUnits = newUnits.filter(isDcUnitMatch);
+    const shouldReplaceBranch = Boolean(options?.replaceExistingBranchStock ?? isMultiSite);
+    const shouldReplaceDc = Boolean(options?.replaceExistingDcStock);
 
+    let reconciledPoolSnapshot = null;
+    setInventoryUnits(prev => {
       let baseUnits = prev || [];
-      if (options?.replaceExistingBranchStock || isMultiSite) {
-        // Clean slate multi-site import: purge existing branch units while preserving DC stock
-        baseUnits = baseUnits.filter(isDc);
+      if (shouldReplaceBranch || shouldReplaceDc) {
+        baseUnits = baseUnits.filter(item => {
+          if (isTerminalLifecycle(item)) return true;
+          const unitIsDc = isDcUnitMatch(item);
+          if (unitIsDc && shouldReplaceDc) return false;
+          if (!unitIsDc && shouldReplaceBranch) return false;
+          return true;
+        });
       }
 
       const serialsToImport = new Set(newUnits.map(u => String(u.serial_number || '').toUpperCase()));
       const untouchedUnits = baseUnits.filter(u => !serialsToImport.has(String(u.serial_number || '').toUpperCase()));
       const updated = [...untouchedUnits, ...newUnits];
+      reconciledPoolSnapshot = updated;
       try {
         localStorage.removeItem('mdc_is_cleared');
         saveInventoryToLocalStorage(updated);
@@ -1967,9 +2114,11 @@ export function useInventory({
       } catch (e) {
         console.warn('LocalStorage batch save error:', e);
       }
-      dbStorage.setItem('mdc_inventory', updated);
       const nowIso = new Date().toISOString();
-      const branchOnly = updated.filter(item => !isDc(item));
+      dbStorage.setItem('mdc_inventory', updated);
+      dbStorage.setItem('mdc_live_dc_inventory_units', updated, { skipLocalStorage: true });
+      dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
+      const branchOnly = updated.filter(item => !isDcUnitMatch(item));
       if (branchOnly.length > 0) {
         dbStorage.setItem('mdc_branch_inventory_units', branchOnly);
         try { localStorage.setItem('mdc_branch_inventory_updated_at', nowIso); } catch (e) {}
@@ -1978,6 +2127,73 @@ export function useInventory({
       return updated;
     });
 
+    // Synchronize Fixably DC Snapshot Batch into DC Stock Records (Receive Scan-In -> DC Stock Records)
+    if (options?.isFixablySync && dcNewUnits.length > 0 && setDcIntakeRecords) {
+      try {
+        const snapshotDateIso = new Date().toISOString();
+        const fixablyDcRecord = {
+          id: 'INTAKE-DIRECT-FIXABLY-DC',
+          record_name: `Fixably Inventory Value — Central DC Stock (${dcNewUnits.length.toLocaleString()} units)`,
+          intake_date: snapshotDateIso,
+          po_number: null,
+          po_id: null,
+          supplier: 'Fixably Daily Inventory Value Sync',
+          received_by: currentUser?.fullName || 'Super Admin',
+          received_by_id: currentUser?.id || null,
+          site_id: canonicalDcSite?.id || 'site-dc',
+          site_code: 'DC-MDC',
+          site_name: canonicalDcSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center',
+          total_units: dcNewUnits.length,
+          items: dcNewUnits.map(u => ({
+            id: u.id,
+            part_id: u.part_id,
+            part_number: u.part_number,
+            description: u.description,
+            serial_number: u.serial_number,
+            intake_assignment: u.intake_assignment || 'MDC - Forecasting',
+            stocking_price: u.stocking_price || 99,
+            received_at: u.received_at || snapshotDateIso,
+            status: 'in_stock',
+            is_fixably_synced: true,
+            source: 'fixably_inventory_value'
+          })),
+          notes: options?.sourceFileName
+            ? `Synced from Fixably Unified Ingestion (${options.sourceFileName})`
+            : 'Synced from Fixably Inventory Value CSV',
+          updated_at: snapshotDateIso
+        };
+
+        let nextIntakeRecords = [];
+        setDcIntakeRecords(prev => {
+          const filteredPrev = (prev || []).filter(r => r?.id !== 'INTAKE-DIRECT-FIXABLY-DC');
+          nextIntakeRecords = [fixablyDcRecord, ...filteredPrev];
+          try {
+            localStorage.setItem('mdc_dc_intake_records', JSON.stringify(nextIntakeRecords));
+          } catch (e) {}
+          dbStorage.setItem('mdc_dc_intake_records', nextIntakeRecords);
+          return nextIntakeRecords;
+        });
+
+        if (supabase) {
+          const formattedRow = formatDcIntakeRecordForDb(fixablyDcRecord, currentUser);
+          if (formattedRow) {
+            supabase.from('dc_intake_records').upsert(formattedRow, { onConflict: 'id' }).then(() => {}).catch(() => {});
+          }
+          queuedSavedRecordsUpsert({
+            id: 'master_dc_intakes_registry',
+            record_type: 'intake_registry',
+            period_label: 'Master DC Intakes Registry',
+            period_year: new Date().getFullYear(),
+            period_month: new Date().getMonth() + 1,
+            snapshot_data: { records: nextIntakeRecords },
+            updated_at: snapshotDateIso
+          }, { debounceMs: 500 });
+        }
+      } catch (intakeSyncErr) {
+        console.warn('Fixably DC Stock Records batch sync notice:', intakeSyncErr?.message || intakeSyncErr);
+      }
+    }
+
     // Reset cleared site timestamps for imported sites so units are visible immediately and persist across sync
     try {
       const localClearedSites = JSON.parse(localStorage.getItem('mdc_cleared_site_timestamps') || '{}');
@@ -1985,6 +2201,11 @@ export function useInventory({
       if (isMultiSite || resolvedSiteId === 'ALL') {
         delete updatedClearedSites['ALL_BRANCHES'];
         delete updatedClearedSites['ENTIRE_SYSTEM'];
+      }
+      if (dcNewUnits.length > 0) {
+        ['site-dc', 'SITE-DC', 'DC', 'dc', 'DC-MDC', 'dc-mdc', canonicalDcSite?.id, String(canonicalDcSite?.id || '').toLowerCase(), String(canonicalDcSite?.id || '').toUpperCase()].forEach(k => {
+          if (k) delete updatedClearedSites[k];
+        });
       }
       newUnits.forEach(u => {
         const sId = String(u.current_site_id || '').trim();
@@ -1998,30 +2219,25 @@ export function useInventory({
       dbStorage.setItem('mdc_cleared_site_timestamps', updatedClearedSites);
 
       if (supabase) {
-        await supabase.from('saved_records').upsert({
-          id: 'cleared_sites_registry',
-          record_type: 'cleared_sites',
-          period_label: 'Cleared Sites Registry',
-          period_year: new Date().getFullYear(),
-          period_month: new Date().getMonth() + 1,
-          snapshot_data: { clearedSites: updatedClearedSites },
-          updated_at: new Date().toISOString()
-        }, { onConflict: 'id' });
-        queuedSavedRecordsUpsert({
-          id: 'cleared_sites_registry',
-          record_type: 'cleared_sites',
-          period_label: 'Cleared Sites Registry',
-          period_year: new Date().getFullYear(),
-          period_month: new Date().getMonth() + 1,
-          snapshot_data: { clearedSites: updatedClearedSites },
-          updated_at: new Date().toISOString()
-        }, { debounceMs: 0, immediate: true });
+        await runWithTimeout(
+          queuedSavedRecordsUpsert({
+            id: 'cleared_sites_registry',
+            record_type: 'cleared_sites',
+            period_label: 'Cleared Sites Registry',
+            period_year: new Date().getFullYear(),
+            period_month: new Date().getMonth() + 1,
+            snapshot_data: { clearedSites: updatedClearedSites },
+            updated_at: new Date().toISOString()
+          }, { debounceMs: 0, immediate: true }),
+          10000,
+          'cleared_sites_registry upsert'
+        );
       }
     } catch (e) {}
 
     const importedSerials = newUnits.map(u => String(u.serial_number || '').trim().toUpperCase()).filter(Boolean);
     if (importedSerials.length > 0) {
-      await unmarkDeletedSerials(importedSerials, { immediate: true });
+      await runWithTimeout(unmarkDeletedSerials(importedSerials, { immediate: true }), 10000, 'unmarkDeletedSerials');
     }
 
     if (options?.onProgress) {
@@ -2035,13 +2251,21 @@ export function useInventory({
       await new Promise(r => setTimeout(r, 0));
     }
 
-    await saveUnitsToSupabase(newUnits, {
-      immediate: true,
-      skipBroadcast: false,
-      replaceExistingBranchStock: Boolean(options?.replaceExistingBranchStock || isMultiSite),
-      onProgress: options?.onProgress
-    });
-    await flushSavedRecordsQueue();
+    await runWithTimeout(
+      saveUnitsToSupabase(newUnits, {
+        immediate: true,
+        skipBroadcast: false,
+        replaceExistingBranchStock: shouldReplaceBranch,
+        replaceExistingDcStock: shouldReplaceDc,
+        onProgress: options?.onProgress
+      }),
+      25000,
+      'saveUnitsToSupabase'
+    );
+    await runWithTimeout(flushSavedRecordsQueue(), 10000, 'flushSavedRecordsQueue');
+    if (setCloudSyncStatus) {
+      setCloudSyncStatus(prev => ({ ...prev, isSaving: false, lastSaved: new Date() }));
+    }
 
     // Immediately notify all clients (PMG branch portals and admin tabs) to invalidate cache and refresh
     if (broadcastCloudEvent) {
@@ -2120,7 +2344,7 @@ export function useInventory({
     }
 
     showToast(`Successfully imported ${newUnits.length} parts ${destMsg}!`, 'success');
-    return { success: true, count: newUnits.length, units: newUnits };
+    return { success: true, count: newUnits.length, dcCount: dcNewUnits.length, units: newUnits, reconciledPool: reconciledPoolSnapshot };
   };
 
   const commitUnitsToStock = async (unitsList = []) => {
@@ -2317,6 +2541,7 @@ export function useInventory({
             try { await supabase.from('inventory_units').delete().eq('id', existing.id); } catch (e) {}
           }
 
+          dbStorage.setItem('mdc_live_dc_inventory_units', nextUnits, { skipLocalStorage: true });
           const liveInvUpsertPromise = queuedSavedRecordsUpsert({
             id: 'live_master_dc_inventory',
             record_type: 'inventory_master',
@@ -2580,6 +2805,8 @@ export function useInventory({
       localStorage.setItem('mdc_branch_inventory_units', JSON.stringify(remainingBranchUnits));
     } catch (e) {}
     dbStorage.setItem('mdc_inventory', nextUnits);
+    dbStorage.setItem('mdc_live_dc_inventory_units', nextUnits, { skipLocalStorage: true });
+    dbStorage.removeItem('mdc_raw_db_inventory_units');
     dbStorage.setItem('mdc_branch_inventory_units', remainingBranchUnits);
 
     // 6. Cloud deletion and registry sync
@@ -3263,6 +3490,8 @@ export function useInventory({
     setInventoryUnits([]);
     if (setDcIntakeRecords) setDcIntakeRecords([]);
     dbStorage.setItem('mdc_inventory', []);
+    dbStorage.setItem('mdc_live_dc_inventory_units', [], { skipLocalStorage: true });
+    dbStorage.removeItem('mdc_raw_db_inventory_units');
     dbStorage.setItem('mdc_dc_intake_records', []);
 
     if (supabase) {

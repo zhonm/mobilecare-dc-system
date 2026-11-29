@@ -20,7 +20,7 @@ export const SITE_CODE_MAPPINGS = [
   { code: 'CDO', pattern: /\bCDO\b|\bCAGAYAN\b/i, name: 'MOBILECARE - CAGAYAN DE ORO', shortName: 'Cagayan De Oro', standardExcelLabel: 'MOBILECARE - CAGAYAN DE ORO' },
   { code: 'CEB', pattern: /\bCEB\b|\bCEBU\b/i, name: 'MOBILECARE - CEBU', shortName: 'Cebu', standardExcelLabel: 'MOBILECARE - CEBU' },
   { code: 'COT', pattern: /\bCOT\b|\bCOTABATO\b|\bCBO\b|^MOBILECARE\s+SERVICES$/i, name: 'MOBILECARE SERVICES - COTABATO', shortName: 'Cotabato', standardExcelLabel: 'COTABATO' },
-  { code: 'DC', pattern: /^DC\b|\bDC[-_]|\bDISTRIBUTION\b|\bWAREHOUSE\b/i, name: 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center', shortName: 'Distribution Center', standardExcelLabel: 'DISTRIBUTION CENTER' },
+  { code: 'DC', pattern: /^DC\b|\bDC[-_]|\bMDC\b|\bMDC[-_]|\bDISTRIBUTION\b|\bWAREHOUSE\b|\bCENTRAL\s*DC\b/i, name: 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center', shortName: 'Distribution Center', standardExcelLabel: 'DISTRIBUTION CENTER' },
   { code: 'EEST', pattern: /\bEEST\b|\bEASTWOOD\b/i, name: 'MOBILECARE - EEST', shortName: 'Eastwood', standardExcelLabel: 'MOBILECARE - EEST' },
   { code: 'FES', pattern: /\bFES\b|\bFESTIVAL\b/i, name: 'MOBILECARE - APP FESTIVAL MALL', shortName: 'Festival Mall', standardExcelLabel: 'MOBILECARE - APP FESTIVAL MALL' },
   { code: 'GB3', pattern: /\bGB3\b|\bGREENBELT\b/i, name: 'MOBILECARE - APP GREENBELT 3', shortName: 'Greenbelt 3', standardExcelLabel: 'MOBILECARE - APP GREENBELT 3' },
@@ -60,6 +60,8 @@ export function normalizeSite(input = '') {
     candidatePrefix = 'COT';
   } else if (candidatePrefix === 'APPILO') {
     candidatePrefix = 'ILO';
+  } else if (candidatePrefix === 'MDC' || candidatePrefix === 'DCMDC') {
+    candidatePrefix = 'DC';
   }
 
   for (const mapping of SITE_CODE_MAPPINGS) {

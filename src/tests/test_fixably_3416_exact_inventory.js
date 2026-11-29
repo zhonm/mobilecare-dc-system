@@ -17,8 +17,10 @@ async function runTest() {
     ...s
   }));
 
-  // 2. Read and parse CSV
-  const csvPath = path.resolve('Custom reports - Inventory Value.csv');
+  // 2. Read and parse the 3,416-row fixture CSV
+  const csvPath = fs.existsSync(path.resolve('xlsx files/Custom reports - Inventory Value.csv'))
+    ? path.resolve('xlsx files/Custom reports - Inventory Value.csv')
+    : path.resolve('Custom reports - Inventory Value.csv');
   const csvContent = fs.readFileSync(csvPath, 'utf8');
   const parseRes = await parseFixablyInventoryValueCsv(csvContent, defaultPartsCatalog, [], { sites });
 
