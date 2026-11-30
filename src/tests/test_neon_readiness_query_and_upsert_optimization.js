@@ -138,8 +138,8 @@ function createMockSupabase() {
       'inventory_units keyset pagination must filter out soft-deleted rows'
     );
     assert.ok(
-      cloudSyncCode.includes('const pageSize = 500;'),
-      'inventory_units page size must be reduced to 500'
+      cloudSyncCode.includes('const pageSize = supabase?.isNeon ? 1000 : 500;'),
+      'inventory_units page size must adapt (1000 on Neon, 500 on Supabase)'
     );
   });
 

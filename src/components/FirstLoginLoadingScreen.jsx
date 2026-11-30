@@ -80,7 +80,12 @@ export default function FirstLoginLoadingScreen() {
 
       const syncPromise = (async () => {
         if (typeof hydrateFromSupabase === 'function') {
-          const success = await hydrateFromSupabase();
+          let success = await hydrateFromSupabase(null, true);
+          if (!success) {
+            // Retry once after brief pause (handles cold Neon compute wake-up in zero-cache private mode)
+            await new Promise((r) => setTimeout(r, 800));
+            success = await hydrateFromSupabase(null, true);
+          }
           return { success };
         }
         return { success: true };
@@ -94,6 +99,12 @@ export default function FirstLoginLoadingScreen() {
       if (result?.timedOut) {
         setSyncStatus('error');
         setErrorMessage('Cloud database sync timed out. You can retry or proceed with local offline fallback.');
+        return;
+      }
+
+      if (result?.success === false) {
+        setSyncStatus('error');
+        setErrorMessage('Initial cloud sync could not complete. Click Retry to pull the latest records from the database.');
         return;
       }
 

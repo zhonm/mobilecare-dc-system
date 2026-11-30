@@ -681,12 +681,10 @@ export function useCloudSync({
       const yieldToMain = () => new Promise(resolve => setTimeout(resolve, 0));
       let fixablyHandledInPreload = false;
       const fetchAllInventoryUnits = async () => {
-        // Egress Quota Defense: Probe latest updated_at and total count before downloading thousands of rows
+        // Egress Quota Defense: Probe latest updated_at before downloading thousands of rows
         let localInvUpdatedAt = null;
-        let localInvCount = 0;
         try {
           localInvUpdatedAt = localStorage.getItem('mdc_inventory_units_updated_at');
-          localInvCount = parseInt(localStorage.getItem('mdc_inventory_units_count') || '0', 10);
         } catch (e) {}
 
         // Dedicated cache for raw public.inventory_units rows ONLY (strictly separate from mdc_inventory,
@@ -713,7 +711,7 @@ export function useCloudSync({
 
         const hasValidLocalCache = Array.isArray(cachedUnits) && cachedUnits.length > 0 && hasAnyLocalDcUnit;
 
-        const pageSize = 500;
+        const pageSize = supabase?.isNeon ? 1000 : 500;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
         // Run fast (<1ms) index-only updated_at probe with estimated count (NEVER count:'exact',
@@ -1662,7 +1660,7 @@ export function useCloudSync({
         ) : Promise.resolve({ data: null }),
         // In-Stock Inventory Units: PMG branch users have network-wide ASP branch visibility (Central DC excluded by RLS & UI)
         shouldFetch('inventory_units') ? (
-          withTimeout(fetchAllInventoryUnits(), 20000, 'fetchAllInventoryUnits').catch((invErr) => {
+          withTimeout(fetchAllInventoryUnits(), 30000, 'fetchAllInventoryUnits').catch((invErr) => {
             console.warn('[CloudSync] inventory_units fetch slow/skipped, preserving other tables:', invErr?.message);
             return { data: null, error: invErr };
           })
@@ -4362,7 +4360,7 @@ export function useCloudSync({
     };
 
     const runWithWatchdog = () =>
-      withTimeout(executeHydration(), 25000, 'hydrateFromSupabase').catch((err) => {
+      withTimeout(executeHydration(), 45000, 'hydrateFromSupabase').catch((err) => {
         console.warn('[CloudSync] Hydration aborted/timed out:', err?.message);
         return false;
       });
@@ -4440,8 +4438,10 @@ export function useCloudSync({
       return { success: true, throttled: true, reason: 'cooldown_active' };
     }
 
-    // Stamp lastRefreshTimeRef immediately so concurrent mount/transition triggers don't double-fire while in flight
-    if (!isTargetedPeerSync) {
+    // Stamp lastRefreshTimeRef ONLY when an authenticated user exists so an unauthenticated
+    // pre-login mount never activates the 20s cooldown and blocks the post-login hydration.
+    const hasActiveUser = Boolean(liveStateRef.current?.currentUser?.id);
+    if (!isTargetedPeerSync && hasActiveUser) {
       lastRefreshTimeRef.current = now;
     }
 
@@ -5584,9 +5584,11 @@ export function useCloudSync({
   useEffect(() => {
     if (currentUser?.id && currentUser.id !== prevUserIdRef.current) {
       prevUserIdRef.current = currentUser.id;
+      // Clear any pre-login cooldown stamp so zero-cache / private-mode login syncs immediately
+      lastRefreshTimeRef.current = 0;
       const timer = setTimeout(() => {
         if (!inFlightHydrationRef.current) {
-          autoRefreshDataRef.current?.({ silent: true, force: false, isManual: false, reason: 'User session active / login transition' });
+          autoRefreshDataRef.current?.({ silent: true, force: false, isManual: true, reason: 'User session active / login transition' });
         }
       }, 300);
       return () => clearTimeout(timer);
