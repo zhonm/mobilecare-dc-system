@@ -1,13 +1,52 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const localEnv = loadEnv(mode, process.cwd(), '');
+  Object.entries(localEnv).forEach(([k, v]) => {
+    if (!process.env[k]) process.env[k] = v;
+  });
+
+  return {
   plugins: [
     react(),
     {
-      name: 'local-turnstile-dev-api',
+      name: 'local-dev-api-routes',
       configureServer(server) {
+        server.middlewares.use('/api/neon-auth-bridge', async (req, res, next) => {
+          if (req.method !== 'POST') return next();
+          let rawBody = '';
+          req.on('data', (chunk) => {
+            rawBody += chunk;
+          });
+          req.on('end', async () => {
+            try {
+              const { default: bridgeHandler } = await import('./api/neon-auth-bridge.js');
+              req.body = rawBody ? JSON.parse(rawBody) : {};
+              const shimRes = {
+                statusCode: 200,
+                setHeader: (k, v) => res.setHeader(k, v),
+                status(code) {
+                  this.statusCode = code;
+                  res.statusCode = code;
+                  return this;
+                },
+                json(payload) {
+                  res.statusCode = this.statusCode;
+                  res.setHeader('Content-Type', 'application/json');
+                  res.end(JSON.stringify(payload));
+                }
+              };
+              await bridgeHandler(req, shimRes);
+            } catch (err) {
+              res.statusCode = 500;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ data: null, error: { message: err?.message || 'Dev bridge error' } }));
+            }
+          });
+        });
+
         server.middlewares.use('/api/verify-turnstile', (req, res, next) => {
           if (req.method !== 'POST') return next();
           let rawBody = '';
@@ -78,4 +117,5 @@ export default defineConfig({
       }
     }
   }
+  };
 });

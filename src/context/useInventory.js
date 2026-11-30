@@ -776,6 +776,20 @@ export function useInventory({
           u => u && String(u.status || '').toLowerCase() !== 'used' && !String(u.id || '').startsWith('unit-kgb-')
         );
 
+        // Compact JSONB snapshot units by stripping null/undefined/empty-string bloat keys
+        // (cuts saved_records TOAST write size, egress, and Neon CU-hrs without losing any real data)
+        const compactSnapshotUnit = (unit) => {
+          if (!unit || typeof unit !== 'object') return unit;
+          const out = {};
+          for (const [k, v] of Object.entries(unit)) {
+            if (v !== null && v !== undefined && v !== '') {
+              out[k] = v;
+            }
+          }
+          return out;
+        };
+        const compactedCloudPoolUnits = activeCloudPoolUnits.map(compactSnapshotUnit);
+
         saveInventoryToLocalStorage(allPoolUnits);
         dbStorage.setItem('mdc_inventory', allPoolUnits);
         dbStorage.setItem('mdc_live_dc_inventory_units', activeCloudPoolUnits, { skipLocalStorage: true });
@@ -798,10 +812,10 @@ export function useInventory({
               notes: 'Master In-Stock inventory pool across all accounts',
               saved_by_name: currentUser?.fullName || 'Warehouse Staff',
               snapshot_data: {
-                units: activeCloudPoolUnits
+                units: compactedCloudPoolUnits
               },
               updated_at: nowIso
-            }, { debounceMs: 800, immediate: Boolean(options.immediate) })
+            }, { debounceMs: 2500, immediate: Boolean(options.immediate) })
           ]),
           15000,
           'live_master_dc_inventory upsert'
@@ -832,10 +846,10 @@ export function useInventory({
                 notes: 'Master In-Stock multi-site inventory across all MobileCare ASP service points',
                 saved_by_name: currentUser?.fullName || 'Warehouse Staff',
                 snapshot_data: {
-                  units: branchUnitsList
+                  units: branchUnitsList.map(compactSnapshotUnit)
                 },
                 updated_at: nowIso
-              }, { debounceMs: 800, immediate: Boolean(options.immediate) }),
+              }, { debounceMs: 2500, immediate: Boolean(options.immediate) }),
               15000,
               'master_branch_inventory_registry upsert'
             );
@@ -1044,14 +1058,18 @@ export function useInventory({
       }
 
       if (unitRows.length > 0) {
-        const uniqueUnitRows = Array.from(new Map(unitRows.map(r => [r.serial_number.trim().toUpperCase(), r])).values());
-        const CHUNK_SIZE = 250;
+        // Sort deterministically by serial_number so concurrent Postgres transactions acquire
+        // B-tree index locks in identical order, preventing ShareLock/deadlock 57014 timeouts.
+        const uniqueUnitRows = Array.from(new Map(unitRows.map(r => [r.serial_number.trim().toUpperCase(), r])).values())
+          .sort((a, b) => (a.serial_number < b.serial_number ? -1 : a.serial_number > b.serial_number ? 1 : 0));
+        const CHUNK_SIZE = 150;
+        const CONCURRENCY = 2;
         const chunks = [];
         for (let i = 0; i < uniqueUnitRows.length; i += CHUNK_SIZE) {
           chunks.push(uniqueUnitRows.slice(i, i + CHUNK_SIZE));
         }
-        for (let i = 0; i < chunks.length; i += 4) {
-          const batch = chunks.slice(i, i + 4);
+        for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+          const batch = chunks.slice(i, i + CONCURRENCY);
           await Promise.all(batch.map(async chunk => {
             try {
               const { error: upsertErr } = await runWithTimeout(
@@ -1068,7 +1086,7 @@ export function useInventory({
           }));
 
           if (options?.onProgress) {
-            const completedCount = Math.min(i + batch.length * CHUNK_SIZE, uniqueUnitRows.length);
+            const completedCount = Math.min((i + batch.length) * CHUNK_SIZE, uniqueUnitRows.length);
             const pct = Math.min(98, Math.round(85 + (completedCount / uniqueUnitRows.length) * 13));
             options.onProgress({
               stage: 'Synchronizing cloud records...',

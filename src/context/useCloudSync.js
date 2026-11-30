@@ -713,48 +713,80 @@ export function useCloudSync({
 
         const hasValidLocalCache = Array.isArray(cachedUnits) && cachedUnits.length > 0 && hasAnyLocalDcUnit;
 
-        const pageSize = 1000;
+        const pageSize = 500;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
-        // Run fast (~80-byte) authoritative cloud updated_at + count probe on routine background syncs
-        // when raw DB cache is valid and matches exact DB count; bypass on manual force refresh for guaranteed recovery.
+        // Run fast (<1ms) index-only updated_at probe with estimated count (NEVER count:'exact',
+        // which forces a full 30k+ row table scan + per-row RLS evaluation on every sync).
         if (!isForce && hasValidLocalCache && localInvUpdatedAt) {
           try {
-            const { data: latestRow, count: totalDbCount, error: probeErr } = await supabase
+            const { data: latestRow, count: estimatedDbCount, error: probeErr } = await supabase
               .from('inventory_units')
-              .select('updated_at', { count: 'exact' })
+              .select('updated_at', { count: 'estimated' })
               .order('updated_at', { ascending: false })
               .limit(1)
               .maybeSingle();
 
             if (!probeErr && latestRow?.updated_at) {
               const remoteUpdatedAt = latestRow.updated_at;
-              const countsMatch = (totalDbCount !== null && totalDbCount === cachedUnits.length && totalDbCount === localInvCount);
               const timestampsMatch = (remoteUpdatedAt === localInvUpdatedAt);
+              // Allow minor planner reltuples drift; only distrust cache if estimated count dropped drastically
+              const countLooksConsistent = (
+                estimatedDbCount === null ||
+                estimatedDbCount === undefined ||
+                estimatedDbCount === 0 ||
+                Math.abs(estimatedDbCount - cachedUnits.length) <= Math.max(50, Math.round(cachedUnits.length * 0.15))
+              );
 
-              if (timestampsMatch && countsMatch) {
+              if (timestampsMatch && countLooksConsistent) {
                 console.debug(`[CloudSync Egress Defense] inventory_units unchanged (${cachedUnits.length} raw DB units, ${remoteUpdatedAt}). Skipped bulk download.`);
                 return { data: cachedUnits, error: null, fromCache: true };
               }
 
-              // Incremental Delta Sync: only fetch rows updated after localInvUpdatedAt when remote timestamp advanced
-              if (remoteUpdatedAt > localInvUpdatedAt && (totalDbCount === null || totalDbCount >= cachedUnits.length)) {
+              // Incremental Delta Sync using keyset pagination on (updated_at, id) instead of OFFSET
+              if (remoteUpdatedAt > localInvUpdatedAt) {
                 const deltaRows = [];
                 let deltaError = null;
-                for (let offset = 0; ; offset += pageSize) {
-                  const deltaRes = await supabase
+                let deltaCursorTs = localInvUpdatedAt;
+                let deltaCursorId = null;
+                const seenDeltaIds = new Set();
+
+                while (true) {
+                  let deltaQuery = supabase
                     .from('inventory_units')
                     .select(INVENTORY_COLUMNS)
-                    .gt('updated_at', localInvUpdatedAt)
                     .order('updated_at', { ascending: true })
-                    .range(offset, offset + pageSize - 1);
+                    .order('id', { ascending: true })
+                    .limit(pageSize);
+
+                  if (deltaCursorId) {
+                    deltaQuery = deltaQuery.or(
+                      `updated_at.gt.${deltaCursorTs},and(updated_at.eq.${deltaCursorTs},id.gt.${deltaCursorId})`
+                    );
+                  } else {
+                    deltaQuery = deltaQuery.gt('updated_at', deltaCursorTs);
+                  }
+
+                  const deltaRes = await deltaQuery;
                   if (deltaRes.error) {
                     deltaError = deltaRes.error;
                     break;
                   }
                   const page = deltaRes.data || [];
-                  deltaRows.push(...page);
-                  if (page.length < pageSize) break;
+                  let addedThisPage = 0;
+                  for (const row of page) {
+                    const rowKey = row?.id || row?.serial_number;
+                    if (rowKey && !seenDeltaIds.has(rowKey)) {
+                      seenDeltaIds.add(rowKey);
+                      deltaRows.push(row);
+                      addedThisPage++;
+                    }
+                  }
+                  if (page.length < pageSize || addedThisPage === 0) break;
+                  const lastRow = page[page.length - 1];
+                  if (!lastRow?.updated_at || !lastRow?.id) break;
+                  deltaCursorTs = lastRow.updated_at;
+                  deltaCursorId = lastRow.id;
                 }
 
                 if (!deltaError && deltaRows.length > 0) {
@@ -766,7 +798,13 @@ export function useCloudSync({
                   let maxDeltaUpdatedAt = localInvUpdatedAt;
                   for (const unit of deltaRows) {
                     const key = unit?.id || unit?.serial_number;
-                    if (key) mergedMap.set(key, unit);
+                    if (key) {
+                      if (unit?.is_deleted === true || unit?.status === 'deleted') {
+                        mergedMap.delete(key);
+                      } else {
+                        mergedMap.set(key, unit);
+                      }
+                    }
                     if (unit?.updated_at && unit.updated_at > maxDeltaUpdatedAt) {
                       maxDeltaUpdatedAt = unit.updated_at;
                     }
@@ -789,43 +827,57 @@ export function useCloudSync({
           }
         }
 
-        // Fetch inventory_units using primary-key keyset pagination (O(log N) per page via inventory_units_pkey).
-        // Avoids deep OFFSET sorts + 6-way parallel Seq Scans that saturate Postgres CPU and trigger 57014 timeouts.
+        // Fetch active inventory_units using primary-key keyset pagination (O(log N) per page via
+        // idx_inventory_units_active_id / inventory_units_pkey) with adaptive page-size backoff on 57014/5xx.
         const rows = [];
         let useStarFallback = false;
+        let filterIsDeleted = true;
+        let currentLimit = pageSize;
         let lastId = null;
 
         while (true) {
-          const buildQuery = (columns) => {
+          const buildQuery = (columns, limitVal, applyNotDeleted) => {
             let query = supabase
               .from('inventory_units')
               .select(columns)
               .order('id', { ascending: true })
-              .limit(pageSize);
+              .limit(limitVal);
+            if (applyNotDeleted) {
+              query = query.or('is_deleted.is.null,is_deleted.eq.false');
+            }
             if (lastId !== null) {
               query = query.gt('id', lastId);
             }
             return query;
           };
 
-          let response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS);
+          let response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS, currentLimit, filterIsDeleted);
 
-          if (!useStarFallback && response.error && (response.error.code === '42703' || response.error.message?.includes('does not exist'))) {
+          if (response.error && (response.error.code === '42703' || response.error.message?.includes('does not exist'))) {
             useStarFallback = true;
-            response = await buildQuery('*');
+            filterIsDeleted = false;
+            response = await buildQuery('*', currentLimit, false);
           }
 
-          // Retry once after brief backoff on transient 500 / timeout errors so one momentary DB hiccup doesn't restart the whole sync
-          if (response.error && (response.status >= 500 || response.error.code === '57014' || /timeout|fetch|network/i.test(response.error.message || ''))) {
-            await new Promise((resolve) => setTimeout(resolve, 600));
-            response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS);
+          // Adaptive page-size backoff on transient 500 / 57014 statement timeouts so heavy pages
+          // step down (500 -> 250 -> 100) instead of failing the entire sync.
+          let retryAttempt = 0;
+          while (
+            response.error &&
+            retryAttempt < 2 &&
+            (response.status >= 500 || response.error.code === '57014' || /timeout|fetch|network/i.test(response.error.message || ''))
+          ) {
+            retryAttempt++;
+            currentLimit = Math.max(100, Math.floor(currentLimit / 2));
+            await new Promise((resolve) => setTimeout(resolve, 450 * retryAttempt));
+            response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS, currentLimit, filterIsDeleted);
           }
 
           if (response.error) return response;
 
           const page = response.data || [];
           rows.push(...page);
-          if (page.length < pageSize) break;
+          if (page.length < currentLimit) break;
 
           const nextCursor = page[page.length - 1]?.id;
           if (!nextCursor || nextCursor === lastId) break;

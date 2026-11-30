@@ -37,11 +37,67 @@ const pendingResolvers = new Map();
 // Track custom Supabase clients per record ID (if passed)
 const pendingClients = new Map();
 
+// Track last successfully persisted content fingerprint per record ID to skip identical JSONB rewrites
+const lastPersistedFingerprints = new Map();
+
+// Track force flags per record ID so explicit forced writes bypass fingerprint deduplication
+const pendingForceFlags = new Map();
+
 // Default debounce cooldown in milliseconds
 const DEFAULT_DEBOUNCE_MS = 1200;
 
+// Minimum trailing debounce for multi-MB singleton JSONB snapshots (prevents rapid TOAST rewrites & Neon CU-hr burn)
+const HEAVY_SINGLETON_MIN_DEBOUNCE_MS = 2500;
+const HEAVY_SINGLETON_IDS = new Set([
+  'live_master_dc_inventory',
+  'master_branch_inventory_registry',
+  'master_used_parts_registry',
+  'master_masterlist_data_registry',
+  '00000000-0000-0000-0000-000000000001'
+]);
+
 // Hard timeout per Supabase upsert so a stalled socket can never permanently deadlock the queue
 const UPSERT_TIMEOUT_MS = 15000;
+
+/**
+ * Fast deterministic FNV-1a 32-bit + length content fingerprint for saved_records payloads.
+ * Ignores volatile timestamps (`updated_at`) so unchanged JSONB blobs are never re-uploaded.
+ */
+export function computeSavedRecordFingerprint(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  try {
+    const normalized = {
+      id: payload.id || '',
+      record_type: payload.record_type || '',
+      period_label: payload.period_label || '',
+      period_year: payload.period_year ?? null,
+      period_month: payload.period_month ?? null,
+      period_week: payload.period_week ?? null,
+      notes: payload.notes ?? null,
+      snapshot_data: payload.snapshot_data ?? null
+    };
+    const serialized = JSON.stringify(normalized);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < serialized.length; i++) {
+      hash ^= serialized.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return `${serialized.length}:${(hash >>> 0).toString(16)}`;
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * Clears cached content fingerprint(s) so the next upsert is guaranteed to hit the database.
+ */
+export function clearSavedRecordFingerprint(recordId = null) {
+  if (recordId) {
+    lastPersistedFingerprints.delete(String(recordId).trim());
+  } else {
+    lastPersistedFingerprints.clear();
+  }
+}
 
 function raceWithTimeout(promise, ms, label) {
   let timer = null;
@@ -91,12 +147,20 @@ async function executeSequentialUpsert(recordId) {
   pendingPayloads.delete(recordId);
   const client = pendingClients.get(recordId) || supabase;
   pendingClients.delete(recordId);
+  const isForced = Boolean(pendingForceFlags.get(recordId));
+  pendingForceFlags.delete(recordId);
 
   if (!client) {
     return { success: false, error: 'Supabase client not configured' };
   }
 
   const payload = ensureSavedRecordPeriodFields(rawPayload);
+  const fingerprint = computeSavedRecordFingerprint(payload);
+  const previousFingerprint = lastPersistedFingerprints.get(recordId);
+
+  if (!isForced && fingerprint && previousFingerprint && fingerprint === previousFingerprint) {
+    return { success: true, skipped: true, deduplicated: true };
+  }
 
   try {
     const { error, timedOut } = await raceWithTimeout(
@@ -105,11 +169,16 @@ async function executeSequentialUpsert(recordId) {
       recordId
     );
     if (error) {
+      lastPersistedFingerprints.delete(recordId);
       console.warn(`[SavedRecordsQueue] Upsert notice for ${recordId}:`, error.message);
       return { success: false, error: error.message, timedOut: Boolean(timedOut) };
     }
+    if (fingerprint) {
+      lastPersistedFingerprints.set(recordId, fingerprint);
+    }
     return { success: true };
   } catch (err) {
+    lastPersistedFingerprints.delete(recordId);
     console.warn(`[SavedRecordsQueue] Network/catch notice for ${recordId}:`, err.message);
     return { success: false, error: err.message };
   }
@@ -141,11 +210,17 @@ export function queuedSavedRecordsUpsert(arg1, arg2 = {}, arg3 = {}) {
     return Promise.resolve({ success: false, error: 'Invalid payload: missing id' });
   }
 
-  const { debounceMs = DEFAULT_DEBOUNCE_MS, immediate = false } = options || {};
+  const { debounceMs = DEFAULT_DEBOUNCE_MS, immediate = false, force = false } = options || {};
   const recordId = String(payload.id).trim();
+  const effectiveDebounceMs = (!immediate && HEAVY_SINGLETON_IDS.has(recordId))
+    ? Math.max(debounceMs, HEAVY_SINGLETON_MIN_DEBOUNCE_MS)
+    : debounceMs;
 
   if (client) {
     pendingClients.set(recordId, client);
+  }
+  if (force) {
+    pendingForceFlags.set(recordId, true);
   }
 
   // Always retain the latest payload for this record ID
@@ -215,7 +290,7 @@ export function queuedSavedRecordsUpsert(arg1, arg2 = {}, arg3 = {}) {
       const timer = setTimeout(() => {
         debounceTimers.delete(recordId);
         triggerExecution();
-      }, debounceMs);
+      }, effectiveDebounceMs);
       debounceTimers.set(recordId, timer);
     }
   });

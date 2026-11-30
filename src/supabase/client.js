@@ -1,20 +1,30 @@
 import { createClient } from '@supabase/supabase-js';
+import { createNeonCompatClient, clearStaleNeonAuthStorage } from './neonClient.js';
 
 const env = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : (typeof process !== 'undefined' && process.env ? process.env : {});
 const supabaseUrl = env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY || '';
+const neonDataApiUrl = env.VITE_NEON_DATA_API_URL || '';
+const neonAuthUrl = env.VITE_NEON_AUTH_URL || '';
+const dbProvider = String(env.VITE_DB_PROVIDER || '').trim().toLowerCase();
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+export const isNeonConfigured = Boolean(neonDataApiUrl && neonAuthUrl && dbProvider !== 'supabase');
+export const isSupabaseConfigured = isNeonConfigured || Boolean(supabaseUrl && supabaseAnonKey);
 
-export const supabase = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
-      auth: {
-        autoRefreshToken: true,
-        persistSession: true,
-        detectSessionInUrl: true
-      }
+export const supabase = isNeonConfigured
+  ? createNeonCompatClient({
+      dataApiUrl: neonDataApiUrl,
+      authUrl: neonAuthUrl
     })
-  : null;
+  : (supabaseUrl && supabaseAnonKey)
+    ? createClient(supabaseUrl, supabaseAnonKey, {
+        auth: {
+          autoRefreshToken: true,
+          persistSession: true,
+          detectSessionInUrl: true
+        }
+      })
+    : null;
 
 /**
  * Purges any stale Supabase Auth token entries (e.g. sb-*-auth-token) from
@@ -22,6 +32,7 @@ export const supabase = isSupabaseConfigured
  * requests or trigger repeated 400 Invalid Refresh Token loops after auto-logout.
  */
 export const clearStaleSupabaseAuthStorage = () => {
+  clearStaleNeonAuthStorage();
   if (typeof window === 'undefined') return;
   const isSupabaseAuthKey = (key) =>
     typeof key === 'string' && (/^sb-.*-auth-token/.test(key) || key === 'supabase.auth.token');
@@ -55,6 +66,12 @@ export const warmSupabaseConnection = () => {
   const now = Date.now();
   if (now - lastWarmupAt < 30000) return;
   lastWarmupAt = now;
+
+  if (isNeonConfigured) {
+    const authBase = neonAuthUrl.replace(/\/+$/, '');
+    fetch(`${authBase}/ok`, { method: 'GET' }).catch(() => {});
+    return;
+  }
 
   const base = supabaseUrl.replace(/\/+$/, '');
   const headers = { apikey: supabaseAnonKey };
