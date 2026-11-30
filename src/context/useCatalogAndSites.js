@@ -429,28 +429,45 @@ export function useCatalogAndSites({
 
         if (supabase) {
           (async () => {
+            try {
+              const { data: sessionData } = await supabase.auth.getSession();
+              if (!sessionData?.session?.access_token) return;
+            } catch {
+              return;
+            }
+
             let liveDbCats = [];
             try {
               const { data } = await supabase.from('part_categories').select('id, code');
               if (data && data.length > 0) liveDbCats = data;
-            } catch (e) {}
+            } catch {
+              // Fall back to local categories list
+            }
 
-            const updates = healed
-              .filter((p, idx) => p.part_number && changedIndexes.has(idx))
-              .map(p => {
-                const catUuid = resolvePartCategoryUUID(p, liveDbCats.length > 0 ? liveDbCats : categories);
-                return {
-                  part_number: p.part_number,
-                  ...(catUuid && isUUID(catUuid) ? { category_id: catUuid } : {})
-                };
-              });
+            // Group changed part numbers by target valid UUID category_id and use PATCH (.update)
+            // instead of .upsert() so NOT NULL columns like `description` are never violated.
+            const partNumbersByCatUuid = new Map();
+            healed.forEach((p, idx) => {
+              if (!p.part_number || !changedIndexes.has(idx)) return;
+              const catUuid = resolvePartCategoryUUID(p, liveDbCats.length > 0 ? liveDbCats : categories);
+              if (!catUuid || !isUUID(catUuid)) return;
+              if (!partNumbersByCatUuid.has(catUuid)) {
+                partNumbersByCatUuid.set(catUuid, []);
+              }
+              partNumbersByCatUuid.get(catUuid).push(p.part_number);
+            });
 
-            for (let i = 0; i < updates.length; i += 50) {
-              const chunk = updates.slice(i, i + 50);
-              try {
-                await supabase.from('parts').upsert(chunk, { onConflict: 'part_number' });
-              } catch {
-                // Non-fatal auto-heal upsert error
+            for (const [catUuid, partNumbers] of partNumbersByCatUuid.entries()) {
+              for (let i = 0; i < partNumbers.length; i += 100) {
+                const pnChunk = partNumbers.slice(i, i + 100);
+                try {
+                  await supabase
+                    .from('parts')
+                    .update({ category_id: catUuid })
+                    .in('part_number', pnChunk);
+                } catch {
+                  // Non-fatal auto-heal update error
+                }
               }
             }
           })();
