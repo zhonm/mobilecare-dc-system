@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
           });
           req.on('end', async () => {
             try {
-              const { default: bridgeHandler } = await import('./api/neon-auth-bridge.js');
+              const { default: bridgeHandler } = await server.ssrLoadModule('/api/neon-auth-bridge.js');
               req.body = rawBody ? JSON.parse(rawBody) : {};
               const shimRes = {
                 statusCode: 200,

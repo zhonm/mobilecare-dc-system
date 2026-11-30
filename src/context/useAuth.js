@@ -1204,7 +1204,7 @@ export function useAuth({
             email: cleanEmail,
             password: cleanPassword
           }),
-          6000,
+          15000,
           'native auth.signInWithPassword'
         );
         if (!nativeSignInErr) {
