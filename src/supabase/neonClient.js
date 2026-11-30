@@ -157,6 +157,37 @@ export function createNeonCompatClient({ dataApiUrl }) {
       }
     }
 
+    // Fallback for oversized saved_records (>10 MB Neon Data API single-response cap, e.g. master_used_parts_registry)
+    const reqUrl = typeof input === 'string' ? input : (input?.url || '');
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (response.status === 400 && method === 'GET' && reqUrl.includes('/saved_records') && reqUrl.includes('id=eq.')) {
+      try {
+        const cloned = response.clone();
+        const errText = await cloned.text();
+        if (/response is too large/i.test(errText)) {
+          const match = reqUrl.match(/[?&]id=eq\.([^&]+)/);
+          const recordId = match ? decodeURIComponent(match[1]) : '';
+          if (recordId) {
+            const bridgeRes = await callAuthBridge('fetch_large_saved_record', {
+              id: recordId,
+              refresh_token: cachedSession?.refresh_token || ''
+            });
+            if (!bridgeRes?.error && bridgeRes?.data) {
+              const acceptHeader = String(headers.get('Accept') || '');
+              const wantsSingle = acceptHeader.includes('vnd.pgrst.object');
+              const bodyPayload = wantsSingle ? bridgeRes.data : [bridgeRes.data];
+              return new Response(JSON.stringify(bodyPayload), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+              });
+            }
+          }
+        }
+      } catch {
+        // Fall through to original response
+      }
+    }
+
     return response;
   };
 

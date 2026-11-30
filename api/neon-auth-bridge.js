@@ -279,6 +279,28 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, error: null });
     }
 
+    if (action === 'fetch_large_saved_record') {
+      const recordId = String(params.id || '').trim();
+      if (!recordId) {
+        return res.status(400).json({ data: null, error: { message: 'Record id is required' } });
+      }
+      // Require an active authenticated Neon Better Auth session before reading large snapshots
+      const cookiePairs = readCookieFromReq(req, SESSION_COOKIE_NAME) || String(params.refresh_token || '').trim();
+      if (!authUrl || !cookiePairs) {
+        return res.status(401).json({ data: null, error: { message: 'Authentication required' } });
+      }
+      const verifiedJwt = await exchangeCookieForJwt(authUrl, origin, cookiePairs);
+      if (!verifiedJwt) {
+        return res.status(401).json({ data: null, error: { message: 'Invalid or expired Neon session' } });
+      }
+      // Block sensitive internal user registry from being read via large-record fallback
+      if (recordId === 'master_users_registry') {
+        return res.status(403).json({ data: null, error: { message: 'Forbidden record' } });
+      }
+      const rows = await sql`SELECT * FROM public.saved_records WHERE id = ${recordId} LIMIT 1`;
+      return res.status(200).json({ data: rows?.[0] ?? null, error: null });
+    }
+
     return res.status(400).json({ data: null, error: { message: `Unsupported bridge action: ${action}` } });
   } catch (err) {
     return res.status(500).json({
