@@ -414,7 +414,7 @@ export default function SiteTransfersFifoReport() {
               fileName: slotTrf.name || 'Fixably Stock Transfer Report',
               uploadedAt: slotTrf.updatedAt || new Date().toISOString(),
               totalRows: cleanTrf.length,
-              source: 'All Stocks & Inventory (Slot 3)'
+              source: 'Fixably & GSX Data Import (Slot 3)'
             };
             await Promise.all([
               dbStorage.setItem('mdc_site_transfers_records', cleanTrf),
@@ -433,7 +433,7 @@ export default function SiteTransfersFifoReport() {
           fileName: slotTrf?.name || 'Fixably Stock Transfers',
           uploadedAt: slotTrf?.updatedAt || new Date().toISOString(),
           totalRows: cachedTrf.length,
-          source: 'All Stocks & Inventory (Slot 3)'
+          source: 'Fixably & GSX Data Import (Slot 3)'
         };
       }
 
@@ -478,7 +478,7 @@ export default function SiteTransfersFifoReport() {
               fileName: slotKgb.name || 'GSX KGB Used Report',
               uploadedAt: slotKgb.updatedAt || new Date().toISOString(),
               totalRows: cleanGsx.length,
-              source: 'All Stocks & Inventory (Slot 2)'
+              source: 'Fixably & GSX Data Import (Slot 2)'
             };
             await Promise.all([
               dbStorage.setItem('mdc_gsx_used_records', cleanGsx),
@@ -497,7 +497,7 @@ export default function SiteTransfersFifoReport() {
           fileName: slotKgb?.name || 'GSX KGB Used Report',
           uploadedAt: slotKgb?.updatedAt || new Date().toISOString(),
           totalRows: cachedGsx.length,
-          source: 'All Stocks & Inventory (Slot 2)'
+          source: 'Fixably & GSX Data Import (Slot 2)'
         };
       }
 
@@ -647,7 +647,7 @@ export default function SiteTransfersFifoReport() {
 
   // Reset audit cache and re-sync fresh from All Stocks & Multi-Site
   const handleClearAll = async () => {
-    if (!window.confirm('Reset local audit cache? Data will automatically re-synchronize from the latest files uploaded in All Stocks & Inventory.')) return;
+    if (!window.confirm('Reset local audit cache? Data will automatically re-synchronize from the latest files uploaded in Fixably & GSX Data Import.')) return;
     setTransfersData([]);
     setTransfersMeta(null);
     setGsxData([]);
@@ -680,7 +680,7 @@ export default function SiteTransfersFifoReport() {
     } catch (_) {}
 
     await clearCloudAudit();
-    showToast('Audit cache reset. Reloading fresh data from All Stocks...', 'info');
+    showToast('Audit cache reset. Reloading fresh data from Fixably & GSX Data Import...', 'info');
     await loadDataFromAllStocks({ force: true, silent: false });
   };
 
@@ -852,12 +852,12 @@ export default function SiteTransfersFifoReport() {
             type="button"
             className="btn btn-primary btn-sm"
             onClick={async () => {
-              showToast('Syncing latest records from All Stocks & Multi-Site Inventory...', 'info');
+              showToast('Syncing latest records from Fixably & GSX Data Import...', 'info');
               await loadDataFromAllStocks({ force: true, silent: false });
-              showToast('FIFO & Aging audit synchronized with All Stocks', 'success');
+              showToast('FIFO & Aging audit synchronized with Fixably & GSX Data Import', 'success');
             }}
             disabled={isCloudSyncing}
-            title="Retrieve latest inventory, transfer and consumption records from All Stocks & Multi-Site"
+            title="Retrieve latest inventory, transfer and consumption records from Fixably & GSX Data Import"
             style={{
               background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
               borderColor: '#1d4ed8',
@@ -869,7 +869,7 @@ export default function SiteTransfersFifoReport() {
             }}
           >
             <RefreshCw size={13} style={{ animation: isCloudSyncing ? 'spin 1s linear infinite' : 'none' }} />
-            <span>{isCloudSyncing ? 'Syncing...' : 'Sync from All Stocks'}</span>
+            <span>{isCloudSyncing ? 'Syncing...' : 'Sync from Data Import'}</span>
             {lastCloudSyncTime && (
               <span style={{ fontSize: '10px', color: '#bae6fd', marginLeft: '2px' }}>
                 ({new Date(lastCloudSyncTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
@@ -985,7 +985,7 @@ export default function SiteTransfersFifoReport() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <CheckCircle2 size={14} color="#16a34a" style={{ flexShrink: 0 }} />
             <span>
-              <strong style={{ color: '#0f172a' }}>Single Source of Truth:</strong> Automatically synchronized with <strong>All Stocks &amp; Multi-Site Inventory</strong> (Slot 2 &amp; Slot 3). Manual file upload eliminated.
+              <strong style={{ color: '#0f172a' }}>Single Source of Truth:</strong> Automatically synchronized with <strong>Fixably &amp; GSX Data Import</strong> (Slot 2 &amp; Slot 3). Manual file upload eliminated.
             </span>
           </div>
           <span style={{
@@ -1056,7 +1056,7 @@ export default function SiteTransfersFifoReport() {
                     </div>
                   </>
                 ) : (
-                  <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>Awaiting upload in All Stocks (Slot 3)</div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>Awaiting upload in Fixably &amp; GSX Data Import (Slot 3)</div>
                 )}
               </div>
             </div>
@@ -1120,7 +1120,7 @@ export default function SiteTransfersFifoReport() {
                     </div>
                   </>
                 ) : (
-                  <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>Awaiting upload in All Stocks (Slot 2)</div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>Awaiting upload in Fixably &amp; GSX Data Import (Slot 2)</div>
                 )}
               </div>
             </div>
@@ -1668,7 +1668,7 @@ export default function SiteTransfersFifoReport() {
                 {sitesScorecard.length === 0 ? (
                   <tr>
                     <td colSpan={13} style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
-                      No transfer data loaded yet. Transfer and KGB records will automatically sync here once uploaded in the All Stocks &amp; Multi-Site Ingestion Center.
+                      No transfer data loaded yet. Transfer and KGB records will automatically sync here once uploaded in the Fixably &amp; GSX Data Import Ingestion Center.
                     </td>
                   </tr>
                 ) : (
@@ -2997,7 +2997,7 @@ export default function SiteTransfersFifoReport() {
               1. Required Files, Reports &amp; Data Sources Specification
             </h3>
             <p style={{ margin: '0 0 14px 0', fontSize: '12.5px', color: '#475569' }}>
-              To generate the exact same results as <code>FIFO &amp; (DC stocks only) Aging Stocks Monitoring.xlsx</code> without manual Excel work, the system automatically retrieves inventory and transfer data directly from the <strong>All Stocks &amp; Multi-Site Inventory</strong> ingestion slots:
+              To generate the exact same results as <code>FIFO &amp; (DC stocks only) Aging Stocks Monitoring.xlsx</code> without manual Excel work, the system automatically retrieves inventory and transfer data directly from the <strong>Fixably &amp; GSX Data Import</strong> ingestion slots:
             </p>
             <div style={{ overflowX: 'auto' }}>
               <table className="table" style={{ fontSize: '12px', margin: 0 }}>

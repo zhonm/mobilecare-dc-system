@@ -319,7 +319,7 @@ async function runTests() {
   });
   assert.strictEqual(autoRes1.changed, true);
   assert.deepStrictEqual(autoRes1.pulledSlotIds.sort(), ['site_stock', 'stock_transfer']);
-  assert.strictEqual(autoRes1.state.validationLogs.site_stock.source, 'All Stocks & Inventory');
+  assert.strictEqual(autoRes1.state.validationLogs.site_stock.source, 'Fixably & GSX Data Import');
   assert.strictEqual(autoRes1.state.datasets.site_stock.length, 1);
   assert.strictEqual(autoRes1.allStocksStatuses.kgb_used.pendingUpload, true);
 
@@ -360,13 +360,13 @@ async function runTests() {
   });
   assert.strictEqual(clearedGuardRes.pulledCount, 0, 'Cleared workspace must not auto-resurrect older All Stocks slots');
 
-  // Verify cross-module wiring in FixablyInventoryDashboard, DcStockMonitoring, and IngestionCenterPanel
-  const fixablySrc = fs.readFileSync(path.resolve('src/components/FixablyInventoryDashboard.jsx'), 'utf8');
+  // Verify cross-module wiring in UnifiedFixablyIngestionCenter, DcStockMonitoring, and IngestionCenterPanel
+  const fixablySrc = fs.readFileSync(path.resolve('src/components/UnifiedFixablyIngestionCenter.jsx'), 'utf8');
   const ingestionSrc = fs.readFileSync(path.resolve('src/components/dc-monitoring/IngestionCenterPanel.jsx'), 'utf8');
-  assert.ok(fixablySrc.includes('syncAllStocksSlotsToDcMonitoring'), 'FixablyInventoryDashboard must push uploaded Fixably slots to DC Monitoring');
+  assert.ok(fixablySrc.includes('syncAllStocksSlotsToDcMonitoring'), 'UnifiedFixablyIngestionCenter must push uploaded Fixably slots to DC Monitoring');
   assert.ok(dcPageSrc.includes('syncAllStocksSlotsToDcMonitoring'), 'DcStockMonitoring must auto-sync connected Fixably slots from All Stocks');
   assert.ok(ingestionSrc.includes('ALL_STOCKS_LINKED_SLOT_IDS'), 'IngestionCenterPanel must distinguish linked All Stocks slots from manual DC slots');
-  assert.ok(ingestionSrc.includes('Update in All Stocks'), 'IngestionCenterPanel must provide direct navigation to All Stocks & Inventory');
+  assert.ok(ingestionSrc.includes('Update in Data Import'), 'IngestionCenterPanel must provide direct navigation to Fixably & GSX Data Import');
 
   // Clean up test keys from local in-memory dbStorage
   await dbStorage.removeItem('mdc_uploaded_slot_site_stock');

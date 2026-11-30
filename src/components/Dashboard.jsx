@@ -2233,14 +2233,14 @@ export default function Dashboard() {
                 ) : (
                   <>
                     <strong>No Daily KGB Used Report Uploaded:</strong>{' '}
-                    <span>Upload the latest GSX KGB Used Report in <strong>All Stocks &amp; Inventory → Unified Fixably Multi-File Ingestion Center (Slot 2)</strong> to populate daily Distribution Intelligence reports.</span>
+                    <span>Upload the latest GSX KGB Used Report in <strong>Fixably &amp; GSX Data Import → Unified Fixably Multi-File Ingestion Center (Slot 2)</strong> to populate daily Distribution Intelligence reports.</span>
                   </>
                 )}
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setActiveTab('all-stocks')}
+              onClick={() => setActiveTab('import')}
               style={{
                 border: 'none',
                 background: kgbIngestionStatus.status === 'pending' ? '#d97706' : '#dc2626',

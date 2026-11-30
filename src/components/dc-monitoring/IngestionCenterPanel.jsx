@@ -287,7 +287,7 @@ export default function IngestionCenterPanel({
               ? `Staged in All Stocks (${allStocksStatus.fileName}) — click Upload & Process in All Stocks`
               : log?.fileName
                 ? `${log.fileName}${log.timestamp ? ` • Updated ${new Date(log.timestamp).toLocaleString()}` : ''}`
-                : 'Waiting for upload in All Stocks & Inventory'
+                : 'Waiting for upload in Fixably & GSX Data Import'
           }
         >
           {allStocksStatus?.pendingUpload
@@ -327,7 +327,7 @@ export default function IngestionCenterPanel({
                 {loadedSlotCount}/{DC_MONITORING_SLOTS.length} Datasets Active • {totalLoadedRows.toLocaleString()} Rows
               </span>
               <span className="badge" style={{ background: 'rgba(20, 184, 166, 0.18)', color: '#5eead4', borderColor: 'rgba(20, 184, 166, 0.35)' }}>
-                <Link2 size={12} /> {linkedLoadedCount}/3 Connected to All Stocks
+                <Link2 size={12} /> {linkedLoadedCount}/3 Connected to Data Import
               </span>
             </div>
             <h3 style={{ color: dragTarget === 'workbook' ? '#0f172a' : '#fff', fontSize: '18px', marginBottom: '6px' }}>
@@ -335,7 +335,7 @@ export default function IngestionCenterPanel({
             </h3>
             <p style={{ fontSize: '13px', color: dragTarget === 'workbook' ? '#334155' : '#cbd5e1', lineHeight: 1.5 }}>
               <strong>Site Stock</strong>, <strong>KGB Used</strong>, and <strong>Stock Transfer</strong> sync automatically from the Unified Fixably Multi-File Ingestion Center in{' '}
-              <strong>All Stocks &amp; Inventory</strong>. Daily updates here only require uploading <strong>DC Masterlists</strong> and <strong>SDR Report</strong> (plus <strong>SDR Baseline</strong> if needed), or dropping a complete <code>DC Stock Monitoring.xlsx</code> workbook.
+              <strong>Fixably &amp; GSX Data Import</strong>. Daily updates here only require uploading <strong>DC Masterlists</strong> and <strong>SDR Report</strong> (plus <strong>SDR Baseline</strong> if needed), or dropping a complete <code>DC Stock Monitoring.xlsx</code> workbook.
             </p>
           </div>
 
@@ -388,10 +388,10 @@ export default function IngestionCenterPanel({
               className="btn btn-secondary"
               disabled={isProcessing}
               onClick={onPullFromAllStocks}
-              title="Force re-sync Site Stock, KGB Used, and Stock Transfer from All Stocks & Inventory"
+              title="Force re-sync Site Stock, KGB Used, and Stock Transfer from Fixably & GSX Data Import"
             >
               <RefreshCw size={15} />
-              Re-sync from All Stocks
+              Re-sync from Data Import
             </button>
 
             {loadedSlotCount > 0 && (
@@ -449,7 +449,7 @@ export default function IngestionCenterPanel({
               Connected Fixably Datasets
             </span>
             <span className="badge" style={{ background: '#f0fdfa', color: '#0f766e', borderColor: '#99f6e4', fontSize: '10.5px', padding: '2px 7px' }}>
-              {linkedLoadedCount}/3 Auto-Synced from All Stocks
+              {linkedLoadedCount}/3 Auto-Synced from Data Import
             </span>
           </div>
           {onOpenAllStocks && (
@@ -458,8 +458,9 @@ export default function IngestionCenterPanel({
               className="btn btn-secondary"
               style={{ padding: '4px 10px', fontSize: '11.5px' }}
               onClick={onOpenAllStocks}
+              title="Open Fixably & GSX Data Import to update Site Stock, KGB Used, or Stock Transfer files"
             >
-              Update in All Stocks
+              Update in Data Import
               <ArrowUpRight size={13} />
             </button>
           )}
@@ -509,9 +510,9 @@ export default function IngestionCenterPanel({
                   <tr key={`${entry.slot || entry.slotId}-${idx}`} style={{ borderBottom: '1px solid var(--border-light)' }}>
                     <td style={{ padding: '8px 10px', fontWeight: 600 }}>{entry.slot || entry.slotId}</td>
                     <td style={{ padding: '8px 10px' }}>
-                      {entry.source === 'All Stocks & Inventory' ? (
+                      {(entry.source === 'Fixably & GSX Data Import' || entry.source === 'All Stocks & Inventory') ? (
                         <span className="badge" style={{ background: '#f0fdfa', color: '#0f766e', borderColor: '#99f6e4' }}>
-                          <Link2 size={10} /> All Stocks
+                          <Link2 size={10} /> Data Import
                         </span>
                       ) : (
                         <span className="badge badge-neutral">{entry.source || 'Direct Upload'}</span>

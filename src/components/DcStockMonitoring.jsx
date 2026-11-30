@@ -183,15 +183,15 @@ export default function DcStockMonitoring() {
           }));
         }
         showToast?.(
-          `${force ? 'Synced' : 'Auto-synced'} ${res.pulledCount} Fixably dataset(s) from All Stocks & Inventory${res.cloudSynced ? ' & Cloud' : ''}`,
+          `${force ? 'Synced' : 'Auto-synced'} ${res.pulledCount} Fixably dataset(s) from Fixably & GSX Data Import${res.cloudSynced ? ' & Cloud' : ''}`,
           'success'
         );
       } else if (!silent) {
         const anyAvailable = Object.values(res?.allStocksStatuses || {}).some(s => s?.available);
         showToast?.(
           anyAvailable
-            ? 'Connected Fixably slots are already up to date with All Stocks & Inventory.'
-            : 'No Fixably files found in All Stocks & Inventory yet.',
+            ? 'Connected Fixably slots are already up to date with Fixably & GSX Data Import.'
+            : 'No Fixably files found in Fixably & GSX Data Import yet.',
           'info'
         );
       }
@@ -661,7 +661,7 @@ export default function DcStockMonitoring() {
               onUploadCompleteWorkbook={handleUploadCompleteWorkbook}
               onUploadOrderReport={handleUploadOrderReport}
               onPullFromAllStocks={handlePullFromAllStocks}
-              onOpenAllStocks={() => setActiveTab?.('all-stocks')}
+              onOpenAllStocks={() => setActiveTab?.('import')}
               onClearAll={handleClearAll}
               isProcessing={isProcessing}
             />

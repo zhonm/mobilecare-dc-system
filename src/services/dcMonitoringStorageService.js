@@ -1087,7 +1087,7 @@ export async function pullAvailableFixablySlotsFromAllStocks(options = {}) {
         pulledDatasets[m.slotId] = records;
         pulledLogs[m.slotId] = {
           ...validationLog,
-          source: 'All Stocks & Inventory',
+          source: 'Fixably & GSX Data Import',
           sourceSlot: m.allStocksLabel,
           allStocksUpdatedAt: effectiveTs,
           timestamp: effectiveTs

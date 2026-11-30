@@ -200,12 +200,13 @@ const availableWithActiveDraft = filterAvailableDcInStockUnits({
 assert.strictEqual(availableWithActiveDraft.length, 9, 'Active packing draft must reserve packed DC unit (10 -> 9)');
 console.log('  ✓ PASS: filterAvailableDcInStockUnits displays 100% of Fixably DC stock (any year/month + unserialized) and reserves active drafts');
 
-// 6. Verify static source guards in FixablyInventoryDashboard, useInventory, useCloudSync, and AppContext
+// 6. Verify static source guards in FixablyInventoryDashboard, UnifiedFixablyIngestionCenter, useInventory, and AppContext
 const dashSrc = fs.readFileSync(new URL('../components/FixablyInventoryDashboard.jsx', import.meta.url), 'utf8');
+const ingestionSrc = fs.readFileSync(new URL('../components/UnifiedFixablyIngestionCenter.jsx', import.meta.url), 'utf8');
 const invSrc = fs.readFileSync(new URL('../context/useInventory.js', import.meta.url), 'utf8');
 const appCtxSrc = fs.readFileSync(new URL('../context/AppContext.jsx', import.meta.url), 'utf8');
 
-assert.ok(dashSrc.includes('replaceExistingDcStock: Boolean(dcItemsInSnapshot.length > 0)'), 'FixablyInventoryDashboard must reconcile stale DC stock when DC items are in uploaded file');
+assert.ok(ingestionSrc.includes('replaceExistingDcStock: Boolean(dcItemsInSnapshot.length > 0)'), 'UnifiedFixablyIngestionCenter must reconcile stale DC stock when DC items are in uploaded file');
 assert.ok(dashSrc.includes('Central DC Warehouse'), 'FixablyInventoryDashboard must render Central DC Warehouse view for Super Admins');
 assert.ok(invSrc.includes('INTAKE-DIRECT-FIXABLY-DC'), 'useInventory must sync Fixably DC snapshot into DC Stock Records');
 assert.ok(appCtxSrc.includes('fixablyDcItems'), 'AppContext must auto-hydrate Fixably DC stock on boot');

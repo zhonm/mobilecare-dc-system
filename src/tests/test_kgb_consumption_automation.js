@@ -229,6 +229,7 @@ console.log('\n--- Test 5: UI Integration (RequestParts.jsx & FixablyInventoryDa
 
 const reqPartsCode = fs.readFileSync(path.join(projectRoot, 'src/components/RequestParts.jsx'), 'utf8');
 const fixablyDashCode = fs.readFileSync(path.join(projectRoot, 'src/components/FixablyInventoryDashboard.jsx'), 'utf8');
+const ingestionCenterCode = fs.readFileSync(path.join(projectRoot, 'src/components/UnifiedFixablyIngestionCenter.jsx'), 'utf8');
 const cloudSyncCode = fs.readFileSync(path.join(projectRoot, 'src/context/useCloudSync.js'), 'utf8');
 
 // Verify RequestParts.jsx: File upload removed from Used Parts History; automated and connected
@@ -237,10 +238,10 @@ assert.ok(!reqPartsCode.includes('<KgbReportUploadModal'), 'RequestParts.jsx mus
 assert.ok(reqPartsCode.includes('Single Source of Truth'), 'RequestParts.jsx must display Single Source of Truth banner');
 assert.ok(reqPartsCode.includes('Multi-Site Dashboard / Ingestion Center') || reqPartsCode.includes('Multi-Site Dashboard'), 'RequestParts.jsx banner must explain automated sync from Ingestion Center');
 
-// Verify FixablyInventoryDashboard.jsx: partsRef defined and KGB sync fully wired
+// Verify FixablyInventoryDashboard.jsx & UnifiedFixablyIngestionCenter.jsx: partsRef defined and KGB sync fully wired
 assert.ok(fixablyDashCode.includes('const partsRef = useRef'), 'FixablyInventoryDashboard.jsx must define partsRef to prevent runtime errors');
 assert.ok(fixablyDashCode.includes('executeKgbConsumptionSync'), 'FixablyInventoryDashboard.jsx must import executeKgbConsumptionSync');
-assert.ok(fixablyDashCode.includes('handleQuickSyncKgb') || fixablyDashCode.includes('Sync Consumption'), 'FixablyInventoryDashboard.jsx must support direct KGB consumption sync');
+assert.ok(ingestionCenterCode.includes('handleQuickSyncKgb') || ingestionCenterCode.includes('Sync Consumption'), 'UnifiedFixablyIngestionCenter.jsx must support direct KGB consumption sync');
 
 // Verify useCloudSync.js
 assert.ok(cloudSyncCode.includes('master_kgb_upload_history_registry'), 'useCloudSync.js must include master_kgb_upload_history_registry');

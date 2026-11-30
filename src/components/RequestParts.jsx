@@ -2626,6 +2626,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
           setSnapshot={setFixablySnapshot}
           initialViewMode={(!isSuperadmin || isPmgUser) ? 'multi_site' : (initialView || (defaultTab === 'multi_site' ? 'multi_site' : 'all_stocks'))}
           initialSelectedSiteId={allStocksSelectedSiteId}
+          onNavigateToImport={() => setGlobalActiveTab?.('import')}
         />
       </div>
     );
@@ -6196,6 +6197,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
           setSnapshot={setFixablySnapshot}
           initialViewMode={(!isSuperadmin || isPmgUser) ? 'multi_site' : (initialView || (defaultTab === 'multi_site' ? 'multi_site' : 'all_stocks'))}
           initialSelectedSiteId={allStocksSelectedSiteId}
+          onNavigateToImport={() => setGlobalActiveTab?.('import')}
         />
       ) : activeTab === 'all_stocks' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>

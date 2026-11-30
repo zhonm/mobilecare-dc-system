@@ -112,9 +112,9 @@ runTest('AuditTrail.jsx resolves batch scan timestamps to unit received_at and c
   assert(src.includes('seenBatchImportLabels'), 'Must deduplicate repeated MULTI_SITE_INVENTORY_IMPORT batch summaries');
 });
 
-// Test 11: FixablyInventoryDashboard.jsx only invokes batchAddScanInUnits when stock/transfer CSV is uploaded
-runTest('FixablyInventoryDashboard.jsx guards batchAddScanInUnits during KGB-only uploads', () => {
-  const src = fs.readFileSync(path.join(projectRoot, 'src/components/FixablyInventoryDashboard.jsx'), 'utf8');
+// Test 11: UnifiedFixablyIngestionCenter.jsx only invokes batchAddScanInUnits when stock/transfer CSV is uploaded
+runTest('UnifiedFixablyIngestionCenter.jsx guards batchAddScanInUnits during KGB-only uploads', () => {
+  const src = fs.readFileSync(path.join(projectRoot, 'src/components/UnifiedFixablyIngestionCenter.jsx'), 'utf8');
   assert(src.includes("typeof batchAddScanInUnits === 'function' && (siteStockText || transferText)"), 'Must not trigger duplicate batchAddScanInUnits when only KGB CSV is uploaded');
 });
 

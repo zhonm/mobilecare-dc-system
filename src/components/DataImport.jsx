@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { parseUniversalExcel, downloadSampleGsxFixablyCsv } from '../utils/excelParser';
 import ClearDataConfirmationModal from './ClearDataConfirmationModal';
 import DriveAutoSyncModal from './DriveAutoSyncModal';
+import UnifiedFixablyIngestionCenter from './UnifiedFixablyIngestionCenter';
 import { autoArchiveDatasetToDrive } from '../services/driveAutoSyncService';
 import {
   UploadCloud,
@@ -19,7 +20,10 @@ import {
   Calendar,
   ShieldAlert,
   Lock,
-  Trash2
+  Trash2,
+  Layers,
+  Database,
+  CheckCircle2
 } from 'lucide-react';
 
 export default function DataImport() {
@@ -73,6 +77,18 @@ export default function DataImport() {
   const monthSelectRef = useRef(null);
 
   const [previewTab, setPreviewTab] = useState('forecast'); // 'forecast' | 'allocation' | 'raw'
+  const [activePipelineView, setActivePipelineView] = useState('all'); // 'all' | 'operational' | 'forecasting'
+  const [ingestionStatus, setIngestionStatus] = useState({
+    loadedCount: 0,
+    pendingCount: 0,
+    totalUnits: 0,
+    sitesCount: 0,
+    lastUpdated: null
+  });
+
+  const handleIngestionStatusChange = useCallback((status) => {
+    setIngestionStatus(status);
+  }, []);
 
   const isSuperAdmin = currentUser?.role === 'superadmin';
 
@@ -341,18 +357,243 @@ export default function DataImport() {
   };
 
   return (
-    <div className="data-import-view" style={{ maxWidth: '1150px', margin: '0 auto' }}>
-      {/* Header & Reset Tool */}
-      <div className="card" style={{ marginBottom: '20px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+    <div className="data-import-view" style={{ maxWidth: '1240px', margin: '0 auto' }}>
+      {/* Centralized Data Ingestion Hub Banner & Pipeline Filter */}
+      <div
+        className="card"
+        style={{
+          marginBottom: '20px',
+          padding: '18px 22px',
+          background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
+          border: '1px solid #e2e8f0',
+          borderRadius: '14px',
+          boxShadow: '0 1px 4px rgba(15, 23, 42, 0.04)'
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <UploadCloud size={20} color="var(--primary)" />
-              <h2 style={{ fontSize: '18px', margin: 0 }}>Fixably / GSX Raw Usage & Dynamic Data Importer</h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <Database size={18} color="var(--primary)" />
+              <h1 style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
+                Centralized Fixably &amp; GSX Data Import Hub
+              </h1>
             </div>
-            <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' }}>
-              Upload raw repair exports (.csv, .xlsx) from Fixably / GSX. The engine automatically filters for <strong>iPhone 13 and newer (Battery & Display)</strong> and computes forecasts and allocations.
+            <p style={{ fontSize: '12.5px', color: '#64748b', margin: '4px 0 0' }}>
+              Manage daily multi-file operational inventory sync and monthly forecasting/allocation imports from a single unified workspace.
             </p>
+          </div>
+
+          {/* Pipeline View Switcher */}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: '#f1f5f9',
+              padding: '4px',
+              borderRadius: '10px',
+              border: '1px solid #e2e8f0'
+            }}
+          >
+            {[
+              { id: 'all', label: 'All Pipelines', icon: Layers },
+              { id: 'operational', label: 'Daily Inventory (3-Slot)', icon: UploadCloud },
+              { id: 'forecasting', label: 'Monthly Forecasting', icon: TrendingUp }
+            ].map(tab => {
+              const TabIcon = tab.icon;
+              const isActive = activePipelineView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActivePipelineView(tab.id)}
+                  style={{
+                    border: 'none',
+                    background: isActive ? '#ffffff' : 'transparent',
+                    color: isActive ? '#0284c7' : '#475569',
+                    fontWeight: isActive ? 800 : 600,
+                    fontSize: '12px',
+                    padding: '6px 12px',
+                    borderRadius: '7px',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    boxShadow: isActive ? '0 1px 3px rgba(15, 23, 42, 0.08)' : 'none',
+                    transition: 'all 0.15s ease',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  <TabIcon size={13} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Live Pipeline Status Strip */}
+        <div
+          style={{
+            marginTop: '14px',
+            paddingTop: '12px',
+            borderTop: '1px solid #e2e8f0',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+            gap: '12px'
+          }}
+        >
+          {/* Status Card 1: Daily Operational Ingestion */}
+          <div
+            onClick={() => setActivePipelineView(prev => (prev === 'operational' ? 'all' : 'operational'))}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              padding: '10px 14px',
+              borderRadius: '10px',
+              background: '#ffffff',
+              border: activePipelineView === 'operational' ? '1.5px solid #0284c7' : '1px solid #e2e8f0',
+              cursor: 'pointer',
+              transition: 'border-color 0.15s ease'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: '#e0f2fe', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <UploadCloud size={16} color="#0284c7" />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>Operational Inventory &amp; Transfers</div>
+                <div style={{ fontSize: '11px', color: '#64748b' }}>
+                  {ingestionStatus.totalUnits > 0
+                    ? `${ingestionStatus.totalUnits.toLocaleString()} units across ${ingestionStatus.sitesCount} sites`
+                    : 'No operational snapshot synced yet'}
+                </div>
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: '11px',
+                fontWeight: 800,
+                padding: '3px 9px',
+                borderRadius: '999px',
+                whiteSpace: 'nowrap',
+                background: ingestionStatus.pendingCount > 0 ? '#e0f2fe' : ingestionStatus.loadedCount > 0 ? '#dcfce7' : '#f1f5f9',
+                color: ingestionStatus.pendingCount > 0 ? '#0369a1' : ingestionStatus.loadedCount > 0 ? '#15803d' : '#64748b'
+              }}
+            >
+              {ingestionStatus.pendingCount > 0
+                ? `${ingestionStatus.pendingCount} Staged`
+                : `${ingestionStatus.loadedCount}/3 Slots Active`}
+            </span>
+          </div>
+
+          {/* Status Card 2: Monthly Forecasting & Allocation */}
+          <div
+            onClick={() => setActivePipelineView(prev => (prev === 'forecasting' ? 'all' : 'forecasting'))}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              padding: '10px 14px',
+              borderRadius: '10px',
+              background: '#ffffff',
+              border: activePipelineView === 'forecasting' ? '1.5px solid #0284c7' : '1px solid #e2e8f0',
+              cursor: 'pointer',
+              transition: 'border-color 0.15s ease'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: hasExistingData ? '#fef2f2' : '#ecfdf5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                {hasExistingData ? <Lock size={16} color="#dc2626" /> : <CheckCircle2 size={16} color="#16a34a" />}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>Forecasting &amp; Allocation Dataset</div>
+                <div style={{ fontSize: '11px', color: '#64748b' }}>
+                  {hasExistingData
+                    ? `${existingDataStats.period} · ${existingDataStats.fc.toLocaleString()} SKUs · ${existingDataStats.al.toLocaleString()} Allocations`
+                    : 'Empty state · Ready for new monthly import'}
+                </div>
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: '11px',
+                fontWeight: 800,
+                padding: '3px 9px',
+                borderRadius: '999px',
+                whiteSpace: 'nowrap',
+                background: hasExistingData ? '#fee2e2' : '#dcfce7',
+                color: hasExistingData ? '#b91c1c' : '#15803d'
+              }}
+            >
+              {hasExistingData ? 'Active / Locked' : 'Ready to Upload'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION 1: Unified Fixably Multi-File Ingestion Center (Daily Operational Sync) */}
+      {(activePipelineView === 'all' || activePipelineView === 'operational') && (
+        <UnifiedFixablyIngestionCenter onStatusChange={handleIngestionStatusChange} />
+      )}
+
+      {/* SECTION 2: Fixably / GSX Raw Usage & Dynamic Data Importer (Monthly Forecasting) */}
+      {(activePipelineView === 'all' || activePipelineView === 'forecasting') && (
+      <div
+        className="card"
+        style={{
+          marginBottom: '20px',
+          borderRadius: '14px',
+          border: '1px solid #cbd5e1',
+          borderTop: '4px solid #6366f1',
+          boxShadow: '0 2px 10px rgba(15, 23, 42, 0.05)'
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', paddingBottom: '14px', borderBottom: '1px solid #e2e8f0' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', flex: 1, minWidth: '260px' }}>
+            <div
+              style={{
+                width: '42px',
+                height: '42px',
+                borderRadius: '10px',
+                background: 'linear-gradient(135deg, #eef2ff 0%, #e0e7ff 100%)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                border: '1px solid #c7d2fe'
+              }}
+            >
+              <TrendingUp size={21} color="#4f46e5" />
+            </div>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <h2 style={{ fontSize: '17.5px', fontWeight: 800, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
+                  Fixably / GSX Raw Usage &amp; Dynamic Data Importer
+                </h2>
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    background: '#eef2ff',
+                    color: '#4338ca',
+                    border: '1px solid #c7d2fe',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.02em'
+                  }}
+                >
+                  Monthly Planning Pipeline
+                </span>
+              </div>
+              <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginTop: '4px', marginBottom: 0 }}>
+                Upload raw repair exports (.csv, .xlsx) from Fixably / GSX. The engine automatically filters for <strong>iPhone 13 and newer (Battery &amp; Display)</strong> and computes forecasts and allocations.
+              </p>
+            </div>
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -645,9 +886,10 @@ export default function DataImport() {
           </div>
         )}
       </div>
+      )}
 
       {/* Auto-Detection & Calculation Preview Card */}
-      {parsedData && (
+      {parsedData && (activePipelineView === 'all' || activePipelineView === 'forecasting') && (
         <div className="card" style={{ border: '2px solid var(--primary)', background: '#f0f9ff', marginBottom: '24px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px', flexWrap: 'wrap', gap: '14px' }}>
             <div>

@@ -26,21 +26,15 @@ import {
   Zap,
   Lock,
   ArrowRightLeft,
-  Barcode,
-  Wrench
+  Barcode
 } from 'lucide-react';
 import dbStorage from '../utils/dbStorage.js';
 import { supabase } from '../supabase/client.js';
-import { resolveSite, readInventoryFromLocalStorage } from '../utils/appContextHelpers.js';
+import { resolveSite } from '../utils/appContextHelpers.js';
 import { isProvincialSite } from '../utils/partResolver.js';
 import { resolveSerialFullDetails } from '../utils/serialTracker.js';
 import { syncFixablyTransfersToHistory, loadLocalTransferHistory } from '../services/transferHistoryService.js';
-import { syncAllStocksSlotsToDcMonitoring } from '../services/dcMonitoringStorageService.js';
-import {
-  executeKgbConsumptionSync,
-  computeKgbContentHash,
-  KGB_UPLOAD_HISTORY_DOC_ID
-} from '../utils/kgbConsumptionEngine.js';
+import { executeKgbConsumptionSync } from '../utils/kgbConsumptionEngine.js';
 import SerialDossierModal from './SerialDossierModal.jsx';
 import MovementHistoryModal from './MovementHistoryModal.jsx';
 import {
@@ -49,7 +43,6 @@ import {
   reconcileFixablyMultiFile,
   compactFixablySnapshot,
   hydrateFixablySnapshot,
-  extractTextContent,
   exportDeadStockToCsv,
   exportDeadStockToExcel,
   exportInvestigationToCsv,
@@ -66,7 +59,7 @@ export default function FixablyInventoryDashboard({
   _parts = [],
   inventoryUnits = [],
   _inventoryUnits = [],
-  batchAddScanInUnits = null,
+  batchAddScanInUnits: _batchAddScanInUnits = null,
   clearSiteParts = null,
   showToast = null,
   broadcastCloudEvent = null,
@@ -77,7 +70,8 @@ export default function FixablyInventoryDashboard({
   setInventoryUnits = null,
   repairUsageRecords = [],
   setRepairUsageRecords = null,
-  autoRegisterPartsToCatalog = null
+  autoRegisterPartsToCatalog: _autoRegisterPartsToCatalog = null,
+  onNavigateToImport = null
 }) {
   const effectiveInventoryUnits = inventoryUnits?.length ? inventoryUnits : _inventoryUnits;
   const isSuperadmin = Boolean(currentUser?.role === 'superadmin' || currentUser?.role === 'SUPERADMIN' || currentUser?.isSuperAdmin);
@@ -274,24 +268,6 @@ export default function FixablyInventoryDashboard({
   }, [propSnapshot, localSnapshot]);
 
   const [isLoading, setIsLoading] = useState(true);
-  const [isParsing, setIsParsing] = useState(false);
-  const [parseProgress, setParseProgress] = useState(null);
-  const [isDropzoneOpen, setIsDropzoneOpen] = useState(false);
-  const [syncWithAppInventory, setSyncWithAppInventory] = useState(true);
-
-  // 2. 3-Slot File Ingestion State (User Uploads Only)
-  const [slots, setSlots] = useState({
-    site_stock: { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, validationDetails: null, updatedAt: null, pendingUpload: false },
-    kgb_used: { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, validationDetails: null, updatedAt: null, pendingUpload: false },
-    stock_transfer: { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, validationDetails: null, updatedAt: null, pendingUpload: false }
-  });
-  const [activeSlotDrag, setActiveSlotDrag] = useState(null);
-
-  // Hidden file inputs for each of the 3 slots + multi-file picker
-  const siteStockInputRef = useRef(null);
-  const kgbInputRef = useRef(null);
-  const stockTransferInputRef = useRef(null);
-  const multiFileInputRef = useRef(null);
 
   // 3. All Stocks Master Table Filters
   const [masterSearch, setMasterSearch] = useState('');
@@ -320,26 +296,6 @@ export default function FixablyInventoryDashboard({
       return [];
     }
   });
-
-  const appendActivityLog = useCallback((entry) => {
-    const newLog = {
-      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp: new Date().toISOString(),
-      userName: currentUser?.fullName || currentUser?.name || 'Zhon Manacis',
-      userEmail: currentUser?.email || 'admin@mobilecare.ph',
-      userRole: currentUser?.role || 'superadmin',
-      ...entry
-    };
-    setActivityLogs(prev => {
-      const updated = [newLog, ...(Array.isArray(prev) ? prev : [])].slice(0, 100);
-      try {
-        localStorage.setItem('mdc_fixably_activity_logs', JSON.stringify(updated));
-        dbStorage.setItem('mdc_fixably_activity_logs', updated);
-      } catch (e) {}
-      return updated;
-    });
-    return newLog;
-  }, [currentUser?.email, currentUser?.fullName, currentUser?.name, currentUser?.role]);
 
   // 4. Multi-Site View State
   const [selectedRegion, setSelectedRegion] = useState(() => {
@@ -381,27 +337,6 @@ export default function FixablyInventoryDashboard({
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  // format file size helper
-  const formatFileSize = (bytes) => {
-    if (!bytes || bytes === 0) return '0 B';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  };
-
-  // Deterministic fingerprint of the user's uploaded 3-slot files
-  const computeSlotsSignature = useCallback((siteSlot, kgbSlot, transferSlot) => {
-    if (!siteSlot?.content && !transferSlot?.content) return null;
-    return [
-      siteSlot?.name || '',
-      siteSlot?.size || (siteSlot?.content?.length || 0),
-      kgbSlot?.name || '',
-      kgbSlot?.size || (kgbSlot?.content?.length || 0),
-      transferSlot?.name || '',
-      transferSlot?.size || (transferSlot?.content?.length || 0)
-    ].join('|');
   }, []);
 
   // Multi-Tier Local Persistence Helper: saves timestamps first, then IndexedDB, then quota-safe LocalStorage
@@ -522,32 +457,7 @@ export default function FixablyInventoryDashboard({
       console.warn('syncSnapshotToCloud exception:', e);
       return false;
     }
-  }, [broadcastCloudEvent, currentUser?.email, currentUser?.fullName]);
-
-  // Helper to convert existing snapshot items into CSV text when Slot 1 raw text is unavailable
-  const serializeSnapshotItemsToCsv = useCallback((items) => {
-    if (!Array.isArray(items) || items.length === 0) return '';
-    const escapeCsv = (val) => {
-      const str = String(val ?? '');
-      return (str.includes(',') || str.includes('"') || str.includes('\n'))
-        ? `"${str.replace(/"/g, '""')}"`
-        : str;
-    };
-    const header = 'Stock Name,Part Number,Description,Quantity,Serial Number,IMEI,Part Value,Last Received Date';
-    const rows = items
-      .filter(it => !it.synthesizedFromTransfer)
-      .map(it => [
-        escapeCsv(it.originalStockName || it.stockName || `${it.cleanSiteCode || String(it.siteCode || '').replace(/^(ASP|APP)\s+/, '')}_MSPI-Owned`),
-        escapeCsv(it.partNumber),
-        escapeCsv(it.description),
-        escapeCsv(1),
-        escapeCsv(it.serialNumber),
-        escapeCsv(it.imei || ''),
-        escapeCsv(it.partValue || it.totalValue || 0),
-        escapeCsv(it.originalReceivedDate || it.lastReceivedDate || '')
-      ].join(','));
-    return [header, ...rows].join('\n');
-  }, []);
+  }, [broadcastCloudEvent, currentUser]);
 
   // Load initial data from Storage and automatically reconcile uploaded Stock Transfers
   useEffect(() => {
@@ -596,14 +506,6 @@ export default function FixablyInventoryDashboard({
         }
 
         if (savedSiteStock || savedKgb || savedTransfer) {
-          if (isMounted) {
-            setSlots({
-              site_stock: savedSiteStock ? { ...savedSiteStock, file: null, valid: true } : { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, updatedAt: null },
-              kgb_used: savedKgb ? { ...savedKgb, file: null, valid: true } : { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, updatedAt: null },
-              stock_transfer: savedTransfer ? { ...savedTransfer, file: null, valid: true } : { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, updatedAt: null }
-            });
-          }
-
           // Ensure uploaded Slot 2 (GSX KGB Used Report) is fully synchronized into Used Parts History
           const kgbCtx = kgbSyncCtxRef.current;
           if (savedKgb?.content && (!kgbCtx.repairUsageRecords || kgbCtx.repairUsageRecords.length < 100)) {
@@ -772,9 +674,8 @@ export default function FixablyInventoryDashboard({
           return;
         }
 
-        // If no snapshot exists yet, open upload center automatically
+        // If no snapshot exists yet, finish loading to display empty-state guidance
         if (isMounted) {
-          setIsDropzoneOpen(true);
           setIsLoading(false);
         }
       } catch (err) {
@@ -788,7 +689,7 @@ export default function FixablyInventoryDashboard({
     return () => {
       isMounted = false;
     };
-  }, [computeSlotsSignature, persistFixablySnapshotLocally, syncSnapshotToCloud, setSnapshot, serializeSnapshotItemsToCsv]);
+  }, [persistFixablySnapshotLocally, syncSnapshotToCloud, setSnapshot]);
 
   // Real-time multi-user & cross-device snapshot synchronization listener
   useEffect(() => {
@@ -830,7 +731,6 @@ export default function FixablyInventoryDashboard({
             }
           } else if (ev.data?.type === 'FIXABLY_SNAPSHOT_CLEARED') {
             setSnapshot(null);
-            setIsDropzoneOpen(true);
           }
         };
       }
@@ -986,835 +886,6 @@ export default function FixablyInventoryDashboard({
       }
     };
   }, [persistFixablySnapshotLocally, setSnapshot, currentUser?.email, currentUser?.id]);
-
-  // Core reconciliation & synchronization runner (usable both from automatic upload trigger and manual button)
-  const executeReconciliationAndSync = useCallback(async ({
-    siteStockText,
-    kgbText,
-    transferText,
-    sourceLabel = 'Manual Multi-File Sync',
-    uploadedFileName = '',
-    closeDropzoneOnSuccess = false
-  }) => {
-    setIsParsing(true);
-    setParseProgress({ stage: 'Reading files and validating schemas...', percent: 15 });
-
-    try {
-      setParseProgress({ stage: 'Indexing KGB closed repairs, DC transfers & site-to-site movements...', percent: 45 });
-      await new Promise(r => setTimeout(r, 40));
-
-      const reconciled = await reconcileFixablyMultiFile({
-        siteStockContent: siteStockText,
-        kgbUsedContent: kgbText,
-        stockTransferContent: transferText,
-        options: { sites: sitesRef.current, currentDate: new Date(), expandQuantity: true }
-      });
-
-      if (!reconciled.success) {
-        await appendActivityLog({
-          actionType: 'RECONCILIATION_ERROR',
-          status: 'ERROR',
-          fileName: uploadedFileName || 'Multi-File Upload',
-          summary: reconciled.error || 'Reconciliation failed.',
-          affectedRecords: 0
-        });
-        showToast?.(reconciled.error || 'Reconciliation failed.', 'error');
-        setIsParsing(false);
-        setParseProgress(null);
-        return null;
-      }
-
-      setParseProgress({ stage: 'Calculating aging metrics, transfer chains & branch health...', percent: 75 });
-      await new Promise(r => setTimeout(r, 40));
-
-      const effectiveTs = reconciled.timestamp || new Date().toISOString();
-      if (!reconciled.timestamp) {
-        reconciled.timestamp = effectiveTs;
-      }
-      snapshotTimestampRef.current = effectiveTs;
-
-      // Stamp deterministic signature of the active uploaded slot files
-      try {
-        const [s1, s2, s3] = await Promise.all([
-          dbStorage.getItem('mdc_uploaded_slot_site_stock'),
-          dbStorage.getItem('mdc_uploaded_slot_kgb_used'),
-          dbStorage.getItem('mdc_uploaded_slot_stock_transfer')
-        ]);
-        const sig = computeSlotsSignature(s1, s2, s3);
-        if (sig) reconciled.slotsSignature = sig;
-      } catch (e) {}
-
-      // Multi-Tier Persistence: IndexedDB App State, LocalStorage, and Permanent Archive
-      await persistFixablySnapshotLocally(reconciled);
-      try {
-        const existingBatches = (await dbStorage.getItem('inventory_sync_batches')) || [];
-        const updatedBatches = [
-          reconciled.batchSummary,
-          ...(Array.isArray(existingBatches) ? existingBatches.slice(0, 19) : [])
-        ];
-        await dbStorage.setItem('inventory_sync_batches', updatedBatches);
-      } catch (e) {
-        console.warn('Fixably snapshot batch backup note:', e);
-      }
-
-      // Synchronize all parsed Fixably stock transfers into the global Part Transfer History Ledger
-      let historySyncResult = { addedCount: 0, totalHistoryCount: 0 };
-      if (Array.isArray(reconciled.transfers) && reconciled.transfers.length > 0) {
-        try {
-          historySyncResult = await syncFixablyTransfersToHistory(
-            reconciled.transfers,
-            currentUser?.fullName || currentUser?.name || currentUser?.email || 'System Administrator'
-          );
-        } catch (histErr) {
-          console.warn('Transfer history sync warning:', histErr);
-        }
-      }
-
-      // Immediately anchor UI state so it displays the newly processed inventory & transfers
-      setSnapshot(reconciled);
-      if (closeDropzoneOnSuccess) {
-        setIsDropzoneOpen(false);
-      }
-
-      // Automatically register any part numbers from uploaded CSVs not yet in the Parts Catalog
-      if (typeof autoRegisterPartsToCatalog === 'function' && Array.isArray(reconciled.items) && reconciled.items.length > 0) {
-        autoRegisterPartsToCatalog(
-          [...reconciled.items, ...(Array.isArray(reconciled.transfers) ? reconciled.transfers : [])],
-          { silent: false }
-        ).catch(() => {});
-      }
-
-      // Helper to bound slow cloud persistence so the UI never hangs indefinitely at 90%
-      const withBoundedTimeout = (promise, ms, label) => {
-        let timer = null;
-        return Promise.race([
-          Promise.resolve(promise),
-          new Promise((resolve) => {
-            timer = setTimeout(() => {
-              console.warn(`[FixablyIngestion] ${label} exceeded ${ms}ms; continuing UI completion while background sync finishes.`);
-              resolve({ timedOut: true });
-            }, ms);
-          })
-        ]).finally(() => {
-          if (timer) clearTimeout(timer);
-        });
-      };
-
-      // Cloud Persistence & Realtime Broadcast: Sync compact snapshot (<2.5MB) to Supabase Cloud
-      await withBoundedTimeout(syncSnapshotToCloud(reconciled), 15000, 'syncSnapshotToCloud');
-
-      // Synchronize with application active stock (inventoryUnits) for Central DC & Branch Inventory
-      const dcItemsInSnapshot = reconciled.items.filter(it => isFixablyDcSite(it));
-      const branchItemsInSnapshot = reconciled.items.filter(it => !isFixablyDcSite(it));
-      let reconciledPoolUnits = null;
-      if ((syncWithAppInventory || dcItemsInSnapshot.length > 0) && typeof batchAddScanInUnits === 'function' && (siteStockText || transferText)) {
-        setParseProgress({ stage: 'Synchronizing Central DC & branch active stock with application database...', percent: 90 });
-        try {
-          const sourceItemsToSync = syncWithAppInventory ? reconciled.items : dcItemsInSnapshot;
-          const validUnits = sourceItemsToSync.map((it, idx) => ({
-            ...it,
-            rowIndex: it.rowIndex ?? (idx + 1),
-            part_number: it.partNumber,
-            serial_number: it.serialNumber,
-            site_code: it.siteCode,
-            current_site_id: it.siteId,
-            isDcSite: isFixablyDcSite(it),
-            dcAssignment: it.dcAssignment || null,
-            current_owner: it.currentOwner,
-            movement_history: it.movementHistory,
-            transfer_count: it.transferCount,
-            latest_transfer_date: it.latestTransfer?.receivedDate || it.lastReceivedDate || null,
-            lastReceivedDate: it.lastReceivedDate,
-            status: 'VALID',
-            lifecycle_status: 'in_stock'
-          }));
-          const batchRes = await withBoundedTimeout(
-            batchAddScanInUnits(validUnits, null, 'Branch Stock', 'ALL', 'ALL', 'Central DC & Service Branches', {
-              isFixablySync: true,
-              sourceFileName: uploadedFileName || slots.site_stock?.name || 'Custom reports - Inventory Value.csv',
-              replaceExistingBranchStock: Boolean(syncWithAppInventory && branchItemsInSnapshot.length > 0),
-              replaceExistingDcStock: Boolean(dcItemsInSnapshot.length > 0),
-              onProgress: ({ stage, percent }) => {
-                if (typeof percent === 'number') {
-                  const mapped = Math.min(95, Math.max(90, Math.round(90 + ((percent - 85) / 13) * 5)));
-                  setParseProgress({ stage: stage || 'Synchronizing cloud records...', percent: mapped });
-                }
-              }
-            }),
-            28000,
-            'batchAddScanInUnits'
-          );
-          if (Array.isArray(batchRes?.reconciledPool) && batchRes.reconciledPool.length > 0) {
-            reconciledPoolUnits = batchRes.reconciledPool;
-          } else if (Array.isArray(batchRes?.units) && batchRes.units.length > 0) {
-            reconciledPoolUnits = batchRes.units;
-          }
-        } catch (syncErr) {
-          console.warn('Batch add sync warning:', syncErr);
-        }
-      }
-
-      // Synchronize GSX KGB consumed parts with Parts Consumption Log and Used Parts History
-      if (kgbText) {
-        setParseProgress({ stage: 'Synchronizing GSX KGB consumed parts with Parts Consumption Log...', percent: 96 });
-        try {
-          const idbInv = await dbStorage.getItem('mdc_inventory').catch(() => []);
-          const baseInvUnits = reconciledPoolUnits
-            ? reconciledPoolUnits
-            : (Array.isArray(idbInv) && idbInv.length > 0 ? idbInv : (effectiveInventoryUnits || []));
-          await withBoundedTimeout(
-            executeKgbConsumptionSync({
-              fileOrContent: kgbText,
-              fileName: slots.kgb_used?.name || 'GSX_KGB_Used_Report.csv',
-              inventoryUnits: baseInvUnits,
-              setInventoryUnits,
-              fixablySnapshot: reconciled,
-              setFixablySnapshot: setSnapshot,
-              repairUsageRecords,
-              setRepairUsageRecords,
-              sites: sitesRef.current || sites,
-              parts: partsRef.current || effectiveParts || parts,
-              currentUser,
-              supabase,
-              broadcastCloudEvent
-            }),
-            25000,
-            'executeKgbConsumptionSync'
-          );
-        } catch (kgbErr) {
-          console.warn('Fixably KGB consumption sync note:', kgbErr);
-        }
-      }
-      setParseProgress({ stage: 'Finalizing sync...', percent: 100 });
-
-      // Record detailed activity log entry
-      const trStats = reconciled.transferStats || {};
-      const dcSummarySegment = dcItemsInSnapshot.length > 0
-        ? ` (${dcItemsInSnapshot.length.toLocaleString()} Central DC + ${branchItemsInSnapshot.length.toLocaleString()} Branch units)`
-        : '';
-
-      await appendActivityLog({
-        actionType: sourceLabel,
-        status: 'SUCCESS',
-        fileName: uploadedFileName || slots.stock_transfer?.name || slots.site_stock?.name || 'Multi-File Upload',
-        summary: `Synced ${reconciled.items.length.toLocaleString()} inventory units${dcSummarySegment} across ${reconciled.sites.length} locations. Processed ${(trStats.totalTransfers || 0).toLocaleString()} stock transfers (${(trStats.siteToSiteCount || 0).toLocaleString()} site-to-site, ${(trStats.relocatedCount || 0) + (trStats.synthesizedTransferUnitsCount || 0)} relocated/synthesized active units).`,
-        affectedRecords: reconciled.items.length,
-        transferRecordsCount: trStats.totalTransfers || 0,
-        siteToSiteCount: trStats.siteToSiteCount || 0,
-        relocatedUnitsCount: (trStats.relocatedCount || 0) + (trStats.synthesizedTransferUnitsCount || 0),
-        historyAddedCount: historySyncResult.addedCount || 0,
-        validationSummary: reconciled.validationSummary || null
-      });
-
-      const siteToSiteMsg = trStats.siteToSiteCount
-        ? `, ${trStats.siteToSiteCount.toLocaleString()} site-to-site transfers (${(trStats.relocatedCount || 0) + (trStats.synthesizedTransferUnitsCount || 0)} relocated units)`
-        : '';
-
-      showToast?.(
-        `Successfully synced ${reconciled.items.length.toLocaleString()} units${dcSummarySegment} across ${reconciled.sites.length} sites${siteToSiteMsg}!`,
-        'success'
-      );
-      return reconciled;
-    } catch (err) {
-      console.error('Multi-file intake error:', err);
-      await appendActivityLog({
-        actionType: sourceLabel,
-        status: 'ERROR',
-        fileName: uploadedFileName || 'Multi-File Upload',
-        summary: `Error processing files: ${err.message}`,
-        affectedRecords: 0
-      });
-      showToast?.(`Error processing files: ${err.message}`, 'error');
-      return null;
-    } finally {
-      setIsParsing(false);
-      setParseProgress(null);
-    }
-  }, [
-    appendActivityLog,
-    showToast,
-    currentUser,
-    setSnapshot,
-    syncSnapshotToCloud,
-    syncWithAppInventory,
-    batchAddScanInUnits,
-    computeSlotsSignature,
-    persistFixablySnapshotLocally,
-    slots.stock_transfer?.name,
-    slots.site_stock?.name,
-    slots.kgb_used?.name,
-    broadcastCloudEvent,
-    effectiveInventoryUnits,
-    effectiveParts,
-    parts,
-    repairUsageRecords,
-    setInventoryUnits,
-    setRepairUsageRecords,
-    sites,
-    autoRegisterPartsToCatalog
-  ]);
-
-  // Handle multiple files selected or dropped simultaneously across slots
-  const handleMultipleFiles = async (fileList) => {
-    if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
-    const assignedSlots = {};
-    const unassignedFiles = [];
-    const errors = [];
-
-    for (const file of files) {
-      try {
-        let textContent = await extractTextContent(file, null);
-        let validation = await validateFixablyFile(textContent, null);
-
-        // Fallback to filename hints if content-based auto-detection needs help (e.g., custom workbook headers)
-        if (!validation.valid || !validation.detectedType) {
-          const lowerName = (file.name || '').toLowerCase();
-          let fallbackType = null;
-          if (lowerName.includes('transfer')) fallbackType = 'stock_transfer';
-          else if (lowerName.includes('kgb')) fallbackType = 'kgb_used';
-          else if (lowerName.includes('site') || lowerName.includes('stock') || lowerName.includes('output')) fallbackType = 'site_stock';
-
-          if (fallbackType) {
-            textContent = await extractTextContent(file, fallbackType);
-            validation = await validateFixablyFile(textContent, fallbackType);
-          }
-        }
-
-        if (!validation.valid || !validation.detectedType) {
-          unassignedFiles.push({ file, error: validation.error || 'Unrecognized Fixably file structure' });
-          continue;
-        }
-
-        const slotKey = validation.detectedType;
-        const nowIso = new Date().toISOString();
-        const slotData = {
-          name: file.name,
-          size: file.size,
-          rowCount: validation.rowCount,
-          valid: true,
-          error: null,
-          validationDetails: validation.validationDetails || null,
-          content: textContent,
-          updatedAt: nowIso,
-          pendingUpload: true
-        };
-
-        assignedSlots[slotKey] = {
-          ...slotData,
-          file
-        };
-
-        // Persist slot data to IndexedDB so selection survives accidental refresh
-        await dbStorage.setItem('mdc_uploaded_slot_' + slotKey, slotData);
-        try {
-          localStorage.setItem('mdc_uploaded_slot_' + slotKey + '_ts', nowIso);
-        } catch (_) {}
-      } catch (err) {
-        errors.push(`${file.name}: ${err.message}`);
-      }
-    }
-
-    if (Object.keys(assignedSlots).length > 0) {
-      setSlots(prev => ({
-        ...prev,
-        ...assignedSlots
-      }));
-
-      const count = Object.keys(assignedSlots).length;
-      const slotLabels = Object.keys(assignedSlots).map(k => {
-        if (k === 'site_stock') return 'Slot 1: Site Stocks';
-        if (k === 'kgb_used') return 'Slot 2: GSX KGB Used';
-        if (k === 'stock_transfer') return 'Slot 3: Stock Transfers';
-        return k;
-      }).join(', ');
-
-      showToast?.(`Selected and verified ${count} file${count === 1 ? '' : 's'} (${slotLabels}). Click "Upload" to start processing.`, 'success');
-    }
-
-    if (unassignedFiles.length > 0) {
-      const errNames = unassignedFiles.map(u => `${u.file.name} (${u.error})`).join('; ');
-      showToast?.(`Could not match ${unassignedFiles.length} file(s): ${errNames}`, 'warning');
-    }
-
-    if (errors.length > 0) {
-      showToast?.(`Error validating files: ${errors.join(', ')}`, 'error');
-    }
-  };
-
-  // Handle slot file assignment and validation without automatically processing immediately
-  const handleSlotFileChange = async (slotKey, file) => {
-    if (!file) return;
-    try {
-      const textContent = await extractTextContent(file, slotKey);
-      const validation = await validateFixablyFile(textContent, slotKey);
-      if (!validation.valid) {
-        setSlots(prev => ({
-          ...prev,
-          [slotKey]: {
-            file,
-            name: file.name,
-            size: file.size,
-            rowCount: 0,
-            valid: false,
-            error: validation.error,
-            validationDetails: null,
-            content: null,
-            updatedAt: null,
-            pendingUpload: false
-          }
-        }));
-        await appendActivityLog({
-          actionType: `FILE_VALIDATION_FAILED (${slotKey.toUpperCase()})`,
-          status: 'ERROR',
-          fileName: file.name,
-          fileSize: file.size,
-          summary: validation.error,
-          affectedRecords: 0
-        });
-        showToast?.(validation.error, 'error');
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-      const contentHash = slotKey === 'kgb_used' ? computeKgbContentHash(textContent) : '';
-      let duplicateUploadInfo = null;
-
-      if (slotKey === 'kgb_used' && contentHash) {
-        const currentSlot = slots.kgb_used;
-        if (currentSlot?.valid && !currentSlot?.pendingUpload && currentSlot?.contentHash === contentHash) {
-          duplicateUploadInfo = { fileName: currentSlot.name, uploadDate: currentSlot.updatedAt };
-        } else {
-          try {
-            const hist = await dbStorage.getItem(KGB_UPLOAD_HISTORY_DOC_ID);
-            if (Array.isArray(hist)) {
-              const match = hist.find(h => h?.contentHash && h.contentHash === contentHash);
-              if (match) {
-                duplicateUploadInfo = { fileName: match.fileName, uploadDate: match.uploadDate };
-              }
-            }
-          } catch (_) {}
-        }
-      }
-
-      const nextValidationDetails = validation.validationDetails
-        ? {
-            ...validation.validationDetails,
-            ...(duplicateUploadInfo ? { isDuplicateUpload: true, previousUpload: duplicateUploadInfo } : {})
-          }
-        : (duplicateUploadInfo ? { isDuplicateUpload: true, previousUpload: duplicateUploadInfo } : null);
-
-      const slotData = {
-        name: file.name,
-        size: file.size,
-        rowCount: validation.rowCount,
-        valid: true,
-        error: null,
-        validationDetails: nextValidationDetails,
-        content: textContent,
-        contentHash,
-        updatedAt: nowIso,
-        pendingUpload: true
-      };
-
-      const nextSlots = {
-        ...slots,
-        [slotKey]: {
-          ...slotData,
-          file
-        }
-      };
-
-      setSlots(nextSlots);
-
-      // Automatically persist to IndexedDB so uploaded files survive page refreshes, logouts, & restarts
-      await dbStorage.setItem('mdc_uploaded_slot_' + slotKey, slotData);
-      try {
-        localStorage.setItem('mdc_uploaded_slot_' + slotKey + '_ts', nowIso);
-      } catch (_) {}
-
-      if (slotKey === 'kgb_used') {
-        try {
-          await dbStorage.removeItem('mdc_kgb_masterlist_cache');
-        } catch (_) {}
-        if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-          try {
-            const bc = new BroadcastChannel('mdc_kgb_sync');
-            bc.postMessage({ type: 'KGB_USED_UPDATED', updatedAt: nowIso, fileName: file.name, pendingUpload: true });
-            bc.close();
-          } catch (_) {}
-        }
-      }
-
-      const vDetails = nextValidationDetails;
-      const warnSuffix = vDetails?.warnings?.length ? ` (${vDetails.warnings.join(' ')})` : '';
-      if (duplicateUploadInfo) {
-        const prevDateStr = duplicateUploadInfo.uploadDate
-          ? new Date(duplicateUploadInfo.uploadDate).toLocaleString()
-          : 'a previous upload';
-        showToast?.(
-          `Duplicate KGB Report Detected: "${file.name}" matches "${duplicateUploadInfo.fileName || 'previous report'}" (${prevDateStr}). Duplicate records will be skipped automatically.`,
-          'warning'
-        );
-      } else {
-        showToast?.(`Selected & verified ${file.name} (${validation.rowCount.toLocaleString()} rows)${warnSuffix}. Click "Upload" to process.`, 'success');
-      }
-    } catch (err) {
-      setSlots(prev => ({
-        ...prev,
-        [slotKey]: {
-          file,
-          name: file.name,
-          size: file.size,
-          rowCount: 0,
-          valid: false,
-          error: err.message,
-          validationDetails: null,
-          content: null,
-          updatedAt: null,
-          pendingUpload: false
-        }
-      }));
-      await appendActivityLog({
-        actionType: `FILE_UPLOAD_EXCEPTION (${slotKey.toUpperCase()})`,
-        status: 'ERROR',
-        fileName: file.name,
-        fileSize: file.size,
-        summary: `File validation failed: ${err.message}`,
-        affectedRecords: 0
-      });
-      showToast?.(`File validation failed: ${err.message}`, 'error');
-    }
-  };
-
-  // Clear specific slot from state and IndexedDB
-  const handleClearSlot = async (slotKey) => {
-    setSlots(prev => ({
-      ...prev,
-      [slotKey]: {
-        file: null,
-        name: '',
-        size: 0,
-        rowCount: 0,
-        valid: false,
-        error: null,
-        content: null,
-        validationDetails: null,
-        updatedAt: null,
-        pendingUpload: false
-      }
-    }));
-    try {
-      await dbStorage.removeItem('mdc_uploaded_slot_' + slotKey);
-      if (slotKey === 'kgb_used') {
-        await dbStorage.removeItem('mdc_kgb_masterlist_cache');
-      }
-      try {
-        localStorage.removeItem('mdc_uploaded_slot_' + slotKey + '_ts');
-      } catch (_) {}
-      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-        try {
-          const bc = new BroadcastChannel('mdc_fifo_audit_sync');
-          bc.postMessage({ type: 'FIFO_AUDIT_UPDATED', slotKey, cleared: true });
-          bc.close();
-          if (slotKey === 'kgb_used') {
-            const kbc = new BroadcastChannel('mdc_kgb_sync');
-            kbc.postMessage({ type: 'KGB_USED_UPDATED', cleared: true });
-            kbc.close();
-          }
-        } catch (_) {}
-      }
-    } catch (e) {}
-  };
-
-  // Clear all slots from state and IndexedDB
-  const handleClearAllSlots = async () => {
-    setSlots({
-      site_stock: { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, validationDetails: null, updatedAt: null, pendingUpload: false },
-      kgb_used: { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, validationDetails: null, updatedAt: null, pendingUpload: false },
-      stock_transfer: { file: null, name: '', size: 0, rowCount: 0, valid: false, error: null, content: null, validationDetails: null, updatedAt: null, pendingUpload: false }
-    });
-    try {
-      await Promise.all([
-        dbStorage.removeItem('mdc_uploaded_slot_site_stock'),
-        dbStorage.removeItem('mdc_uploaded_slot_kgb_used'),
-        dbStorage.removeItem('mdc_uploaded_slot_stock_transfer'),
-        dbStorage.removeItem('mdc_kgb_masterlist_cache')
-      ]);
-      try {
-        localStorage.removeItem('mdc_uploaded_slot_site_stock_ts');
-        localStorage.removeItem('mdc_uploaded_slot_kgb_used_ts');
-        localStorage.removeItem('mdc_uploaded_slot_stock_transfer_ts');
-      } catch (_) {}
-      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-        try {
-          const bc = new BroadcastChannel('mdc_fifo_audit_sync');
-          bc.postMessage({ type: 'FIFO_AUDIT_UPDATED', clearedAll: true });
-          bc.close();
-          const kbc = new BroadcastChannel('mdc_kgb_sync');
-          kbc.postMessage({ type: 'KGB_USED_UPDATED', cleared: true });
-          kbc.close();
-        } catch (_) {}
-      }
-    } catch (e) {}
-  };
-
-  const [isSyncingKgbOnly, setIsSyncingKgbOnly] = useState(false);
-
-  // Quick Direct Sync of KGB Report (without requiring full 3-file reconciliation)
-  const handleQuickSyncKgb = async (e) => {
-    e?.stopPropagation();
-    const kgbSource = slots.kgb_used.file || slots.kgb_used.content;
-    if (!kgbSource) {
-      showToast?.('Please select or upload a GSX KGB Used Report first.', 'error');
-      return;
-    }
-    setIsSyncingKgbOnly(true);
-    try {
-      // Resolve currently active inventory units or load from persistent storage
-      let activeUnits = (effectiveInventoryUnits && effectiveInventoryUnits.length > 0) ? effectiveInventoryUnits : [];
-      if (activeUnits.length === 0) {
-        try {
-          const idbUnits = await dbStorage.getItem('mdc_inventory');
-          if (Array.isArray(idbUnits) && idbUnits.length > 0) activeUnits = idbUnits;
-        } catch (e) {}
-      }
-      if (activeUnits.length === 0) {
-        try {
-          const localUnits = readInventoryFromLocalStorage();
-          if (Array.isArray(localUnits) && localUnits.length > 0) activeUnits = localUnits;
-        } catch (e) {}
-      }
-
-      let activeRep = (repairUsageRecords && repairUsageRecords.length > 0) ? repairUsageRecords : [];
-      if (activeRep.length === 0) {
-        try {
-          const idbRep = await dbStorage.getItem('mdc_repair_usage');
-          if (Array.isArray(idbRep) && idbRep.length > 0) activeRep = idbRep;
-        } catch (e) {}
-      }
-
-      const res = await executeKgbConsumptionSync({
-        fileOrContent: kgbSource,
-        fileName: slots.kgb_used.name || 'GSX_KGB_Used_Report.csv',
-        inventoryUnits: activeUnits,
-        setInventoryUnits,
-        fixablySnapshot: snapshot,
-        setFixablySnapshot: setSnapshot,
-        repairUsageRecords: activeRep,
-        setRepairUsageRecords,
-        sites: sitesRef.current || sites,
-        parts: partsRef.current || effectiveParts || parts,
-        currentUser,
-        supabase,
-        broadcastCloudEvent,
-        showToast
-      });
-      if (res?.success) {
-        const syncedNow = new Date().toISOString();
-        try {
-          const existingSlot = await dbStorage.getItem('mdc_uploaded_slot_kgb_used');
-          if (existingSlot) {
-            await dbStorage.setItem('mdc_uploaded_slot_kgb_used', {
-              ...existingSlot,
-              pendingUpload: false,
-              updatedAt: syncedNow
-            });
-          }
-          localStorage.setItem('mdc_uploaded_slot_kgb_used_ts', syncedNow);
-          await dbStorage.removeItem('mdc_kgb_masterlist_cache');
-        } catch (_) {}
-        setSlots(prev => ({
-          ...prev,
-          kgb_used: { ...prev.kgb_used, pendingUpload: false, updatedAt: syncedNow }
-        }));
-        if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-          try {
-            const kbc = new BroadcastChannel('mdc_kgb_sync');
-            kbc.postMessage({ type: 'KGB_USED_UPDATED', updatedAt: syncedNow, fileName: slots.kgb_used.name });
-            kbc.close();
-          } catch (_) {}
-        }
-        // Auto-sync KGB Used slot to DC Stock Monitoring & SDR workspace (local + Cloud)
-        syncAllStocksSlotsToDcMonitoring({
-          slotIds: ['kgb_used'],
-          userName: currentUser?.fullName || currentUser?.email || 'Admin',
-          skipCloud: !(currentUser?.role === 'superadmin' || currentUser?.role === 'admin'),
-          broadcastCloudEvent,
-          senderId: String(currentUser?.id || currentUser?.email || 'anon'),
-          force: true
-        }).catch((syncErr) => {
-          console.warn('[FixablyInventoryDashboard] DC Monitoring KGB auto-sync notice:', syncErr?.message || syncErr);
-        });
-        await appendActivityLog({
-          actionType: 'KGB_CONSUMPTION_SYNC',
-          status: 'SUCCESS',
-          fileName: slots.kgb_used.name || 'GSX_KGB_Used_Report.csv',
-          summary: `Synchronized ${res.summary.totalAddedToConsumptionLog.toLocaleString()} consumed parts (${res.summary.matchedOnHandCount.toLocaleString()} on-hand matched, ${res.summary.duplicatesSkippedCount.toLocaleString()} duplicates skipped).`,
-          affectedRecords: res.summary.totalAddedToConsumptionLog
-        });
-      }
-    } catch (err) {
-      console.error('KGB quick sync error:', err);
-      showToast?.(`KGB sync failed: ${err?.message || err}`, 'error');
-    } finally {
-      setIsSyncingKgbOnly(false);
-    }
-  };
-
-  // Process & Reconcile Multi-File Upload when user clicks the "Upload" button
-  const handleProcessMultiFile = async () => {
-    const effectiveSiteStock =
-      slots.site_stock.file ||
-      slots.site_stock.content ||
-      (snapshot?.items?.length > 0 ? serializeSnapshotItemsToCsv(snapshot.items) : null);
-
-    if (!effectiveSiteStock) {
-      showToast?.('Site Stocks (output.csv) is required.', 'error');
-      return;
-    }
-    if (slots.site_stock.error) {
-      showToast?.(`Slot 1 Error: ${slots.site_stock.error}`, 'error');
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const activeSlots = ['site_stock', 'kgb_used', 'stock_transfer'];
-    const uploadedNames = [];
-
-    // Persist and log activity for all valid slots being uploaded
-    for (const key of activeSlots) {
-      const s = slots[key];
-      if (s?.valid && s?.content) {
-        uploadedNames.push(s.name);
-        const slotData = {
-          name: s.name,
-          size: s.size,
-          rowCount: s.rowCount,
-          valid: true,
-          error: null,
-          validationDetails: s.validationDetails || null,
-          content: s.content,
-          contentHash: s.contentHash || (key === 'kgb_used' ? computeKgbContentHash(s.content) : ''),
-          pendingUpload: false,
-          updatedAt: nowIso
-        };
-        await dbStorage.setItem('mdc_uploaded_slot_' + key, slotData);
-        try {
-          localStorage.setItem('mdc_uploaded_slot_' + key + '_ts', nowIso);
-        } catch (_) {}
-
-        if (key === 'kgb_used') {
-          try {
-            await dbStorage.removeItem('mdc_kgb_masterlist_cache');
-          } catch (_) {}
-          if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-            try {
-              const kbc = new BroadcastChannel('mdc_kgb_sync');
-              kbc.postMessage({ type: 'KGB_USED_UPDATED', updatedAt: nowIso, fileName: s.name });
-              kbc.close();
-            } catch (_) {}
-          }
-        }
-
-        // Broadcast cross-module update for stock transfers if present
-        if (key === 'stock_transfer') {
-          if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-            try {
-              const bc = new BroadcastChannel('mdc_fifo_audit_sync');
-              bc.postMessage({ type: 'FIFO_AUDIT_UPDATED', slotKey: key, updatedAt: nowIso });
-              bc.close();
-            } catch (_) {}
-          }
-          if (typeof broadcastCloudEvent === 'function') {
-            broadcastCloudEvent('FIFO_AUDIT_UPDATED', { slotKey: key, updatedAt: nowIso });
-          }
-        }
-
-        const vDetails = s.validationDetails;
-        const warnSuffix = vDetails?.warnings?.length ? ` (${vDetails.warnings.join(' ')})` : '';
-        await appendActivityLog({
-          actionType: `FILE_UPLOADED (${key.toUpperCase()})`,
-          status: vDetails?.warnings?.length ? 'WARNING' : 'SUCCESS',
-          fileName: s.name,
-          fileSize: s.size,
-          summary: `Uploaded & validated ${s.name}: ${s.rowCount.toLocaleString()} valid records${vDetails?.siteToSiteCount ? `, ${vDetails.siteToSiteCount.toLocaleString()} site-to-site transfers` : ''}.${warnSuffix}`,
-          affectedRecords: s.rowCount,
-          siteToSiteCount: vDetails?.siteToSiteCount || 0,
-          validationSummary: vDetails || null
-        });
-      }
-    }
-
-    const uploadedFileName = uploadedNames.join(', ') || 'Multi-File Upload';
-
-    try {
-      await executeReconciliationAndSync({
-        siteStockText: effectiveSiteStock,
-        kgbText: slots.kgb_used.file || slots.kgb_used.content || null,
-        transferText: slots.stock_transfer.file || slots.stock_transfer.content || null,
-        sourceLabel: `Admin Multi-File Upload & Reconciliation (${uploadedNames.length} file${uploadedNames.length === 1 ? '' : 's'})`,
-        uploadedFileName,
-        closeDropzoneOnSuccess: false
-      });
-    } finally {
-      // Always clear pendingUpload flags and update slot timestamps so UI immediately reflects saved state without refresh
-      setSlots(prev => ({
-        site_stock: { ...prev.site_stock, pendingUpload: false, updatedAt: prev.site_stock.valid ? nowIso : prev.site_stock.updatedAt },
-        kgb_used: { ...prev.kgb_used, pendingUpload: false, updatedAt: prev.kgb_used.valid ? nowIso : prev.kgb_used.updatedAt },
-        stock_transfer: { ...prev.stock_transfer, pendingUpload: false, updatedAt: prev.stock_transfer.valid ? nowIso : prev.stock_transfer.updatedAt }
-      }));
-    }
-
-    // Auto-sync uploaded Fixably slots (Site Stock, KGB Used, Stock Transfers) into DC Stock Monitoring & SDR
-    const syncedSlotKeys = activeSlots.filter(k => slots[k]?.valid && slots[k]?.content);
-    if (syncedSlotKeys.length > 0) {
-      syncAllStocksSlotsToDcMonitoring({
-        slotIds: syncedSlotKeys,
-        userName: currentUser?.fullName || currentUser?.email || 'Admin',
-        skipCloud: !(currentUser?.role === 'superadmin' || currentUser?.role === 'admin'),
-        broadcastCloudEvent,
-        senderId: String(currentUser?.id || currentUser?.email || 'anon'),
-        force: true
-      }).catch((syncErr) => {
-        console.warn('[FixablyInventoryDashboard] DC Monitoring auto-sync notice:', syncErr?.message || syncErr);
-      });
-    }
-  };
-
-  // Drag and drop helper for individual slots
-  const handleSlotDragOver = (e, slotKey) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setActiveSlotDrag(slotKey);
-  };
-
-  const handleSlotDragLeave = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setActiveSlotDrag(null);
-  };
-
-  const handleSlotDrop = (e, slotKey) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setActiveSlotDrag(null);
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
-      if (files.length > 1) {
-        handleMultipleFiles(files);
-      } else {
-        handleSlotFileChange(slotKey, files[0]);
-      }
-    }
-  };
-
-  // Number of valid files currently loaded or staged across the 3 slots
-  const selectedFilesCount = useMemo(() => {
-    return ['site_stock', 'kgb_used', 'stock_transfer'].filter(
-      k => slots[k]?.valid && (slots[k]?.content || slots[k]?.file)
-    ).length;
-  }, [slots]);
 
   // Filtered Master Items for All Stocks Page
   const filteredMasterItems = useMemo(() => {
@@ -1988,7 +1059,7 @@ export default function FixablyInventoryDashboard({
     if (userAssignedSite?.id && siteCodeOrObj?.id && userAssignedSite.id === siteCodeOrObj.id) return true;
     if (userAssignedSite?.id && siteCodeOrObj?.siteId && userAssignedSite.id === siteCodeOrObj.siteId) return true;
     return false;
-  }, [userSiteCodeClean, userAssignedSite?.id]);
+  }, [userSiteCodeClean, userAssignedSite]);
 
   // Current Site Data for Multi-Site Page
   const currentSiteData = useMemo(() => {
@@ -2013,7 +1084,7 @@ export default function FixablyInventoryDashboard({
       const hasSerial = (partRow.serials || []).some(s => String(s).toLowerCase().includes(q));
       return pn.includes(q) || desc.includes(q) || hasSerial;
     });
-  }, [currentSiteData?.metrics?.partAggregations, branchFilterQuery]);
+  }, [currentSiteData, branchFilterQuery]);
 
   // Check if current viewed site is assigned to the active user
   const isCurrentSiteAssignedToUser = useMemo(() => {
@@ -2025,7 +1096,7 @@ export default function FixablyInventoryDashboard({
   const userSiteData = useMemo(() => {
     if (!snapshot?.sites || !userSiteCodeClean) return null;
     return snapshot.sites.find(s => isSiteMatchingUser(s)) || null;
-  }, [snapshot?.sites, userSiteCodeClean, isSiteMatchingUser]);
+  }, [snapshot, userSiteCodeClean, isSiteMatchingUser]);
 
   // Metrics to display on the top summary cards:
   // Superadmin sees system-wide network metrics across all service sites.
@@ -2096,7 +1167,7 @@ export default function FixablyInventoryDashboard({
       slowMovingPercent: snapshot?.globalMetrics?.slowMovingPercent || '0.0',
       inStockPercent: snapshot?.globalMetrics?.inStockPercent || '0.0'
     };
-  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, snapshot?.items, snapshot?.globalMetrics, snapshot?.investigationItems]);
+  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, snapshot]);
 
   // Auto-switch to part aggregations or all stock if a PMG user views another site
   useEffect(() => {
@@ -2119,7 +1190,7 @@ export default function FixablyInventoryDashboard({
       serialNumber: '[RESTRICTED]',
       partSerial: '[RESTRICTED]'
     }));
-  }, [currentSiteData?.items, canViewCurrentSiteSerials]);
+  }, [currentSiteData, canViewCurrentSiteSerials]);
 
   // Available Sites grouped by region (cleanly separating Central DC from Metro Manila & Provincial Service Branches)
   const { metroManilaSitesList, provincialSitesList, centralDcSitesList } = useMemo(() => {
@@ -2218,13 +1289,13 @@ export default function FixablyInventoryDashboard({
         if (b.totalUnits !== a.totalUnits) return b.totalUnits - a.totalUnits;
         return a.partNumber.localeCompare(b.partNumber);
       });
-  }, [snapshot?.items, parts, _parts]);
+  }, [snapshot, parts, _parts]);
 
   // Total serialized units in the snapshot
   const totalSerializedUnits = useMemo(() => {
     if (!Array.isArray(snapshot?.items)) return 0;
     return snapshot.items.filter(it => it.serialNumber && !it.serialNumber.startsWith('Non-serialized')).length;
-  }, [snapshot?.items]);
+  }, [snapshot]);
 
   // Autocomplete matching serial numbers based on user search input
   const matchingSerials = useMemo(() => {
@@ -2293,7 +1364,7 @@ export default function FixablyInventoryDashboard({
     });
 
     return matches;
-  }, [snapshot?.items, snapshot?.transfers, partSearchInput, formatConsumedOrderLabel]);
+  }, [snapshot, partSearchInput, formatConsumedOrderLabel]);
 
   // Autocomplete filtered list based on user search input
   const filteredPartCatalog = useMemo(() => {
@@ -2353,7 +1424,7 @@ export default function FixablyInventoryDashboard({
     }
 
     return null;
-  }, [selectedSerialUnit, partSearchQuery, partSearchInput, snapshot?.items, snapshot?.transfers, formatConsumedOrderLabel]);
+  }, [selectedSerialUnit, partSearchQuery, partSearchInput, snapshot, formatConsumedOrderLabel]);
 
   // Available stock per site for the currently searched part number or located serial
   const partStockBySite = useMemo(() => {
@@ -2451,7 +1522,7 @@ export default function FixablyInventoryDashboard({
       sitesWithStock,
       locatedSerial: matchedSerial
     };
-  }, [partSearchQuery, snapshot?.items, snapshot?.sites, sites, activePartCatalog, locatedSerialUnit, isSuperadmin]);
+  }, [partSearchQuery, snapshot, sites, activePartCatalog, locatedSerialUnit, isSuperadmin]);
 
   const handleSelectSerial = useCallback((unit) => {
     if (!unit) return;
@@ -2629,30 +1700,6 @@ export default function FixablyInventoryDashboard({
 
             {isSuperadmin && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => setIsDropzoneOpen(prev => !prev)}
-                  style={{
-                    height: '36px',
-                    padding: '0 14px',
-                    fontSize: '12.5px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '7px',
-                    fontWeight: 700,
-                    color: isDropzoneOpen ? '#ffffff' : '#0f172a',
-                    border: isDropzoneOpen ? '1px solid #0284c7' : '1px solid #cbd5e1',
-                    background: isDropzoneOpen ? '#0284c7' : '#ffffff',
-                    borderRadius: '8px',
-                    cursor: 'pointer',
-                    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <UploadCloud size={15} color={isDropzoneOpen ? '#ffffff' : '#0284c7'} />
-                  <span>{isDropzoneOpen ? 'Close Data Sync' : 'Sync / Upload Files'}</span>
-                </button>
-
                 {snapshot && (
                   <button
                     type="button"
@@ -2712,694 +1759,40 @@ export default function FixablyInventoryDashboard({
         </div>
       </div>
 
-      {/* 2. Unified 3-Slot Upload Center (No demo workspace defaults) */}
-      {isDropzoneOpen && (
+      {/* 2. Empty-State Guidance (Uploads centralized in Fixably & GSX Data Import) */}
+      {!isLoading && (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) && (
         <div
           className="card"
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setActiveSlotDrag('all');
-          }}
-          onDragLeave={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setActiveSlotDrag(null);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setActiveSlotDrag(null);
-            const files = e.dataTransfer?.files;
-            if (files && files.length > 0) {
-              handleMultipleFiles(files);
-            }
-          }}
           style={{
-            padding: '24px',
+            padding: '28px 24px',
             background: '#ffffff',
-            border: activeSlotDrag === 'all' ? '2px dashed #0284c7' : '2px solid #0284c7',
+            border: '1px dashed #cbd5e1',
             borderRadius: '12px',
-            boxShadow: '0 8px 24px rgba(2, 132, 199, 0.12)'
+            textAlign: 'center'
           }}
         >
-          {/* Hidden file inputs */}
-          <input
-            type="file"
-            ref={multiFileInputRef}
-            multiple
-            onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
-                handleMultipleFiles(e.target.files);
-              }
-              e.target.value = '';
-            }}
-            accept=".csv,.xlsx,.xls,.txt"
-            style={{ display: 'none' }}
-          />
-          <input
-            type="file"
-            ref={siteStockInputRef}
-            onChange={(e) => {
-              if (e.target.files?.[0]) handleSlotFileChange('site_stock', e.target.files[0]);
-              e.target.value = '';
-            }}
-            accept=".csv,.xlsx,.xls,.txt"
-            style={{ display: 'none' }}
-          />
-          <input
-            type="file"
-            ref={kgbInputRef}
-            onChange={(e) => {
-              if (e.target.files?.[0]) handleSlotFileChange('kgb_used', e.target.files[0]);
-              e.target.value = '';
-            }}
-            accept=".csv,.xlsx,.xls,.txt"
-            style={{ display: 'none' }}
-          />
-          <input
-            type="file"
-            ref={stockTransferInputRef}
-            onChange={(e) => {
-              if (e.target.files?.[0]) handleSlotFileChange('stock_transfer', e.target.files[0]);
-              e.target.value = '';
-            }}
-            accept=".csv,.xlsx,.xls,.txt"
-            style={{ display: 'none' }}
-          />
-
-          {/* Header of Upload Center */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid #e2e8f0', paddingBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: '#e0f2fe', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <UploadCloud size={22} color="#0284c7" />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                  Unified Fixably Multi-File Ingestion Center
-                </h3>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Select multiple files first or drop into slots below, then click "Upload" to upload and process all selected files at once.
-                </div>
-              </div>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px', maxWidth: '540px', margin: '0 auto' }}>
+            <div style={{ width: '48px', height: '48px', borderRadius: '12px', background: '#f0f9ff', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #bae6fd' }}>
+              <UploadCloud size={22} color="#0284c7" />
             </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => multiFileInputRef.current?.click()}
-                disabled={isParsing}
-                className="btn btn-secondary"
-                style={{
-                  fontSize: '12px',
-                  padding: '6px 14px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontWeight: 700,
-                  color: '#0284c7',
-                  borderColor: '#bae6fd',
-                  background: '#f0f9ff',
-                  cursor: 'pointer'
-                }}
-                title="Select multiple files (Site Stocks, GSX KGB, Stock Transfers) simultaneously"
-              >
-                <UploadCloud size={14} color="#0284c7" />
-                <span>Select Multiple Files</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsDropzoneOpen(false)}
-                style={{ border: 'none', background: '#f1f5f9', borderRadius: '50%', width: '30px', height: '30px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-
-          {/* The 3 Drop Slots Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '16px', marginBottom: '20px' }}>
-            
-            {/* SLOT 1: Site Stocks (output.csv) [Required] */}
-            <div
-              onDragOver={(e) => handleSlotDragOver(e, 'site_stock')}
-              onDragLeave={handleSlotDragLeave}
-              onDrop={(e) => handleSlotDrop(e, 'site_stock')}
-              onClick={() => !slots.site_stock.valid && siteStockInputRef.current?.click()}
-              style={{
-                padding: '16px',
-                borderRadius: '10px',
-                border: activeSlotDrag === 'site_stock' ? '2px dashed #0284c7' : slots.site_stock.valid ? '2px solid #10b981' : slots.site_stock.error ? '2px solid #ef4444' : '2px dashed #cbd5e1',
-                background: activeSlotDrag === 'site_stock' ? '#f0f9ff' : slots.site_stock.valid ? '#f0fdf4' : slots.site_stock.error ? '#fef2f2' : '#f8fafc',
-                cursor: slots.site_stock.valid ? 'default' : 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Package size={17} color={slots.site_stock.valid ? '#16a34a' : '#0284c7'} />
-                  <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>Slot 1: Site Stocks</strong>
-                </div>
-                <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '4px', background: slots.site_stock.valid ? '#dcfce7' : '#fee2e2', color: slots.site_stock.valid ? '#15803d' : '#b91c1c' }}>
-                  REQUIRED
-                </span>
-              </div>
-
-              <div style={{ fontSize: '12px', color: '#475569', marginBottom: '12px' }}>
-                Expected: <code style={{ fontWeight: 700, color: '#0284c7' }}>output.csv / .xlsx</code> (Stock Name, Part Number, Serial, Last Received Date)
-              </div>
-
-              {slots.site_stock.valid ? (
-                <div style={{ background: '#ffffff', border: '1.5px solid #86efac', borderRadius: '8px', padding: '10px 12px' }}>
-                  {/* File Name & Metadata (Full Width) */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', minWidth: 0, flex: 1 }}>
-                      <CheckCircle2 size={16} color="#16a34a" style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{
-                          fontSize: '13px',
-                          fontWeight: 800,
-                          color: '#166534',
-                          lineHeight: '1.35',
-                          wordBreak: 'break-word'
-                        }} title={slots.site_stock.name}>
-                          {slots.site_stock.name}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          {formatFileSize(slots.site_stock.size)} • {slots.site_stock.rowCount.toLocaleString()} inventory units
-                          {slots.site_stock.pendingUpload ? (
-                            <span style={{ color: '#0284c7', fontWeight: 700 }}> • Ready for upload</span>
-                          ) : slots.site_stock.updatedAt && (
-                            <span style={{ color: '#047857', fontWeight: 600 }}> • Saved {new Date(slots.site_stock.updatedAt).toLocaleDateString()}</span>
-                          )}
-                        </div>
-                        {isSuperadmin && slots.site_stock.validationDetails && (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
-                            {slots.site_stock.validationDetails.dcUnitsCount > 0 ? (
-                              <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '999px', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
-                                Central DC: {slots.site_stock.validationDetails.dcUnitsCount.toLocaleString()} units
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: '10.5px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', background: '#f8fafc', color: '#64748b', border: '1px solid #cbd5e1' }}>
-                                0 DC units (branch-only file)
-                              </span>
-                            )}
-                            {slots.site_stock.validationDetails.branchUnitsCount > 0 && (
-                              <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '999px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' }}>
-                                Branches: {slots.site_stock.validationDetails.branchUnitsCount.toLocaleString()} units ({slots.site_stock.validationDetails.branchSitesCount || 0} sites)
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleClearSlot('site_stock');
-                      }}
-                      style={{
-                        height: '24px',
-                        width: '24px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        border: '1px solid #fecdd3',
-                        background: '#fee2e2',
-                        borderRadius: '5px',
-                        padding: 0,
-                        cursor: 'pointer',
-                        color: '#dc2626',
-                        flexShrink: 0
-                      }}
-                      title="Remove file"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-
-                  {/* Action Bar */}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', paddingTop: '8px', borderTop: '1px solid #f0fdf4' }}>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        siteStockInputRef.current?.click();
-                      }}
-                      style={{
-                        height: '28px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '5px',
-                        border: '1px solid #86efac',
-                        background: '#f0fdf4',
-                        borderRadius: '6px',
-                        padding: '0 12px',
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                        cursor: 'pointer',
-                        color: '#15803d'
-                      }}
-                      title="Replace / Update File"
-                    >
-                      <RefreshCw size={11} style={{ flexShrink: 0 }} />
-                      <span style={{ whiteSpace: 'nowrap' }}>Replace</span>
-                    </button>
-                  </div>
-                </div>
-              ) : slots.site_stock.error ? (
-                <div style={{ background: '#ffffff', border: '1.5px solid #fecdd3', borderRadius: '8px', padding: '10px 12px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#b91c1c', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '4px' }}>
-                    <AlertTriangle size={14} color="#dc2626" />
-                    <span>Validation Error</span>
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#991b1b' }}>{slots.site_stock.error}</div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      siteStockInputRef.current?.click();
-                    }}
-                    style={{ marginTop: '8px', border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: '3px 8px', borderRadius: '4px', cursor: 'pointer' }}
-                  >
-                    Select Replacement File
-                  </button>
-                </div>
-              ) : (
-                <div style={{ border: '1.5px dashed #cbd5e1', borderRadius: '8px', padding: '18px 10px', textAlign: 'center', background: '#ffffff' }}>
-                  <UploadCloud size={24} color="#0284c7" style={{ margin: '0 auto 6px' }} />
-                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0284c7' }}>Select or drop CSV / XLSX</div>
-                  <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>Fixably Central DC &amp; branch on-hand stock export</div>
-                </div>
-              )}
-            </div>
-
-            {/* SLOT 2: KGB Used Report (kgb_used.csv) [Recommended] */}
-            <div
-              onDragOver={(e) => handleSlotDragOver(e, 'kgb_used')}
-              onDragLeave={handleSlotDragLeave}
-              onDrop={(e) => handleSlotDrop(e, 'kgb_used')}
-              onClick={() => !slots.kgb_used.valid && kgbInputRef.current?.click()}
-              style={{
-                padding: '16px',
-                borderRadius: '10px',
-                border: activeSlotDrag === 'kgb_used' ? '2px dashed #0284c7' : slots.kgb_used.valid ? '2px solid #10b981' : slots.kgb_used.error ? '2px solid #ef4444' : '2px dashed #cbd5e1',
-                background: activeSlotDrag === 'kgb_used' ? '#f0f9ff' : slots.kgb_used.valid ? '#f0fdf4' : slots.kgb_used.error ? '#fef2f2' : '#f8fafc',
-                cursor: slots.kgb_used.valid ? 'default' : 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <ShieldAlert size={17} color={slots.kgb_used.valid ? '#16a34a' : '#ea580c'} />
-                  <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>Slot 2: GSX KGB Used Report</strong>
-                </div>
-                <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '4px', background: slots.kgb_used.valid ? '#dcfce7' : '#e0e7ff', color: slots.kgb_used.valid ? '#15803d' : '#3730a3' }}>
-                  RECOMMENDED
-                </span>
-              </div>
-
-              <div style={{ fontSize: '12px', color: '#475569', marginBottom: '12px' }}>
-                Expected: <code style={{ fontWeight: 700, color: '#0284c7' }}>kgb_used.csv / .xlsx</code> (Order ID, Product KGB, Repair Closed Date)
-              </div>
-
-              {slots.kgb_used.valid ? (
-                <div style={{ background: '#ffffff', border: '1.5px solid #86efac', borderRadius: '8px', padding: '10px 12px' }}>
-                  {/* File Name & Metadata (Full Width) */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', minWidth: 0, flex: 1 }}>
-                      <CheckCircle2 size={16} color="#16a34a" style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{
-                          fontSize: '13px',
-                          fontWeight: 800,
-                          color: '#166534',
-                          lineHeight: '1.35',
-                          wordBreak: 'break-word'
-                        }} title={slots.kgb_used.name}>
-                          {slots.kgb_used.name}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          {formatFileSize(slots.kgb_used.size)} • {slots.kgb_used.rowCount.toLocaleString()} repair log rows
-                          {slots.kgb_used.pendingUpload ? (
-                            <span style={{ color: '#0284c7', fontWeight: 700 }}> • Ready for upload</span>
-                          ) : slots.kgb_used.updatedAt && (
-                            <span style={{ color: '#047857', fontWeight: 600 }}> • Saved {new Date(slots.kgb_used.updatedAt).toLocaleDateString()}</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleClearSlot('kgb_used');
-                      }}
-                      style={{
-                        height: '24px',
-                        width: '24px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        border: '1px solid #fecdd3',
-                        background: '#fee2e2',
-                        borderRadius: '5px',
-                        padding: 0,
-                        cursor: 'pointer',
-                        color: '#dc2626',
-                        flexShrink: 0
-                      }}
-                      title="Remove file"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-
-                  {/* Action Bar: Sync Consumption + Replace */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '8px', borderTop: '1px solid #f0fdf4' }}>
-                    <button
-                      type="button"
-                      onClick={handleQuickSyncKgb}
-                      disabled={isSyncingKgbOnly}
-                      style={{
-                        flex: 1,
-                        height: '28px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '5px',
-                        border: '1px solid #059669',
-                        background: '#ecfdf5',
-                        borderRadius: '6px',
-                        padding: '0 10px',
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                        cursor: isSyncingKgbOnly ? 'not-allowed' : 'pointer',
-                        color: '#059669',
-                        boxSizing: 'border-box'
-                      }}
-                      title="Sync consumed parts directly into Parts Consumption Log"
-                    >
-                      <Wrench size={12} className={isSyncingKgbOnly ? 'animate-spin' : ''} style={{ flexShrink: 0 }} />
-                      <span style={{ whiteSpace: 'nowrap' }}>{isSyncingKgbOnly ? 'Syncing...' : 'Sync Consumption'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        kgbInputRef.current?.click();
-                      }}
-                      style={{
-                        height: '28px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '5px',
-                        border: '1px solid #86efac',
-                        background: '#f0fdf4',
-                        borderRadius: '6px',
-                        padding: '0 12px',
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                        cursor: 'pointer',
-                        color: '#15803d',
-                        flexShrink: 0,
-                        boxSizing: 'border-box'
-                      }}
-                      title="Replace / Update File"
-                    >
-                      <RefreshCw size={11} style={{ flexShrink: 0 }} />
-                      <span style={{ whiteSpace: 'nowrap' }}>Replace</span>
-                    </button>
-                  </div>
-                </div>
-              ) : slots.kgb_used.error ? (
-                <div style={{ background: '#ffffff', border: '1.5px solid #fecdd3', borderRadius: '8px', padding: '10px 12px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#b91c1c', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '4px' }}>
-                    <AlertTriangle size={14} color="#dc2626" />
-                    <span>Validation Error</span>
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#991b1b' }}>{slots.kgb_used.error}</div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      kgbInputRef.current?.click();
-                    }}
-                    style={{ marginTop: '8px', border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: '3px 8px', borderRadius: '4px', cursor: 'pointer' }}
-                  >
-                    Select Replacement File
-                  </button>
-                </div>
-              ) : (
-                <div style={{ border: '1.5px dashed #cbd5e1', borderRadius: '8px', padding: '18px 10px', textAlign: 'center', background: '#ffffff' }}>
-                  <UploadCloud size={24} color="#ea580c" style={{ margin: '0 auto 6px' }} />
-                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#ea580c' }}>Select or drop CSV / XLSX</div>
-                  <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>GSX closed repair consumed parts</div>
-                </div>
-              )}
-            </div>
-
-            {/* SLOT 3: Stock Transfers (stock_transfer.csv) [Recommended] */}
-            <div
-              onDragOver={(e) => handleSlotDragOver(e, 'stock_transfer')}
-              onDragLeave={handleSlotDragLeave}
-              onDrop={(e) => handleSlotDrop(e, 'stock_transfer')}
-              onClick={() => !slots.stock_transfer.valid && stockTransferInputRef.current?.click()}
-              style={{
-                padding: '16px',
-                borderRadius: '10px',
-                border: activeSlotDrag === 'stock_transfer' ? '2px dashed #0284c7' : slots.stock_transfer.valid ? '2px solid #10b981' : slots.stock_transfer.error ? '2px solid #ef4444' : '2px dashed #cbd5e1',
-                background: activeSlotDrag === 'stock_transfer' ? '#f0f9ff' : slots.stock_transfer.valid ? '#f0fdf4' : slots.stock_transfer.error ? '#fef2f2' : '#f8fafc',
-                cursor: slots.stock_transfer.valid ? 'default' : 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <ArrowRightLeft size={17} color={slots.stock_transfer.valid ? '#16a34a' : '#6d28d9'} />
-                  <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>Slot 3: Stock Transfers</strong>
-                </div>
-                <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '4px', background: slots.stock_transfer.valid ? '#dcfce7' : '#e0e7ff', color: slots.stock_transfer.valid ? '#15803d' : '#3730a3' }}>
-                  AUTO-SYNC
-                </span>
-              </div>
-
-              <div style={{ fontSize: '12px', color: '#475569', marginBottom: '12px' }}>
-                Expected: <code style={{ fontWeight: 700, color: '#0284c7' }}>stock_transfer.csv / .xlsx</code> (From Stock, To Stock, Serial Number)
-              </div>
-
-              {slots.stock_transfer.valid ? (
-                <div style={{ background: '#ffffff', border: '1.5px solid #86efac', borderRadius: '8px', padding: '10px 12px' }}>
-                  {/* File Name & Metadata (Full Width) */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', minWidth: 0, flex: 1 }}>
-                      <CheckCircle2 size={16} color="#16a34a" style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{
-                          fontSize: '13px',
-                          fontWeight: 800,
-                          color: '#166534',
-                          lineHeight: '1.35',
-                          wordBreak: 'break-word'
-                        }} title={slots.stock_transfer.name}>
-                          {slots.stock_transfer.name}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          {formatFileSize(slots.stock_transfer.size)} • {slots.stock_transfer.rowCount.toLocaleString()} transfer records
-                          {slots.stock_transfer.pendingUpload ? (
-                            <span style={{ color: '#0284c7', fontWeight: 700 }}> • Ready for upload</span>
-                          ) : slots.stock_transfer.updatedAt && (
-                            <span style={{ color: '#047857', fontWeight: 600 }}> • Saved {new Date(slots.stock_transfer.updatedAt).toLocaleDateString()}</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleClearSlot('stock_transfer');
-                      }}
-                      style={{
-                        height: '24px',
-                        width: '24px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        border: '1px solid #fecdd3',
-                        background: '#fee2e2',
-                        borderRadius: '5px',
-                        padding: 0,
-                        cursor: 'pointer',
-                        color: '#dc2626',
-                        flexShrink: 0
-                      }}
-                      title="Remove file"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-
-                  {/* Action Bar */}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', paddingTop: '8px', borderTop: '1px solid #f0fdf4' }}>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        stockTransferInputRef.current?.click();
-                      }}
-                      style={{
-                        height: '28px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '5px',
-                        border: '1px solid #86efac',
-                        background: '#f0fdf4',
-                        borderRadius: '6px',
-                        padding: '0 12px',
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                        cursor: 'pointer',
-                        color: '#15803d',
-                        flexShrink: 0,
-                        boxSizing: 'border-box'
-                      }}
-                      title="Replace / Update File"
-                    >
-                      <RefreshCw size={11} style={{ flexShrink: 0 }} />
-                      <span style={{ whiteSpace: 'nowrap' }}>Replace</span>
-                    </button>
-                  </div>
-
-                  {(slots.stock_transfer.validationDetails || snapshot?.transferStats) && (
-                    <div style={{ marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed #bbf7d0', display: 'flex', gap: '6px', flexWrap: 'wrap', fontSize: '10.5px' }}>
-                      <span style={{ background: '#f5f3ff', color: '#6d28d9', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>
-                        {(slots.stock_transfer.validationDetails?.siteToSiteCount ?? snapshot?.transferStats?.siteToSiteCount ?? 0).toLocaleString()} Site-to-Site
-                      </span>
-                      <span style={{ background: '#eff6ff', color: '#0369a1', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>
-                        {(slots.stock_transfer.validationDetails?.dcToSiteCount ?? snapshot?.transferStats?.dcToSiteCount ?? 0).toLocaleString()} DC Transfers
-                      </span>
-                      {(slots.stock_transfer.validationDetails?.duplicateCount > 0 || slots.stock_transfer.validationDetails?.missingFieldsCount > 0) && (
-                        <span style={{ background: '#fef3c7', color: '#b45309', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>
-                          {slots.stock_transfer.validationDetails.duplicateCount || 0} dup / {slots.stock_transfer.validationDetails.missingFieldsCount || 0} skipped
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : slots.stock_transfer.error ? (
-                <div style={{ background: '#ffffff', border: '1.5px solid #fecdd3', borderRadius: '8px', padding: '10px 12px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#b91c1c', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '4px' }}>
-                    <AlertTriangle size={14} color="#dc2626" />
-                    <span>Validation Error</span>
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#991b1b' }}>{slots.stock_transfer.error}</div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      stockTransferInputRef.current?.click();
-                    }}
-                    style={{ marginTop: '8px', border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: '3px 8px', borderRadius: '4px', cursor: 'pointer' }}
-                  >
-                    Select Replacement File
-                  </button>
-                </div>
-              ) : (
-                <div style={{ border: '1.5px dashed #cbd5e1', borderRadius: '8px', padding: '18px 10px', textAlign: 'center', background: '#ffffff' }}>
-                  <UploadCloud size={24} color="#6d28d9" style={{ margin: '0 auto 6px' }} />
-                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#6d28d9' }}>Select or drop CSV / XLSX</div>
-                  <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>DC &amp; Site-to-Site stock transfers</div>
-                </div>
-              )}
-            </div>
-
-          </div>
-
-          {/* Action Toolbar & Progress */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
-            
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={handleClearAllSlots}
-                disabled={isParsing}
-                style={{ fontSize: '12px', padding: '7px 14px', background: '#f8fafc', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }}
-              >
-                Clear All Slots
-              </button>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', color: '#334155', cursor: 'pointer', fontWeight: 600, marginLeft: '6px' }}>
-                <input
-                  type="checkbox"
-                  checked={syncWithAppInventory}
-                  onChange={(e) => setSyncWithAppInventory(e.target.checked)}
-                />
-                <span>Sync with App Active Stock (Central DC &amp; Branch Inventory)</span>
-              </label>
-            </div>
-
-            <div>
+            <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
+              No Reconciled Inventory Snapshot Yet
+            </h3>
+            <p style={{ margin: 0, fontSize: '13px', color: '#64748b', lineHeight: 1.5 }}>
+              Operational inventory files (Site Stocks, GSX KGB Used Report, and Stock Transfers) are managed centrally in the <strong>Fixably &amp; GSX Data Import</strong> page.
+            </p>
+            {isSuperadmin && typeof onNavigateToImport === 'function' && (
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={handleProcessMultiFile}
-                disabled={isParsing || (!slots.site_stock.valid && !slots.site_stock.content && !snapshot?.items?.length) || Boolean(slots.site_stock.error)}
-                style={{
-                  padding: '9px 24px',
-                  fontSize: '13.5px',
-                  fontWeight: 800,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  boxShadow: '0 2px 8px rgba(2, 132, 199, 0.3)'
-                }}
+                onClick={onNavigateToImport}
+                style={{ marginTop: '6px', padding: '9px 18px', fontSize: '13px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '7px' }}
               >
-                {isParsing ? (
-                  <>
-                    <RefreshCw size={15} className="animate-spin" />
-                    <span>Processing &amp; Reconciling...</span>
-                  </>
-                ) : (
-                  <>
-                    <UploadCloud size={16} />
-                    <span>
-                      {selectedFilesCount > 1
-                        ? `Upload & Process (${selectedFilesCount} Files)`
-                        : selectedFilesCount === 1
-                          ? 'Upload & Process File'
-                          : 'Upload & Sync Inventory'}
-                    </span>
-                  </>
-                )}
+                <UploadCloud size={15} />
+                <span>Go to Fixably &amp; GSX Data Import</span>
               </button>
-            </div>
-
+            )}
           </div>
-
-          {/* Parsing progress bar */}
-          {isParsing && parseProgress && (
-            <div style={{ marginTop: '16px', background: '#f0f9ff', padding: '12px 16px', borderRadius: '8px', border: '1px solid #bae6fd' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#0369a1', fontWeight: 700, marginBottom: '6px' }}>
-                <span>{parseProgress.stage}</span>
-                <span>{parseProgress.percent}%</span>
-              </div>
-              <div style={{ width: '100%', height: '8px', background: '#e0f2fe', borderRadius: '999px', overflow: 'hidden' }}>
-                <div style={{ width: `${parseProgress.percent}%`, height: '100%', background: '#0284c7', transition: 'width 0.2s ease' }} />
-              </div>
-            </div>
-          )}
-
         </div>
       )}
 
