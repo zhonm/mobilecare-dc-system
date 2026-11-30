@@ -823,7 +823,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
       partNumber: recvPn,
       deliveredQty: parseInt(recvQty, 10),
       scannedSerials: serialsList,
-      siteCode: recvSiteCode || activeReceivingOrder?.site_code || 'DC-MDC',
+      siteCode: lockedSiteCode || recvSiteCode || activeReceivingOrder?.site_code || 'DC-MDC',
       allowOverDelivery: true,
       allowAdHoc: !activeReceivingOrder,
       notes: recvNotes
@@ -939,7 +939,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
     }
     const payload = {
       po_number: newPoForm.po_number,
-      site_code: newPoForm.site_code,
+      site_code: lockedSiteCode || newPoForm.site_code,
       supplier: newPoForm.supplier,
       remarks: newPoForm.remarks,
       items: newPoForm.items
@@ -3069,8 +3069,17 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
 
               <div>
                 <label className="form-label">Receiving Site *</label>
-                <select className="form-select" value={recvSiteCode} onChange={(e) => setRecvSiteCode(e.target.value)}>
-                  {siteChoices.map(s => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
+                <select
+                  className="form-select"
+                  value={lockedSiteCode || recvSiteCode}
+                  disabled={Boolean(lockedSiteCode)}
+                  onChange={(e) => {
+                    if (!lockedSiteCode) setRecvSiteCode(e.target.value);
+                  }}
+                >
+                  {(lockedSiteCode ? siteChoices.filter(s => s.code === lockedSiteCode) : siteChoices).map(s => (
+                    <option key={s.code} value={s.code}>{s.code} — {s.name}</option>
+                  ))}
                 </select>
               </div>
 
@@ -4736,8 +4745,17 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                   </div>
                   <div>
                     <label className="form-label">Destination Site *</label>
-                    <select className="form-select" value={newPoForm.site_code} onChange={(e) => setNewPoForm(f => ({ ...f, site_code: e.target.value }))}>
-                      {siteChoices.map(s => <option key={s.code} value={s.code}>{s.code} — {s.name}</option>)}
+                    <select
+                      className="form-select"
+                      value={lockedSiteCode || newPoForm.site_code}
+                      disabled={Boolean(lockedSiteCode)}
+                      onChange={(e) => {
+                        if (!lockedSiteCode) setNewPoForm(f => ({ ...f, site_code: e.target.value }));
+                      }}
+                    >
+                      {(lockedSiteCode ? siteChoices.filter(s => s.code === lockedSiteCode) : siteChoices).map(s => (
+                        <option key={s.code} value={s.code}>{s.code} — {s.name}</option>
+                      ))}
                     </select>
                   </div>
                 </div>

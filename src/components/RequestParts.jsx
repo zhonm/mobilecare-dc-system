@@ -12,6 +12,7 @@ import ConfirmReceiveModal from './ConfirmReceiveModal';
 import AllStocksImportModal from './AllStocksImportModal';
 import SerialDossierModal from './SerialDossierModal';
 import MovementHistoryModal from './MovementHistoryModal';
+import RecordPartUsedModal from './RecordPartUsedModal';
 import FixablyInventoryDashboard from './FixablyInventoryDashboard';
 import { searchSerialsWithFullDetails } from '../utils/serialTracker';
 import { formatSiteOwner, normalizeSiteCode, resolvePartOwnershipDetails } from '../services/transferHistoryService';
@@ -231,6 +232,8 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
   const isAdmin = isSuperadmin || currentUser?.role === 'admin' || currentUser?.isSuperAdmin;
   const currentUserSiteRef = currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode || currentUser?.site_code;
   const isDcUser = isSuperadmin || isAdmin || currentUser?.siteId === 'site-dc' || currentUserSiteRef === 'site-dc' || currentUserSiteRef === 'DC-MDC' || currentUserSiteRef === 'DC';
+  // Strictly restrict site switching to Superadmin / DC Admin users; PMG & branch users are locked to their assigned site only
+  const canSwitchSite = Boolean((isSuperadmin || isDcUser) && !isPmgUser);
 
   // User site resolution (Superadmin / DC users are explicitly Central DC, not retail branches)
   const userSiteObj = useMemo(() => {
@@ -240,13 +243,32 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     return sites.find(s => s.id === currentUserSiteRef || s.code === currentUserSiteRef) || sites[0] || {};
   }, [sites, currentUserSiteRef, isDcUser]);
 
-  // Selected site filter
-  const [selectedSiteId, setSelectedSiteId] = useState(() => {
-    if (!isDcUser && currentUserSiteRef) {
-      return currentUserSiteRef;
+  const assignedBranchSiteId = userSiteObj?.id || currentUserSiteRef || '';
+
+  // Selected site filter (strictly locked to assignedBranchSiteId for PMG & branch users)
+  const [rawSelectedSiteId, setRawSelectedSiteId] = useState(() => {
+    if (!canSwitchSite && assignedBranchSiteId) {
+      return assignedBranchSiteId;
     }
     return 'ALL';
   });
+
+  const selectedSiteId = canSwitchSite ? rawSelectedSiteId : (assignedBranchSiteId || rawSelectedSiteId);
+
+  const setSelectedSiteId = useCallback((nextSiteId) => {
+    if (!canSwitchSite) {
+      setRawSelectedSiteId(assignedBranchSiteId);
+      return;
+    }
+    setRawSelectedSiteId(nextSiteId);
+  }, [canSwitchSite, assignedBranchSiteId]);
+
+  // Enforce site lock whenever user/site context resolves for PMG & branch users
+  useEffect(() => {
+    if (!canSwitchSite && assignedBranchSiteId && rawSelectedSiteId !== assignedBranchSiteId) {
+      setRawSelectedSiteId(assignedBranchSiteId);
+    }
+  }, [canSwitchSite, assignedBranchSiteId, rawSelectedSiteId]);
 
   const activeSiteObj = useMemo(() => {
     if (selectedSiteId === 'ALL') {
@@ -404,11 +426,18 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     setRequestRows(prev => prev.map(r => r.id === rowId ? { ...r, ...updates } : r));
   };
 
-  // Mark Part as Used Modal State (PMG Repair Consumption Feature)
+  // Mark Part as Used Modal State (PMG Repair Consumption Feature + Inventory Value Parity Fields)
   const [isMarkUsedModalOpen, setIsMarkUsedModalOpen] = useState(false);
   const [markUsedPartPn, setMarkUsedPartPn] = useState('');
+  const [markUsedPartDesc, setMarkUsedPartDesc] = useState('');
   const [markUsedSerials, setMarkUsedSerials] = useState([]);
   const [serialSearchFilter, setSerialSearchFilter] = useState('');
+  const [markUsedStockType, setMarkUsedStockType] = useState('MSPI-Owned / C/I REP');
+  const [markUsedStockName, setMarkUsedStockName] = useState('');
+  const [markUsedPartValue, setMarkUsedPartValue] = useState('');
+  const [markUsedLastReceivedDate, setMarkUsedLastReceivedDate] = useState('');
+  const [markUsedImei, setMarkUsedImei] = useState('');
+  const [markUsedRepairType, setMarkUsedRepairType] = useState('');
   const [markUsedWorkOrder, setMarkUsedWorkOrder] = useState('');
   const [markUsedNotes, setMarkUsedNotes] = useState('');
   const [isSubmittingMarkUsed, setIsSubmittingMarkUsed] = useState(false);
@@ -1422,10 +1451,142 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     showToast?.(`Exported ${rows.length} dead stock units to ${fileName}`, 'success');
   };
 
+  // Unified Serial Metadata Index across Inventory Units, Fixably Inventory Value, Used Parts Registry, and Transfers
+  // Enables instant Part Number auto-resolution (including for already-used parts) and Inventory Value field parity.
+  const serialMetadataIndex = useMemo(() => {
+    const map = new Map();
+    const upsert = (rawSn, patch) => {
+      const sn = String(rawSn || '').trim().toUpperCase();
+      if (!sn || sn.startsWith('NON-SERIALIZED') || sn.startsWith('NOSERIAL')) return;
+      const existing = map.get(sn) || {};
+      map.set(sn, {
+        serialNumber: sn,
+        partNumber: patch.partNumber || existing.partNumber || '',
+        description: patch.description || existing.description || '',
+        stockName: patch.stockName || existing.stockName || '',
+        stockType: patch.stockType || existing.stockType || '',
+        partValue: (patch.partValue !== undefined && patch.partValue !== null && patch.partValue !== '') ? patch.partValue : (existing.partValue ?? ''),
+        lastReceivedDate: patch.lastReceivedDate || existing.lastReceivedDate || '',
+        imei: patch.imei || existing.imei || '',
+        boxNumber: patch.boxNumber || existing.boxNumber || 1,
+        inStock: Boolean(patch.inStock ?? existing.inStock),
+        alreadyUsed: Boolean(patch.alreadyUsed || existing.alreadyUsed),
+        usedAt: patch.usedAt || existing.usedAt || '',
+        usedBy: patch.usedBy || existing.usedBy || '',
+        workOrder: patch.workOrder || existing.workOrder || '',
+        siteCode: patch.siteCode || existing.siteCode || ''
+      });
+    };
+
+    // 1. Transfer history (lowest priority fallback)
+    (fixablySnapshot?.transfers || []).forEach(tr => {
+      upsert(tr.serialNumber || tr.serial_number, {
+        partNumber: String(tr.productCode || tr.part_number || '').trim().toUpperCase(),
+        description: tr.productName || tr.description || '',
+        partValue: tr.transferValue ?? tr.unit_value ?? '',
+        lastReceivedDate: String(tr.receivedDate || tr.received_at || '').substring(0, 10),
+        siteCode: tr.toSiteCode || ''
+      });
+    });
+
+    // 2. Fixably Inventory Value snapshot items
+    (fixablySnapshot?.items || []).forEach(it => {
+      upsert(it.serialNumber || it.serial_number, {
+        partNumber: String(it.partNumber || it.part_number || '').trim().toUpperCase(),
+        description: it.description || it.partDescription || '',
+        stockName: it.originalStockName || it.stockName || '',
+        stockType: it.stockType || '',
+        partValue: it.partValue ?? it.totalValue ?? '',
+        lastReceivedDate: String(it.originalReceivedDate || it.lastReceivedDate || '').substring(0, 10),
+        imei: it.imei || '',
+        siteCode: it.siteCode || ''
+      });
+    });
+
+    // 3. Active & Used inventoryUnits
+    (inventoryUnits || []).forEach(u => {
+      const st = String(u.status || 'in_stock').toLowerCase();
+      upsert(u.serial_number || u.serialNumber, {
+        partNumber: String(u.part_number || u.partNumber || '').trim().toUpperCase(),
+        description: u.description || '',
+        stockName: u.stock_name || '',
+        stockType: u.stock_type || '',
+        partValue: u.stocking_price ?? '',
+        lastReceivedDate: String(u.received_at || u.lastReceivedDate || '').substring(0, 10),
+        imei: u.imei || '',
+        boxNumber: u.box_number || 1,
+        inStock: st === 'in_stock',
+        alreadyUsed: st === 'used',
+        usedAt: String(u.used_at || u.dateUsed || '').substring(0, 10),
+        usedBy: u.recorded_by_name || u.used_by_name || '',
+        workOrder: u.work_order_number || '',
+        siteCode: u.site_code || ''
+      });
+    });
+
+    // 4. Repair Usage / Consumed Records (authoritative for already-used parts)
+    (repairUsageRecords || []).forEach(r => {
+      upsert(r.serial_number || r.serialNumber, {
+        partNumber: String(r.part_number || r.raw_part_number || '').trim().toUpperCase(),
+        description: r.description || r.raw_part_description || '',
+        stockName: r.stock_name || '',
+        stockType: r.stock_type || '',
+        partValue: r.part_value ?? '',
+        lastReceivedDate: String(r.last_received_date || '').substring(0, 10),
+        imei: r.imei || '',
+        alreadyUsed: true,
+        usedAt: String(r.date_used || r.used_at || '').substring(0, 10),
+        usedBy: r.recorded_by_name || r.used_by_name || r.used_by || '',
+        workOrder: r.work_order_number || r.repair_number || '',
+        siteCode: r.site_code || ''
+      });
+    });
+
+    return map;
+  }, [inventoryUnits, fixablySnapshot, repairUsageRecords]);
+
+  // Auto-resolve Part Number & Inventory Value fields when serials are typed, pasted, or checked in Mark as Used modal
+  const detectedSerialMeta = useMemo(() => {
+    const candidates = [
+      ...markUsedSerials,
+      ...(serialSearchFilter || '').split(/[\s,;\n\r]+/).map(s => s.trim().toUpperCase()).filter(Boolean)
+    ];
+    for (const sn of candidates) {
+      const meta = serialMetadataIndex.get(sn);
+      if (meta && meta.partNumber) return meta;
+    }
+    return null;
+  }, [markUsedSerials, serialSearchFilter, serialMetadataIndex]);
+
+  useEffect(() => {
+    if (!isMarkUsedModalOpen || !detectedSerialMeta) return;
+    if (detectedSerialMeta.partNumber && detectedSerialMeta.partNumber !== markUsedPartPn) {
+      setMarkUsedPartPn(detectedSerialMeta.partNumber);
+    }
+    if (detectedSerialMeta.description) {
+      setMarkUsedPartDesc(detectedSerialMeta.description);
+    }
+    if (detectedSerialMeta.stockType) {
+      setMarkUsedStockType(detectedSerialMeta.stockType);
+    }
+    if (detectedSerialMeta.stockName) {
+      setMarkUsedStockName(detectedSerialMeta.stockName);
+    }
+    if (detectedSerialMeta.partValue !== '' && detectedSerialMeta.partValue !== null && detectedSerialMeta.partValue !== undefined) {
+      setMarkUsedPartValue(String(detectedSerialMeta.partValue));
+    }
+    if (detectedSerialMeta.lastReceivedDate) {
+      setMarkUsedLastReceivedDate(detectedSerialMeta.lastReceivedDate);
+    }
+    if (detectedSerialMeta.imei) {
+      setMarkUsedImei(detectedSerialMeta.imei);
+    }
+  }, [isMarkUsedModalOpen, detectedSerialMeta, markUsedPartPn]);
+
   // Available In-Stock serial numbers for the selected part in Mark as Used modal
   const availableSerialsForMarkUsed = useMemo(() => {
     if (!markUsedPartPn) return [];
-    const targetSiteId = isSuperadmin && selectedSiteId !== 'ALL' ? selectedSiteId : (currentUser?.siteId || userSiteObj.id);
+    const targetSiteId = canSwitchSite && selectedSiteId !== 'ALL' ? selectedSiteId : (assignedBranchSiteId || currentUser?.siteId || userSiteObj.id);
     const targetSiteCode = userSiteObj.code;
 
     return (inventoryUnits || []).filter(u => {
@@ -1438,9 +1599,9 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       return (uSiteId && (uSiteId === targetSiteId || uSiteId === targetSiteCode)) ||
              (uSiteCode && (uSiteCode === targetSiteCode || uSiteCode === targetSiteId));
     });
-  }, [inventoryUnits, markUsedPartPn, isSuperadmin, selectedSiteId, currentUser, userSiteObj]);
+  }, [inventoryUnits, markUsedPartPn, canSwitchSite, selectedSiteId, assignedBranchSiteId, currentUser, userSiteObj]);
 
-  // Available or searched serials based on the search/paste bar input
+  // Available or searched serials based on the search/paste bar input (enriched with Part Number & Already-Used detection)
   const displayedSerials = useMemo(() => {
     const rawTokens = (serialSearchFilter || '')
       .split(/[\s,;\n\r]+/)
@@ -1448,49 +1609,67 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       .filter(Boolean);
 
     if (rawTokens.length === 0) {
-      // Empty search bar: show all available in-stock branch serials
-      return availableSerialsForMarkUsed.map(u => ({
-        serial_number: String(u.serial_number || '').trim().toUpperCase(),
-        box_number: u.box_number || 1,
-        inStock: true,
-        source: 'branch_stock'
-      }));
+      return availableSerialsForMarkUsed.map(u => {
+        const sn = String(u.serial_number || '').trim().toUpperCase();
+        const meta = serialMetadataIndex.get(sn);
+        return {
+          serial_number: sn,
+          partNumber: u.part_number || meta?.partNumber || markUsedPartPn,
+          description: u.description || meta?.description || '',
+          stockType: u.stock_type || meta?.stockType || '',
+          box_number: u.box_number || 1,
+          inStock: true,
+          alreadyUsed: false,
+          source: 'branch_stock'
+        };
+      });
     }
 
-    // User entered or pasted token(s)
     const results = [];
     const seen = new Set();
 
     // 1. Search in branch in-stock units
     availableSerialsForMarkUsed.forEach(u => {
       const sn = String(u.serial_number || '').trim().toUpperCase();
-      const isMatch = rawTokens.some(t => sn.includes(t));
-      if (isMatch) {
+      if (rawTokens.some(t => sn.includes(t))) {
+        const meta = serialMetadataIndex.get(sn);
         results.push({
           serial_number: sn,
+          partNumber: u.part_number || meta?.partNumber || markUsedPartPn,
+          description: u.description || meta?.description || '',
+          stockType: u.stock_type || meta?.stockType || '',
           box_number: u.box_number || 1,
           inStock: true,
+          alreadyUsed: false,
           source: 'branch_stock'
         });
         seen.add(sn);
       }
     });
 
-    // 2. If user pasted specific serial numbers not currently in branch list
+    // 2. Look up typed/pasted tokens in serialMetadataIndex (catches in-stock before PN selected, Fixably Inventory Value, and already-used parts!)
     rawTokens.forEach(token => {
       if (!seen.has(token) && token.length >= 3) {
+        const meta = serialMetadataIndex.get(token);
         results.push({
           serial_number: token,
-          box_number: 1,
-          inStock: false,
-          source: 'pasted_manual'
+          partNumber: meta?.partNumber || markUsedPartPn || '',
+          description: meta?.description || '',
+          stockType: meta?.stockType || '',
+          box_number: meta?.boxNumber || 1,
+          inStock: Boolean(meta?.inStock),
+          alreadyUsed: Boolean(meta?.alreadyUsed),
+          usedAt: meta?.usedAt || '',
+          usedBy: meta?.usedBy || '',
+          workOrder: meta?.workOrder || '',
+          source: meta?.alreadyUsed ? 'already_used' : (meta?.inStock ? 'branch_stock' : 'pasted_manual')
         });
         seen.add(token);
       }
     });
 
     return results;
-  }, [availableSerialsForMarkUsed, serialSearchFilter]);
+  }, [availableSerialsForMarkUsed, serialSearchFilter, serialMetadataIndex, markUsedPartPn]);
 
   const handleToggleMarkUsedSerial = (serial) => {
     const clean = String(serial || '').trim().toUpperCase();
@@ -1526,17 +1705,32 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     }
   };
 
-  // Open Mark as Used Modal
+  // Open Mark as Used Modal (auto-populates Inventory Value defaults for active branch)
   const openMarkUsedModal = (partNumber = '', prefillSerial = '') => {
-    setMarkUsedPartPn(partNumber);
-    setMarkUsedSerials(prefillSerial ? [String(prefillSerial).trim().toUpperCase()] : []);
-    setSerialSearchFilter('');
-    setMarkUsedWorkOrder('');
+    const cleanSn = prefillSerial ? String(prefillSerial).trim().toUpperCase() : '';
+    const meta = cleanSn ? serialMetadataIndex.get(cleanSn) : null;
+    const resolvedPn = partNumber || meta?.partNumber || '';
+    const catalogPart = resolvedPn ? parts.find(p => p.part_number?.toUpperCase() === resolvedPn.toUpperCase()) : null;
+    const cleanBranch = String(activeSiteObj?.code || userSiteObj?.code || 'BRANCH').toUpperCase().replace(/^(ASP|APP)\s+/, '');
+    const defaultStockType = meta?.stockType || 'MSPI-Owned / C/I REP';
+    const defaultStockName = meta?.stockName || `${cleanBranch}_${defaultStockType.toLowerCase().includes('dc') ? 'DC Stock' : 'MSPI-Owned'}`;
+
+    setMarkUsedPartPn(resolvedPn);
+    setMarkUsedPartDesc(meta?.description || catalogPart?.description || '');
+    setMarkUsedSerials(cleanSn ? [cleanSn] : []);
+    setSerialSearchFilter(cleanSn || '');
+    setMarkUsedStockType(defaultStockType);
+    setMarkUsedStockName(defaultStockName);
+    setMarkUsedPartValue(meta?.partValue !== undefined && meta?.partValue !== '' ? String(meta.partValue) : (catalogPart?.stocking_price ? String(catalogPart.stocking_price) : ''));
+    setMarkUsedLastReceivedDate(meta?.lastReceivedDate || '');
+    setMarkUsedImei(meta?.imei || '');
+    setMarkUsedRepairType('');
+    setMarkUsedWorkOrder(meta?.workOrder || '');
     setMarkUsedNotes('');
     setIsMarkUsedModalOpen(true);
   };
 
-  // Submit Mark as Used Action (Batch supported)
+  // Submit Mark as Used Action (Batch supported, persists full Inventory Value fields & PMG user attribution)
   const handleConfirmMarkAsUsed = async (e) => {
     if (e) e.preventDefault();
 
@@ -1561,15 +1755,27 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     const errors = [];
 
     try {
-      const siteId = userSiteObj?.id || currentUser?.siteId;
+      const siteId = canSwitchSite && selectedSiteId !== 'ALL'
+        ? selectedSiteId
+        : (assignedBranchSiteId || userSiteObj?.id || currentUser?.siteId);
       for (const sn of serialsToProcess) {
+        const snMeta = serialMetadataIndex.get(sn);
+        const effectivePn = markUsedPartPn || snMeta?.partNumber || '';
+        const effectiveDesc = markUsedPartDesc || snMeta?.description || '';
         try {
           const res = await markUnitAsUsed({
             serialNumber: sn,
-            partNumber: markUsedPartPn,
+            partNumber: effectivePn,
+            description: effectiveDesc,
             siteId,
             workOrderNumber: markUsedWorkOrder,
-            notes: markUsedNotes
+            repairType: markUsedRepairType,
+            notes: markUsedNotes,
+            stockName: markUsedStockName || snMeta?.stockName || '',
+            stockType: markUsedStockType || snMeta?.stockType || 'MSPI-Owned / C/I REP',
+            partValue: markUsedPartValue !== '' ? markUsedPartValue : (snMeta?.partValue ?? null),
+            lastReceivedDate: markUsedLastReceivedDate || snMeta?.lastReceivedDate || '',
+            imei: markUsedImei || snMeta?.imei || ''
           });
           if (res && res.success !== false) {
             successCount++;
@@ -1589,6 +1795,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
         setMarkUsedSerials([]);
         setSerialSearchFilter('');
         setMarkUsedWorkOrder('');
+        setMarkUsedRepairType('');
         setMarkUsedNotes('');
       } else if (errors.length > 0) {
         showToast(`Failed to record: ${errors.join('; ')}`, 'error');
@@ -1600,11 +1807,15 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
   // Base Site-Filtered Used Units Log (before category, month, strategy, and text filters)
   const baseSiteUsedUnitsLog = useMemo(() => {
+    if (!canSwitchSite) {
+      const lockedSite = assignedBranchSiteId || userSiteObj?.id || currentUser?.siteId;
+      return typeof getUsedUnitsLog === 'function' && lockedSite ? getUsedUnitsLog(lockedSite) : [];
+    }
     const effectiveSite = (selectedSiteId === 'ALL' || (isDcUser && (!selectedSiteId || selectedSiteId === 'site-dc' || selectedSiteId === 'DC-MDC' || selectedSiteId === 'DC')))
       ? 'ALL'
       : (selectedSiteId || userSiteObj.id || currentUser?.siteId);
     return typeof getUsedUnitsLog === 'function' ? getUsedUnitsLog(effectiveSite) : [];
-  }, [getUsedUnitsLog, selectedSiteId, isDcUser, userSiteObj, currentUser]);
+  }, [getUsedUnitsLog, canSwitchSite, assignedBranchSiteId, selectedSiteId, isDcUser, userSiteObj, currentUser]);
 
   // Distinct months available in baseSiteUsedUnitsLog for the month filter dropdown
   const availableUsedMonths = useMemo(() => {
@@ -2681,8 +2892,8 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            {/* Site Picker (Superadmin, DC Users, or Used Parts History) */}
-            {(isSuperadmin || isDcUser || activeTab === 'usage_history') && (
+            {/* Site Picker: Strictly restricted to Superadmin / DC Admin users; PMG users are locked to their assigned branch */}
+            {canSwitchSite ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Building2 size={14} color="#64748b" />
                 <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>Branch:</span>
@@ -2701,13 +2912,32 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                     fontWeight: 600
                   }}
                 >
-                  <option value="ALL">All Branch Sites (Master DC)</option>
-                  {sites.filter(s => activeTab === 'usage_history' ? !s.is_dc : true).map(s => (
+                  <option value="ALL">All Branch Sites</option>
+                  {sites.filter(s => !s.is_dc).map(s => (
                     <option key={s.id} value={s.id}>
                       {s.code} - {s.name}
                     </option>
                   ))}
                 </select>
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '6px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  color: '#334155',
+                  fontWeight: 600
+                }}
+                title="Locked to your assigned service branch"
+              >
+                <Lock size={13} color="#0284c7" />
+                <span>{userSiteObj?.code ? `${userSiteObj.code} — ${userSiteObj.name}` : (activeSiteObj?.name || 'Assigned Branch')}</span>
               </div>
             )}
 
@@ -8472,433 +8702,49 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       )}
 
       {/* 10. Record Used Part / Repair Consumption Modal */}
-      {isMarkUsedModalOpen && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.65)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '16px'
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isSubmittingMarkUsed) setIsMarkUsedModalOpen(false);
-          }}
-        >
-          <div
-            className="card"
-            style={{
-              maxWidth: '580px',
-              width: '100%',
-              background: '#ffffff',
-              borderRadius: '12px',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-              padding: '24px',
-              maxHeight: '90vh',
-              overflowY: 'auto'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <div style={{ background: '#dcfce7', padding: '6px', borderRadius: '8px', display: 'flex' }}>
-                  <Wrench size={18} color="#059669" />
-                </div>
-                <div>
-                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700 }}>
-                    Record Part(s) as Used / Consumed
-                  </h3>
-                  <p style={{ margin: 0, fontSize: '11.5px', color: '#64748b' }}>
-                    Branch: <strong>{activeSiteObj.name} ({activeSiteObj.code})</strong>
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsMarkUsedModalOpen(false)}
-                disabled={isSubmittingMarkUsed}
-                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#94a3b8' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmMarkAsUsed}>
-              {/* Part Number Selection */}
-              <div className="form-group" style={{ marginBottom: '12px' }}>
-                <label className="form-label">Apple Part Number *</label>
-                <select
-                  className="form-input"
-                  value={markUsedPartPn}
-                  onChange={(e) => {
-                    setMarkUsedPartPn(e.target.value);
-                    setMarkUsedSerials([]);
-                    setSerialSearchFilter('');
-                  }}
-                  required
-                >
-                  <option value="">-- Select Part in Branch Stock --</option>
-                  {stockRows.filter(r => r.inStock > 0).map(r => (
-                    <option key={r.partNumber} value={r.partNumber}>
-                      {r.partNumber} — {r.description} ({r.inStock} in stock)
-                    </option>
-                  ))}
-                  {/* Also include all other parts in catalog in case of ad-hoc scan */}
-                  {parts.filter(p => !stockRows.some(r => r.partNumber === p.part_number && r.inStock > 0)).map(p => (
-                    <option key={p.id || p.part_number} value={p.part_number}>
-                      {p.part_number} — {p.description}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Search Bar & Check Serials */}
-              <div className="form-group" style={{ marginBottom: '14px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <label className="form-label" style={{ margin: 0, fontWeight: 700, fontSize: '12.5px' }}>
-                    Serial Number Search & Selection *
-                  </label>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {availableSerialsForMarkUsed.length > 0 && (
-                      <span style={{ fontSize: '11px', color: '#059669', fontWeight: 600, background: '#ecfdf5', padding: '2px 7px', borderRadius: '4px' }}>
-                        {availableSerialsForMarkUsed.length} available in branch
-                      </span>
-                    )}
-                    {markUsedSerials.length > 0 && (
-                      <span style={{ fontSize: '11px', color: '#16a34a', fontWeight: 700, background: '#dcfce7', padding: '2px 8px', borderRadius: '4px' }}>
-                        {markUsedSerials.length} checked
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Primary Search & Paste Bar */}
-                <div style={{ position: 'relative', display: 'flex', alignItems: 'center', marginBottom: '8px' }}>
-                  <Search size={16} color="#64748b" style={{ position: 'absolute', left: '12px', pointerEvents: 'none' }} />
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="Paste or type serial number here..."
-                    value={serialSearchFilter}
-                    onChange={(e) => setSerialSearchFilter(e.target.value)}
-                    onPaste={handlePasteInSearchBar}
-                    autoFocus
-                    style={{
-                      paddingLeft: '36px',
-                      paddingRight: serialSearchFilter ? '32px' : '12px',
-                      fontSize: '13px',
-                      fontFamily: 'var(--font-sans)',
-                      height: '42px',
-                      borderRadius: '8px',
-                      border: '1.5px solid #2563eb',
-                      background: '#f8fafc',
-                      boxShadow: '0 1px 3px rgba(37, 99, 235, 0.08)'
-                    }}
-                  />
-                  {serialSearchFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setSerialSearchFilter('')}
-                      style={{
-                        position: 'absolute',
-                        right: '10px',
-                        background: 'none',
-                        border: 'none',
-                        cursor: 'pointer',
-                        color: '#94a3b8',
-                        padding: '4px',
-                        display: 'flex',
-                        alignItems: 'center'
-                      }}
-                      title="Clear search"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
-
-                <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>
-                    {serialSearchFilter.trim() ? (
-                      <span>Showing matching serials for: <strong>"{serialSearchFilter.trim()}"</strong></span>
-                    ) : (
-                      <span>Paste serial from GSX/Dispatch, or select from branch stock:</span>
-                    )}
-                  </span>
-                  {displayedSerials.length > 0 && (
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <button
-                        type="button"
-                        onClick={handleSelectAllDisplayedSerials}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          color: '#2563eb',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          padding: 0
-                        }}
-                      >
-                        Check All ({displayedSerials.length})
-                      </button>
-                      {markUsedSerials.length > 0 && (
-                        <>
-                          <span>•</span>
-                          <button
-                            type="button"
-                            onClick={handleDeselectAllSerials}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#ef4444',
-                              fontSize: '11px',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              padding: 0
-                            }}
-                          >
-                            Uncheck All
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Serials List with Checkbox */}
-                <div style={{
-                  border: '1px solid #e2e8f0',
-                  borderRadius: '8px',
-                  background: '#ffffff',
-                  maxHeight: '175px',
-                  overflowY: 'auto',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '4px',
-                  padding: '6px'
-                }}>
-                  {displayedSerials.map((item) => {
-                    const isChecked = markUsedSerials.includes(item.serial_number);
-                    return (
-                      <div
-                        key={item.serial_number}
-                        onClick={() => handleToggleMarkUsedSerial(item.serial_number)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '8px 12px',
-                          borderRadius: '6px',
-                          cursor: 'pointer',
-                          border: isChecked ? '1.5px solid #059669' : '1px solid #f1f5f9',
-                          background: isChecked ? '#ecfdf5' : '#ffffff',
-                          transition: 'all 0.15s ease'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                          {/* Checkbox */}
-                          <div style={{
-                            width: '18px',
-                            height: '18px',
-                            borderRadius: '4px',
-                            border: isChecked ? '1.5px solid #059669' : '1.5px solid #94a3b8',
-                            background: isChecked ? '#059669' : '#ffffff',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: '#ffffff',
-                            flexShrink: 0
-                          }}>
-                            {isChecked && <Check size={12} strokeWidth={3} />}
-                          </div>
-
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{
-                              fontFamily: 'var(--font-sans)',
-                              fontSize: '12.5px',
-                              fontWeight: isChecked ? 700 : 600,
-                              color: isChecked ? '#065f46' : '#0f172a',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis'
-                            }}>
-                              {getCleanDisplaySerial(item.serial_number, item)}
-                            </div>
-                            <div style={{ fontSize: '10.5px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginTop: '1px' }}>
-                              <span>Box {item.box_number || 1}</span>
-                              <span>•</span>
-                              {item.inStock ? (
-                                <span style={{ color: '#059669', fontWeight: 600 }}>In Branch Stock</span>
-                              ) : (
-                                <span style={{ color: '#d97706', fontWeight: 600 }}>Pasted / Manual Serial</span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Status Tag */}
-                        <div style={{ flexShrink: 0, marginLeft: '8px' }}>
-                          {isChecked ? (
-                            <span style={{
-                              fontSize: '10.5px',
-                              fontWeight: 700,
-                              color: '#059669',
-                              background: '#dcfce7',
-                              padding: '2px 8px',
-                              borderRadius: '4px'
-                            }}>
-                              Checked to Consume
-                            </span>
-                          ) : (
-                            <span style={{
-                              fontSize: '10.5px',
-                              fontWeight: 500,
-                              color: '#94a3b8',
-                              background: '#f8fafc',
-                              border: '1px solid #e2e8f0',
-                              padding: '2px 7px',
-                              borderRadius: '4px'
-                            }}>
-                              Click to Check
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {displayedSerials.length === 0 && (
-                    <div style={{ padding: '16px', textAlign: 'center', color: '#64748b', fontSize: '12px' }}>
-                      <p style={{ margin: '0 0 6px 0', fontWeight: 600, color: '#334155' }}>
-                        No serial matching "{serialSearchFilter}"
-                      </p>
-                      {serialSearchFilter.trim() && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const custom = serialSearchFilter.trim().toUpperCase();
-                            setMarkUsedSerials(prev => Array.from(new Set([...prev, custom])));
-                          }}
-                          className="btn btn-secondary"
-                          style={{ fontSize: '11px', padding: '4px 10px' }}
-                        >
-                          Check "{serialSearchFilter.trim().toUpperCase()}" as Custom Serial
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Checked Serials Notification */}
-                {markUsedSerials.length > 0 ? (
-                  <div style={{
-                    marginTop: '8px',
-                    padding: '8px 12px',
-                    background: '#f0fdf4',
-                    border: '1px solid #bbf7d0',
-                    borderRadius: '6px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <CheckCircle2 size={15} color="#16a34a" />
-                      <span style={{ fontSize: '11.5px', color: '#166534', fontWeight: 600 }}>
-                        {markUsedSerials.length} serial{markUsedSerials.length > 1 ? 's' : ''} checked for consumption: <strong>{markUsedSerials.join(', ')}</strong>
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleDeselectAllSerials}
-                      style={{ background: 'none', border: 'none', color: '#dc2626', fontSize: '11px', fontWeight: 600, cursor: 'pointer', padding: 0 }}
-                    >
-                      Clear
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{
-                    marginTop: '8px',
-                    padding: '7px 10px',
-                    background: '#fffbeb',
-                    border: '1px dashed #fcd34d',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    color: '#92400e',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px'
-                  }}>
-                    <AlertTriangle size={13} color="#d97706" style={{ flexShrink: 0 }} />
-                    <span>Paste your serial in the search bar above and check it to proceed.</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Work Order / Repair Reference */}
-              <div className="form-group" style={{ marginBottom: '12px' }}>
-                <label className="form-label">Repair Work Order / GSX Reference #</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="e.g. WO-2026-8812 or GSX-994812"
-                  value={markUsedWorkOrder}
-                  onChange={(e) => setMarkUsedWorkOrder(e.target.value)}
-                />
-              </div>
-
-              {/* Usage Notes */}
-              <div className="form-group" style={{ marginBottom: '18px' }}>
-                <label className="form-label">Usage Notes / Repair Summary</label>
-                <textarea
-                  className="form-input"
-                  rows="2"
-                  placeholder="e.g. Rear camera replaced on iPhone 15 Pro, customer pickup completed"
-                  value={markUsedNotes}
-                  onChange={(e) => setMarkUsedNotes(e.target.value)}
-                />
-              </div>
-
-              {/* Action Buttons */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setIsMarkUsedModalOpen(false)}
-                  disabled={isSubmittingMarkUsed}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  style={{
-                    background: '#059669',
-                    borderColor: '#059669',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontWeight: 700
-                  }}
-                  disabled={isSubmittingMarkUsed || (markUsedSerials.length === 0 && !serialSearchFilter.trim())}
-                >
-                  <Check size={14} />
-                  <span>
-                    {isSubmittingMarkUsed
-                      ? 'Recording...'
-                      : markUsedSerials.length > 1
-                      ? `Confirm ${markUsedSerials.length} Parts Used`
-                      : 'Confirm Part Used'}
-                  </span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <RecordPartUsedModal
+        isOpen={isMarkUsedModalOpen}
+        onClose={() => setIsMarkUsedModalOpen(false)}
+        onSubmit={handleConfirmMarkAsUsed}
+        isSubmitting={isSubmittingMarkUsed}
+        activeSiteObj={activeSiteObj}
+        userSiteObj={userSiteObj}
+        currentUser={currentUser}
+        parts={parts}
+        stockRows={stockRows}
+        markUsedPartPn={markUsedPartPn}
+        setMarkUsedPartPn={setMarkUsedPartPn}
+        markUsedPartDesc={markUsedPartDesc}
+        setMarkUsedPartDesc={setMarkUsedPartDesc}
+        markUsedSerials={markUsedSerials}
+        setMarkUsedSerials={setMarkUsedSerials}
+        serialSearchFilter={serialSearchFilter}
+        setSerialSearchFilter={setSerialSearchFilter}
+        markUsedStockType={markUsedStockType}
+        setMarkUsedStockType={setMarkUsedStockType}
+        markUsedStockName={markUsedStockName}
+        setMarkUsedStockName={setMarkUsedStockName}
+        markUsedPartValue={markUsedPartValue}
+        setMarkUsedPartValue={setMarkUsedPartValue}
+        markUsedLastReceivedDate={markUsedLastReceivedDate}
+        setMarkUsedLastReceivedDate={setMarkUsedLastReceivedDate}
+        markUsedImei={markUsedImei}
+        setMarkUsedImei={setMarkUsedImei}
+        markUsedRepairType={markUsedRepairType}
+        setMarkUsedRepairType={setMarkUsedRepairType}
+        markUsedWorkOrder={markUsedWorkOrder}
+        setMarkUsedWorkOrder={setMarkUsedWorkOrder}
+        markUsedNotes={markUsedNotes}
+        setMarkUsedNotes={setMarkUsedNotes}
+        detectedSerialMeta={detectedSerialMeta}
+        availableSerialsForMarkUsed={availableSerialsForMarkUsed}
+        displayedSerials={displayedSerials}
+        handlePasteInSearchBar={handlePasteInSearchBar}
+        handleSelectAllDisplayedSerials={handleSelectAllDisplayedSerials}
+        handleDeselectAllSerials={handleDeselectAllSerials}
+        handleToggleMarkUsedSerial={handleToggleMarkUsedSerial}
+        getCleanDisplaySerial={getCleanDisplaySerial}
+      />
 
       {/* 8. Delete Confirmation Modal for Branch Unit */}
       {unitToDelete && (

@@ -207,7 +207,8 @@ const invSrc = fs.readFileSync(new URL('../context/useInventory.js', import.meta
 const appCtxSrc = fs.readFileSync(new URL('../context/AppContext.jsx', import.meta.url), 'utf8');
 
 assert.ok(ingestionSrc.includes('replaceExistingDcStock: Boolean(dcItemsInSnapshot.length > 0)'), 'UnifiedFixablyIngestionCenter must reconcile stale DC stock when DC items are in uploaded file');
-assert.ok(dashSrc.includes('Central DC Warehouse'), 'FixablyInventoryDashboard must render Central DC Warehouse view for Super Admins');
+assert.ok(!dashSrc.includes('centralDcSitesList') && !dashSrc.includes("setSelectedRegion('central_dc')"), 'FixablyInventoryDashboard must NOT render Central DC Warehouse region tab or stock pool');
+assert.ok(dashSrc.includes('!isFixablyDcSite(it)'), 'FixablyInventoryDashboard must filter out Central DC items from branch views');
 assert.ok(invSrc.includes('INTAKE-DIRECT-FIXABLY-DC'), 'useInventory must sync Fixably DC snapshot into DC Stock Records');
 assert.ok(appCtxSrc.includes('fixablyDcItems'), 'AppContext must auto-hydrate Fixably DC stock on boot');
 console.log('  ✓ PASS: Source-level safeguards verified across FixablyInventoryDashboard, useInventory, and AppContext');

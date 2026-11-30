@@ -1454,10 +1454,17 @@ export function usePartsRequests({
   const markUnitAsUsed = useCallback(async ({
     serialNumber,
     partNumber,
+    description = '',
     siteId,
     workOrderNumber = '',
     notes = '',
-    usedDate = null
+    usedDate = null,
+    stockName = '',
+    stockType = '',
+    partValue = null,
+    lastReceivedDate = '',
+    imei = '',
+    repairType = ''
   }) => {
     const cleanSerial = String(serialNumber || '').trim().toUpperCase();
     if (!cleanSerial) {
@@ -1530,13 +1537,43 @@ export function usePartsRequests({
 
     const effectiveSiteId = siteId || targetUnit.current_site_id || targetUnit.siteId || currentUser?.siteId;
     const targetSite = sites.find(s => s.id === effectiveSiteId || s.code === effectiveSiteId);
-    const targetPart = parts.find(p => p.part_number?.toUpperCase() === String(targetUnit.part_number || partNumber).toUpperCase());
+    const resolvedPartNumber = String(partNumber || targetUnit.part_number || '').trim().toUpperCase();
+    const targetPart = parts.find(p => p.part_number?.toUpperCase() === resolvedPartNumber);
+    const resolvedDescription = String(description || targetUnit.description || targetPart?.description || '').trim();
+    const cleanBranchCode = String(targetSite?.code || targetUnit.site_code || 'BRANCH').toUpperCase().replace(/^(ASP|APP)\s+/, '');
+    const resolvedStockType = String(stockType || targetUnit.stock_type || 'MSPI-Owned / C/I REP').trim();
+    const resolvedStockName = String(
+      stockName ||
+      targetUnit.stock_name ||
+      `${cleanBranchCode}_${resolvedStockType.toLowerCase().includes('dc') ? 'DC Stock' : 'MSPI-Owned'}`
+    ).trim();
+    const resolvedPartValue = (partValue !== null && partValue !== '' && !isNaN(Number(partValue)))
+      ? Number(partValue)
+      : (Number(targetUnit.stocking_price || targetPart?.stocking_price || 0) || null);
+    const resolvedLastReceivedDate = String(lastReceivedDate || targetUnit.received_at || targetUnit.lastReceivedDate || '').trim() || null;
+    const resolvedImei = String(imei || targetUnit.imei || '').trim() || null;
+    const resolvedRepairType = String(repairType || '').trim() || null;
+    const recorderName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Branch Specialist';
+    const recorderId = currentUser?.id || null;
+    const recorderRole = currentUser?.role || 'parts_management';
 
     const metaPayload = {
       lifecycle_status: 'used',
       work_order_number: cleanWorkOrder,
+      repair_type: resolvedRepairType,
       usage_notes: cleanNotes,
       used_at: effectiveUsedDate,
+      used_by_id: recorderId,
+      used_by_name: recorderName,
+      recorded_by_id: recorderId,
+      recorded_by_name: recorderName,
+      recorded_by_role: recorderRole,
+      is_manual_pmg_record: true,
+      stock_name: resolvedStockName,
+      stock_type: resolvedStockType,
+      part_value: resolvedPartValue,
+      last_received_date: resolvedLastReceivedDate,
+      imei: resolvedImei,
       outtake_at: null,
       outtake_reason: null,
       transferred_at: null,
@@ -1546,17 +1583,32 @@ export function usePartsRequests({
       site_name: targetSite?.name || targetUnit.site_name || null
     };
 
-    const noteText = cleanNotes ? `Used in ${cleanWorkOrder || 'Repair'} | ${cleanNotes}` : (targetUnit.notes || 'Used in Repair');
+    const noteText = cleanNotes
+      ? `Used in ${cleanWorkOrder || 'Repair'}${resolvedRepairType ? ` (${resolvedRepairType})` : ''} | ${cleanNotes}`
+      : (resolvedRepairType ? `Used in ${cleanWorkOrder || 'Repair'} (${resolvedRepairType})` : (targetUnit.notes || 'Used in Repair'));
     const rawNoteWithoutMeta = noteText.includes(' | __META__:') ? noteText.split(' | __META__:')[0] : noteText;
     const encodedNotes = `${rawNoteWithoutMeta} | __META__:${JSON.stringify(metaPayload)}`;
 
     const updatedUnit = {
       ...targetUnit,
+      part_number: resolvedPartNumber || targetUnit.part_number,
+      description: resolvedDescription,
       status: 'used',
       used_at: effectiveUsedDate,
       dateUsed: usedDate || effectiveUsedDate.substring(0, 10),
-      used_by_id: currentUser?.id || null,
-      used_by_name: currentUser?.fullName || 'Branch Specialist',
+      used_by_id: recorderId,
+      used_by_name: recorderName,
+      recorded_by_id: recorderId,
+      recorded_by_name: recorderName,
+      recorded_by_role: recorderRole,
+      is_manual_pmg_record: true,
+      source: 'manual_pmg_record',
+      stock_name: resolvedStockName,
+      stock_type: resolvedStockType,
+      stocking_price: resolvedPartValue ?? targetUnit.stocking_price ?? 0,
+      received_at: resolvedLastReceivedDate || targetUnit.received_at || nowIso,
+      imei: resolvedImei,
+      repair_type: resolvedRepairType,
       work_order_number: cleanWorkOrder,
       usage_notes: cleanNotes,
       notes: noteText,
@@ -1570,16 +1622,28 @@ export function usePartsRequests({
       site_name: targetSite?.name || 'Branch Site',
       site_code: targetSite?.code || targetUnit.site_code || 'BRANCH',
       part_id: targetPart?.id || targetUnit.part_id,
-      part_number: targetUnit.part_number,
-      raw_part_number: targetUnit.part_number,
-      raw_part_description: targetUnit.description || targetPart?.description || '',
-      description: targetUnit.description || targetPart?.description || '',
+      part_number: resolvedPartNumber || targetUnit.part_number,
+      raw_part_number: resolvedPartNumber || targetUnit.part_number,
+      raw_part_description: resolvedDescription,
+      description: resolvedDescription,
       serial_number: cleanSerial,
       quantity: 1,
+      stock_name: resolvedStockName,
+      stock_type: resolvedStockType,
+      part_value: resolvedPartValue,
+      last_received_date: resolvedLastReceivedDate,
+      imei: resolvedImei,
+      repair_type: resolvedRepairType,
       work_order_number: cleanWorkOrder,
       usage_notes: cleanNotes,
-      used_by: currentUser?.fullName || 'Branch Specialist',
-      used_by_id: currentUser?.id || null,
+      used_by: recorderName,
+      used_by_name: recorderName,
+      used_by_id: recorderId,
+      recorded_by_name: recorderName,
+      recorded_by_id: recorderId,
+      recorded_by_role: recorderRole,
+      is_manual_pmg_record: true,
+      source: 'manual_pmg_record',
       used_at: effectiveUsedDate,
       date_used: usedDate || effectiveUsedDate.substring(0, 10),
       month_name: new Date(effectiveUsedDate).toLocaleString('default', { month: 'long', year: 'numeric' })

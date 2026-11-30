@@ -1997,28 +1997,69 @@ export function useInventory({
         : (part.stocking_price || 99);
 
       const nowIso = new Date().toISOString();
+
+      // Preserve original PMG / manual user attribution when a DC user imports the next-day Inventory Value file
+      const isGenericImportActor = (name) => {
+        const s = String(name || '').trim().toLowerCase();
+        return !s || s.includes('warehouse staff') || s.includes('branch staff') || s.includes('branch specialist') || s.startsWith('gsx kgb import');
+      };
+      const hasExistingManualAttribution = Boolean(
+        options?.isFixablySync &&
+        existingUnit && (
+          existingUnit.is_manual_pmg_record ||
+          existingUnit.source === 'manual_pmg_record' ||
+          existingUnit.source === 'scan_in' ||
+          !isGenericImportActor(existingUnit.recorded_by_name) ||
+          !isGenericImportActor(existingUnit.used_by_name) ||
+          !isGenericImportActor(existingUnit.received_by)
+        )
+      );
+      const existingUsedDateStr = String(existingUnit?.used_at || existingUnit?.dateUsed || '').substring(0, 10);
+      const incomingRecvDateStr = String(item.dateReceived || item.lastReceivedDate || item.received_at || '').substring(0, 10);
+      const preserveManualUsedState = Boolean(
+        options?.isFixablySync &&
+        existingUnit &&
+        String(existingUnit.status || '').toLowerCase() === 'used' &&
+        (!incomingRecvDateStr || !existingUsedDateStr || incomingRecvDateStr <= existingUsedDateStr)
+      );
+
+      const resolvedStatus = preserveManualUsedState
+        ? 'used'
+        : (item.lifecycle_status || (item.status && item.status !== 'VALID' ? item.status : 'in_stock'));
+
       const processedUnit = {
         id: existingUnit?.id || (options?.isFixablySync ? `unit-fixably-${validatedSerial}` : `unit-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`),
         part_id: part.id || `part-${part.part_number}`,
         part_number: part.part_number,
-        description: part.description || rawDesc,
+        description: part.description || rawDesc || existingUnit?.description || '',
         serial_number: validatedSerial,
         raw_serial: isSyntheticSerial ? '' : (item.raw_serial || item.raw_serial_number || cleanSerial),
         raw_serial_number: isSyntheticSerial ? '' : (item.raw_serial_number || item.raw_serial || cleanSerial),
         display_serial: isSyntheticSerial ? 'Non-Serialized' : (item.display_serial || cleanSerial),
         is_unserialized: isSyntheticSerial,
         is_fixably_synced: Boolean(options?.isFixablySync || item.is_fixably_synced),
-        source: options?.isFixablySync ? 'fixably_inventory_value' : (item.source || 'scan_in'),
+        source: hasExistingManualAttribution ? (existingUnit.source || 'manual_pmg_record') : (options?.isFixablySync ? 'fixably_inventory_value' : (item.source || 'scan_in')),
+        stock_name: item.originalStockName || item.stockName || item.stock_name || existingUnit?.stock_name || null,
+        stock_type: item.stockType || item.stock_type || existingUnit?.stock_type || null,
+        imei: item.imei || existingUnit?.imei || null,
         intake_assignment: effectiveAssignment,
-        notes: effectiveNotes,
+        notes: preserveManualUsedState ? (existingUnit.notes || effectiveNotes) : effectiveNotes,
         current_site_id: itemSiteId,
         site_code: itemSiteCode,
         site_name: itemSiteName,
-        po_id: assignedPoId || null,
-        status: item.lifecycle_status || (item.status && item.status !== 'VALID' ? item.status : 'in_stock'),
-        used_at: item.dateUsed || item.used_at || (item.lifecycle_status === 'used' ? nowIso : null),
-        work_order_number: item.workOrderNumber || item.work_order_number || null,
-        usage_notes: item.usage_notes || (item.lifecycle_status === 'used' ? item.remarks : null),
+        po_id: assignedPoId || existingUnit?.po_id || null,
+        status: resolvedStatus,
+        used_at: preserveManualUsedState ? existingUnit.used_at : (item.dateUsed || item.used_at || (item.lifecycle_status === 'used' ? nowIso : null)),
+        dateUsed: preserveManualUsedState ? (existingUnit.dateUsed || existingUsedDateStr || null) : (item.dateUsed || null),
+        used_by_id: preserveManualUsedState ? (existingUnit.used_by_id || existingUnit.recorded_by_id || null) : (existingUnit?.used_by_id || null),
+        used_by_name: preserveManualUsedState ? (existingUnit.used_by_name || existingUnit.recorded_by_name || null) : (existingUnit?.used_by_name || null),
+        recorded_by_id: hasExistingManualAttribution ? (existingUnit.recorded_by_id || existingUnit.used_by_id || existingUnit.received_by_id || null) : (existingUnit?.recorded_by_id || null),
+        recorded_by_name: hasExistingManualAttribution ? (existingUnit.recorded_by_name || existingUnit.used_by_name || existingUnit.received_by || null) : (existingUnit?.recorded_by_name || null),
+        recorded_by_role: existingUnit?.recorded_by_role || null,
+        is_manual_pmg_record: Boolean(existingUnit?.is_manual_pmg_record),
+        work_order_number: preserveManualUsedState ? (existingUnit.work_order_number || null) : (item.workOrderNumber || item.work_order_number || null),
+        repair_type: preserveManualUsedState ? (existingUnit.repair_type || null) : (item.repair_type || null),
+        usage_notes: preserveManualUsedState ? (existingUnit.usage_notes || null) : (item.usage_notes || (item.lifecycle_status === 'used' ? item.remarks : null)),
         outtake_at: item.dateOuttake || item.outtake_at || (item.lifecycle_status === 'outtake' ? nowIso : null),
         outtake_reason: item.outtake_reason || (item.lifecycle_status === 'outtake' ? item.remarks : null),
         transferred_at: item.dateTransferred || item.transferred_at || (item.lifecycle_status === 'transferred' ? nowIso : null),
@@ -2026,10 +2067,16 @@ export function useInventory({
         transferred_to_site_code: item.targetSiteCode || item.transferred_to_site_code || null,
         box_number: item.boxNumber || item.box_number || existingUnit?.box_number || 1,
         received_at: item.dateReceived || item.lastReceivedDate || item.received_at || existingUnit?.received_at || nowIso,
-        received_by: currentUser?.fullName || (isItemDc ? 'Warehouse Staff (Import)' : 'Branch Staff'),
-        received_by_id: currentUser?.id || null,
-        added_by_user_id: currentUser?.id || null,
-        created_by_site_id: itemSiteId,
+        received_by: hasExistingManualAttribution
+          ? (existingUnit.recorded_by_name || existingUnit.used_by_name || existingUnit.received_by)
+          : (currentUser?.fullName || (isItemDc ? 'Warehouse Staff (Import)' : 'Branch Staff')),
+        received_by_id: hasExistingManualAttribution
+          ? (existingUnit.recorded_by_id || existingUnit.used_by_id || existingUnit.received_by_id || null)
+          : (currentUser?.id || null),
+        added_by_user_id: hasExistingManualAttribution
+          ? (existingUnit.added_by_user_id || existingUnit.recorded_by_id || existingUnit.used_by_id || existingUnit.received_by_id || null)
+          : (currentUser?.id || null),
+        created_by_site_id: existingUnit?.created_by_site_id || itemSiteId,
         stocking_price: resolvedStockingPrice,
         current_owner: isItemDc ? 'DC_MSPI-OWNED' : (item.current_owner || item.currentOwner || existingUnit?.current_owner || null),
         movement_history: item.movement_history || item.movementHistory || existingUnit?.movement_history || null,

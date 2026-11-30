@@ -5,6 +5,7 @@ import mobileCareLogo from '../assets/mdc logo-noBG.png';
 import {
   Inbox,
   Wrench,
+  ClipboardList,
   LogOut,
   ShieldCheck,
   X,
@@ -113,7 +114,7 @@ export default function PmgSidebar() {
       label: 'Parts Consumption Log',
       description: 'Technician usage history',
       section: 'Branch Operations',
-      icon: Wrench,
+      icon: ClipboardList,
       onClick: () => {
         setActiveTab('request-parts');
         if (setPmgSubTab) setPmgSubTab('usage_history');

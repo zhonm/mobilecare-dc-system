@@ -406,7 +406,24 @@ export function matchAndReconcileKgbConsumption({
     };
     const encodedNotes = `${cleanNotes} | __META__:${JSON.stringify(metaPayload)}`;
 
-    // Usage entry for repairUsageRecords & master_used_parts_registry
+    // Check if unit currently exists in inventory_units (and whether a PMG user already manually recorded it)
+    const existingUnit = updatedUnitsMap.get(serial);
+    const isGenericKgbActor = (name) => {
+      const s = String(name || '').trim().toLowerCase();
+      return !s || s === 'branch specialist' || s === 'branch staff' || s.startsWith('gsx kgb import');
+    };
+    const existingManualRecorderName = existingUnit && (
+      existingUnit.is_manual_pmg_record ||
+      !isGenericKgbActor(existingUnit.recorded_by_name) ||
+      !isGenericKgbActor(existingUnit.used_by_name)
+    )
+      ? (existingUnit.recorded_by_name || existingUnit.used_by_name)
+      : null;
+    const existingManualRecorderId = existingManualRecorderName
+      ? (existingUnit.recorded_by_id || existingUnit.used_by_id || null)
+      : null;
+
+    // Usage entry for repairUsageRecords & master_used_parts_registry (preserves original PMG recorder if manually recorded)
     const usageEntry = {
       id: `usage-kgb-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       site_id: siteInfo.siteId,
@@ -425,18 +442,20 @@ export function matchAndReconcileKgbConsumption({
       product_kgb: serial,
       product_kbb: kgbItem.productKbb || null,
       usage_notes: cleanNotes,
-      used_by: `GSX KGB Import (${uploaderName})`,
-      used_by_id: uploaderId,
+      used_by: existingManualRecorderName || `GSX KGB Import (${uploaderName})`,
+      used_by_name: existingManualRecorderName || `GSX KGB Import (${uploaderName})`,
+      used_by_id: existingManualRecorderId || uploaderId,
+      recorded_by_name: existingManualRecorderName || null,
+      recorded_by_id: existingManualRecorderId || null,
+      is_manual_pmg_record: Boolean(existingManualRecorderName),
       used_at: effectiveUsedDate,
       date_used: dateUsedString,
       month_name: new Date(effectiveUsedDate).toLocaleString('default', { month: 'long', year: 'numeric' }),
-      source: 'GSX_KGB_USED_REPORT',
+      source: existingManualRecorderName ? 'manual_pmg_record' : 'GSX_KGB_USED_REPORT',
       encoded_notes: encodedNotes
     };
     newUsageEntries.push(usageEntry);
 
-    // Check if unit currently exists in inventory_units
-    const existingUnit = updatedUnitsMap.get(serial);
     if (existingUnit) {
       const existingSiteCode = String(existingUnit.site_code || '').toUpperCase();
       const isExistingDc = existingSiteCode === 'DC-MDC' || existingSiteCode === 'DC' || existingUnit.current_site_id === 'site-dc';
@@ -445,7 +464,7 @@ export function matchAndReconcileKgbConsumption({
       if (isExistingDc && existingRecvDate && dateUsedString && existingRecvDate >= dateUsedString) {
         continue;
       }
-      // Existing on-hand unit transitioning to USED
+      // Existing on-hand unit transitioning to USED (preserving original PMG recorder attribution if present)
       const updatedUnit = {
         ...existingUnit,
         status: 'used',
@@ -457,8 +476,11 @@ export function matchAndReconcileKgbConsumption({
         kgb_kbb_number: kgbItem.productKbb ? `KGB: ${serial} | KBB: ${kgbItem.productKbb}` : serial,
         product_kgb: serial,
         product_kbb: kgbItem.productKbb || existingUnit.product_kbb || null,
-        used_by_id: uploaderId,
-        used_by_name: `GSX KGB Import (${uploaderName})`,
+        used_by_id: existingManualRecorderId || uploaderId,
+        used_by_name: existingManualRecorderName || `GSX KGB Import (${uploaderName})`,
+        recorded_by_id: existingManualRecorderId || existingUnit.recorded_by_id || null,
+        recorded_by_name: existingManualRecorderName || existingUnit.recorded_by_name || null,
+        is_manual_pmg_record: Boolean(existingManualRecorderName || existingUnit.is_manual_pmg_record),
         usage_notes: cleanNotes,
         notes: encodedNotes,
         updated_at: nowIso

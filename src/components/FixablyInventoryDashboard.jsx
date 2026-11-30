@@ -888,11 +888,26 @@ export default function FixablyInventoryDashboard({
     };
   }, [persistFixablySnapshotLocally, setSnapshot, currentUser?.email, currentUser?.id]);
 
-  // Filtered Master Items for All Stocks Page
-  const filteredMasterItems = useMemo(() => {
-    if (!snapshot?.items) return [];
+  // Strictly exclude Central DC Warehouse stock from Multi-Site & All Stocks views.
+  // Central DC inventory is managed exclusively in the DC module (Received DC Stock & Intake History / Pack Scan-Out).
+  const branchItems = useMemo(
+    () => (Array.isArray(snapshot?.items) ? snapshot.items.filter(it => !isFixablyDcSite(it)) : []),
+    [snapshot]
+  );
+  const branchSites = useMemo(
+    () => (Array.isArray(snapshot?.sites) ? snapshot.sites.filter(s => !isFixablyDcSite(s)) : []),
+    [snapshot]
+  );
+  const branchInvestigationItems = useMemo(
+    () => branchItems.filter(it => it.isInvestigation),
+    [branchItems]
+  );
 
-    const activeMatches = snapshot.items.filter(item => {
+  // Filtered Master Items for All Stocks Page (Branch sites only — Central DC excluded)
+  const filteredMasterItems = useMemo(() => {
+    if (branchItems.length === 0) return [];
+
+    const activeMatches = branchItems.filter(item => {
       // 1. Site Filter
       if (siteFilter !== 'ALL') {
         const itemSite = String(item.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
@@ -1034,7 +1049,7 @@ export default function FixablyInventoryDashboard({
     }
 
     return activeMatches;
-  }, [snapshot, siteFilter, agingFilter, classificationFilter, investigationFilter, transferFilter, masterSearch, formatConsumedOrderLabel]);
+  }, [branchItems, snapshot, siteFilter, agingFilter, classificationFilter, investigationFilter, transferFilter, masterSearch, formatConsumedOrderLabel]);
 
   // Pagination for Master Table
   const paginatedMasterItems = useMemo(() => {
@@ -1062,16 +1077,16 @@ export default function FixablyInventoryDashboard({
     return false;
   }, [userSiteCodeClean, userAssignedSite]);
 
-  // Current Site Data for Multi-Site Page
+  // Current Site Data for Multi-Site Page (Branch sites only — Central DC excluded)
   const currentSiteData = useMemo(() => {
-    if (!snapshot?.sites || !selectedSiteCode) return null;
+    if (!branchSites.length || !selectedSiteCode) return null;
     const target = selectedSiteCode.toUpperCase().replace(/^(ASP|APP)\s+/, '');
     if (!target) return null;
-    return snapshot.sites.find(s => {
+    return branchSites.find(s => {
       const clean = s.siteCode.toUpperCase().replace(/^(ASP|APP)\s+/, '');
       return clean === target || (clean === 'ANX' && target === 'THE ANNEX') || (clean === 'THE ANNEX' && target === 'ANX');
     }) || null;
-  }, [snapshot, selectedSiteCode]);
+  }, [branchSites, selectedSiteCode]);
 
   // Filtered part aggregations for the currently viewed site based on branchFilterQuery
   const displayedPartAggregations = useMemo(() => {
@@ -1095,9 +1110,9 @@ export default function FixablyInventoryDashboard({
 
   // User's assigned branch data from snapshot (used for PMG metrics scoping)
   const userSiteData = useMemo(() => {
-    if (!snapshot?.sites || !userSiteCodeClean) return null;
-    return snapshot.sites.find(s => isSiteMatchingUser(s)) || null;
-  }, [snapshot, userSiteCodeClean, isSiteMatchingUser]);
+    if (!branchSites.length || !userSiteCodeClean) return null;
+    return branchSites.find(s => isSiteMatchingUser(s)) || null;
+  }, [branchSites, userSiteCodeClean, isSiteMatchingUser]);
 
   // Metrics to display on the top summary cards:
   // Superadmin sees system-wide network metrics across all service sites.
@@ -1150,25 +1165,35 @@ export default function FixablyInventoryDashboard({
       };
     }
 
-    // Default: system-wide network analytics for Superadmins
-    const actualInvestigationCount = Array.isArray(snapshot?.items)
-      ? snapshot.items.filter(it => it.isInvestigation).length
-      : (snapshot?.investigationItems?.length ?? snapshot?.globalMetrics?.investigationCount ?? 0);
+    // Default: branch network analytics for Superadmins (strictly excluding Central DC Warehouse stock)
+    const totalUnits = branchItems.length;
+    const totalValue = branchItems.reduce((sum, it) => sum + (Number(it.totalValue ?? it.partValue) || 0), 0);
+    const uniquePartsSet = new Set(branchItems.map(it => String(it.partNumber || '').trim().toUpperCase()).filter(Boolean));
+    const deadCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.DEAD_STOCK).length;
+    const nonMovingCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.NON_MOVING).length;
+    const slowMovingCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.SLOW_MOVING).length;
+    const inStockCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.IN_STOCK).length;
+    const pct = (n) => (totalUnits > 0 ? ((n / totalUnits) * 100).toFixed(1) : '0.0');
 
     return {
       isScopedToBranch: false,
-      totalUnits: snapshot?.globalMetrics?.totalUnits || 0,
-      totalValue: snapshot?.globalMetrics?.totalValue || 0,
-      uniqueParts: snapshot?.globalMetrics?.uniqueParts || 0,
-      sitesCount: snapshot?.globalMetrics?.sitesCount || 0,
-      investigationCount: actualInvestigationCount,
-      agingCounts: snapshot?.globalMetrics?.agingCounts || {},
-      deadStockPercent: snapshot?.globalMetrics?.deadStockPercent || '0.0',
-      nonMovingPercent: snapshot?.globalMetrics?.nonMovingPercent || '0.0',
-      slowMovingPercent: snapshot?.globalMetrics?.slowMovingPercent || '0.0',
-      inStockPercent: snapshot?.globalMetrics?.inStockPercent || '0.0'
+      totalUnits,
+      totalValue,
+      uniqueParts: uniquePartsSet.size,
+      sitesCount: branchSites.length,
+      investigationCount: branchInvestigationItems.length,
+      agingCounts: {
+        [AGING_BRACKETS.DEAD_STOCK]: deadCount,
+        [AGING_BRACKETS.NON_MOVING]: nonMovingCount,
+        [AGING_BRACKETS.SLOW_MOVING]: slowMovingCount,
+        [AGING_BRACKETS.IN_STOCK]: inStockCount
+      },
+      deadStockPercent: pct(deadCount),
+      nonMovingPercent: pct(nonMovingCount),
+      slowMovingPercent: pct(slowMovingCount),
+      inStockPercent: pct(inStockCount)
     };
-  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, snapshot]);
+  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, branchItems, branchSites, branchInvestigationItems]);
 
   // Auto-switch to part aggregations or all stock if a PMG user views another site
   useEffect(() => {
@@ -1193,23 +1218,16 @@ export default function FixablyInventoryDashboard({
     }));
   }, [currentSiteData, canViewCurrentSiteSerials]);
 
-  // Available Sites grouped by region (cleanly separating Central DC from Metro Manila & Provincial Service Branches)
-  const { metroManilaSitesList, provincialSitesList, centralDcSitesList } = useMemo(() => {
-    if (!snapshot?.sites) return { metroManilaSitesList: [], provincialSitesList: [], centralDcSitesList: [] };
+  // Available Branch Sites grouped by region (Metro Manila & Provincial Service Branches only — Central DC excluded)
+  const { metroManilaSitesList, provincialSitesList } = useMemo(() => {
+    if (!branchSites.length) return { metroManilaSitesList: [], provincialSitesList: [] };
 
     const provCodes = new Set(['ABR', 'CDO', 'CEB', 'COT', 'CBO', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM']);
 
     const mm = [];
     const prov = [];
-    const dc = [];
 
-    snapshot.sites.forEach(s => {
-      if (isFixablyDcSite(s)) {
-        if (isSuperadmin) {
-          dc.push(s);
-        }
-        return;
-      }
+    branchSites.forEach(s => {
       const clean = s.siteCode.toUpperCase().replace(/^(ASP|APP)\s+/, '');
       if (provCodes.has(clean)) {
         prov.push(s);
@@ -1218,8 +1236,8 @@ export default function FixablyInventoryDashboard({
       }
     });
 
-    return { metroManilaSitesList: mm, provincialSitesList: prov, centralDcSitesList: dc };
-  }, [snapshot, isSuperadmin]);
+    return { metroManilaSitesList: mm, provincialSitesList: prov };
+  }, [branchSites]);
 
   // Copy helper
   const handleCopy = (text, label) => {
@@ -1230,13 +1248,12 @@ export default function FixablyInventoryDashboard({
     setTimeout(() => setCopiedSerial(null), 2000);
   };
 
-  // 6. Cross-Site Part Number Search Computations
-  // Catalog of all unique active part numbers across the network with total units & stocking site counts
+  // 6. Cross-Site Part Number Search Computations (Branch sites only — Central DC excluded)
+  // Catalog of all unique active part numbers across service branches with total units & stocking site counts
   const activePartCatalog = useMemo(() => {
     const map = new Map();
-    // Gather from snapshot.items (Fixably ground truth)
-    if (Array.isArray(snapshot?.items)) {
-      snapshot.items.forEach(it => {
+    // Gather from branchItems (Fixably branch ground truth, excluding Central DC)
+    branchItems.forEach(it => {
         const pn = String(it.partNumber || '').trim();
         if (!pn) return;
         const cleanPn = pn.toUpperCase();
@@ -1256,7 +1273,6 @@ export default function FixablyInventoryDashboard({
           entry.description = it.description || it.partDescription;
         }
       });
-    }
 
     // Also incorporate active parts list from props/context
     const partsArray = parts?.length > 0 ? parts : _parts;
@@ -1290,13 +1306,12 @@ export default function FixablyInventoryDashboard({
         if (b.totalUnits !== a.totalUnits) return b.totalUnits - a.totalUnits;
         return a.partNumber.localeCompare(b.partNumber);
       });
-  }, [snapshot, parts, _parts]);
+  }, [branchItems, parts, _parts]);
 
-  // Total serialized units in the snapshot
+  // Total serialized units across branch sites (Central DC excluded)
   const totalSerializedUnits = useMemo(() => {
-    if (!Array.isArray(snapshot?.items)) return 0;
-    return snapshot.items.filter(it => it.serialNumber && !it.serialNumber.startsWith('Non-serialized')).length;
-  }, [snapshot]);
+    return branchItems.filter(it => it.serialNumber && !it.serialNumber.startsWith('Non-serialized')).length;
+  }, [branchItems]);
 
   // Autocomplete matching serial numbers based on user search input
   const matchingSerials = useMemo(() => {
@@ -1305,12 +1320,12 @@ export default function FixablyInventoryDashboard({
     const q = raw.toUpperCase();
     const qClean = q.replace(/[^A-Z0-9]/g, '');
 
-    if (!Array.isArray(snapshot?.items)) return [];
+    if (branchItems.length === 0) return [];
 
     const matches = [];
     const seen = new Set();
 
-    for (const it of snapshot.items) {
+    for (const it of branchItems) {
       const sn = String(it.serialNumber || it.serial_number || '').trim();
       if (!sn || sn.startsWith('Non-serialized')) continue;
       const snClean = sn.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -1365,7 +1380,7 @@ export default function FixablyInventoryDashboard({
     });
 
     return matches;
-  }, [snapshot, partSearchInput, formatConsumedOrderLabel]);
+  }, [branchItems, snapshot, partSearchInput, formatConsumedOrderLabel]);
 
   // Autocomplete filtered list based on user search input
   const filteredPartCatalog = useMemo(() => {
@@ -1389,9 +1404,9 @@ export default function FixablyInventoryDashboard({
     if (!query || query.length < 3) return null;
     const queryClean = query.replace(/[^A-Z0-9]/g, '');
 
-    if (!Array.isArray(snapshot?.items)) return null;
+    if (branchItems.length === 0) return null;
 
-    const exact = snapshot.items.find(it => {
+    const exact = branchItems.find(it => {
       const sn = String(it.serialNumber || it.serial_number || '').trim().toUpperCase();
       const snClean = sn.replace(/[^A-Z0-9]/g, '');
       return sn === query || (queryClean && snClean === queryClean);
@@ -1425,31 +1440,28 @@ export default function FixablyInventoryDashboard({
     }
 
     return null;
-  }, [selectedSerialUnit, partSearchQuery, partSearchInput, snapshot, formatConsumedOrderLabel]);
+  }, [selectedSerialUnit, partSearchQuery, partSearchInput, branchItems, snapshot, formatConsumedOrderLabel]);
 
-  // Available stock per site for the currently searched part number or located serial
+  // Available stock per site for the currently searched part number or located serial (Branch sites only — Central DC excluded)
   const partStockBySite = useMemo(() => {
     const query = String(partSearchQuery || '').trim().toUpperCase();
     if (!query) return null;
 
     // If query matches a serial or if serial was located, resolve to its part number
-    const matchedSerial = locatedSerialUnit || (Array.isArray(snapshot?.items)
-      ? snapshot.items.find(it => {
-          const sn = String(it.serialNumber || it.serial_number || '').trim().toUpperCase();
-          const clean = sn.replace(/[^A-Z0-9]/g, '');
-          const qClean = query.replace(/[^A-Z0-9]/g, '');
-          return sn === query || (qClean && clean === qClean);
-        })
-      : null);
+    const matchedSerial = locatedSerialUnit || branchItems.find(it => {
+      const sn = String(it.serialNumber || it.serial_number || '').trim().toUpperCase();
+      const clean = sn.replace(/[^A-Z0-9]/g, '');
+      const qClean = query.replace(/[^A-Z0-9]/g, '');
+      return sn === query || (qClean && clean === qClean);
+    }) || null;
 
     const targetPartQuery = matchedSerial ? String(matchedSerial.partNumber || '').trim().toUpperCase() : query;
     const queryClean = targetPartQuery.replace(/[^A-Z0-9]/g, '');
 
     const provCodes = new Set(['ABR', 'CDO', 'CEB', 'COT', 'CBO', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM']);
 
-    // Find all matching items across all sites (excluding Central DC for PMG branch users)
-    const matchingItems = (snapshot?.items || []).filter(it => {
-      if (!isSuperadmin && isFixablyDcSite(it)) return false;
+    // Find all matching items across branch sites (Central DC Warehouse is strictly excluded)
+    const matchingItems = branchItems.filter(it => {
       const itPn = String(it.partNumber || '').trim().toUpperCase();
       const itPnClean = itPn.replace(/[^A-Z0-9]/g, '');
       return itPn === targetPartQuery || (queryClean && itPnClean === queryClean);
@@ -1471,7 +1483,7 @@ export default function FixablyInventoryDashboard({
       const cleanSiteCode = rawSiteCode.toUpperCase().replace(/^(ASP|APP)\s+/, '');
 
       if (!siteStockMap.has(cleanSiteCode)) {
-        const siteObj = (snapshot?.sites || []).find(s => {
+        const siteObj = branchSites.find(s => {
           const sc = String(s.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
           return sc === cleanSiteCode ||
             (cleanSiteCode === 'VER' && sc === 'VN') ||
@@ -1485,17 +1497,14 @@ export default function FixablyInventoryDashboard({
             (cleanSiteCode === 'COT' && sc === 'CBO');
         });
 
-        const isDcItem = isFixablyDcSite(it);
-        const isProv = !isDcItem && (provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: it.siteName }));
-        const resolvedSiteName = isDcItem
-          ? 'Central DC Warehouse (DC-MDC)'
-          : resolveCanonicalSiteName(cleanSiteCode, siteObj?.siteName || siteObj?.name || it.siteName || `Service Branch ${cleanSiteCode}`);
+        const isProv = provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: it.siteName });
+        const resolvedSiteName = resolveCanonicalSiteName(cleanSiteCode, siteObj?.siteName || siteObj?.name || it.siteName || `Service Branch ${cleanSiteCode}`);
 
         siteStockMap.set(cleanSiteCode, {
           siteCode: it.siteCode || cleanSiteCode,
           cleanCode: cleanSiteCode,
           siteName: resolvedSiteName,
-          region: isDcItem ? 'central_dc' : (isProv ? 'provincial' : 'metro_manila'),
+          region: isProv ? 'provincial' : 'metro_manila',
           totalUnits: 0,
           dcStockUnits: 0,
           mspiOwnedUnits: 0,
@@ -1532,7 +1541,7 @@ export default function FixablyInventoryDashboard({
       sitesWithStock,
       locatedSerial: matchedSerial
     };
-  }, [partSearchQuery, snapshot, sites, activePartCatalog, locatedSerialUnit, isSuperadmin]);
+  }, [partSearchQuery, branchItems, branchSites, sites, activePartCatalog, locatedSerialUnit]);
 
   const handleSelectSerial = useCallback((unit) => {
     if (!unit) return;
@@ -1543,7 +1552,7 @@ export default function FixablyInventoryDashboard({
 
     // Auto-navigate to the branch site
     const cleanSiteCode = String(unit.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
-    const siteObj = (snapshot?.sites || []).find(s => {
+    const siteObj = branchSites.find(s => {
       const sc = String(s.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
       return sc === cleanSiteCode;
     }) || (sites || []).find(s => {
@@ -1552,10 +1561,9 @@ export default function FixablyInventoryDashboard({
     });
 
     const provCodes = new Set(['ABR', 'CDO', 'CEB', 'COT', 'CBO', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM']);
-    const isDcUnit = isFixablyDcSite(unit);
-    const isProv = !isDcUnit && (provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: unit.siteName }));
+    const isProv = provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: unit.siteName });
 
-    setSelectedRegion(isDcUnit ? 'central_dc' : (isProv ? 'provincial' : 'metro_manila'));
+    setSelectedRegion(isProv ? 'provincial' : 'metro_manila');
     setSelectedSiteCode(cleanSiteCode);
     setSegmentedTab('part_aggregations');
     setExpandedPartPn(unit.partNumber);
@@ -1567,7 +1575,7 @@ export default function FixablyInventoryDashboard({
       const el = document.getElementById(`serial-chip-${unit.serialNumber}`) || document.getElementById('branch-stock-section');
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 150);
-  }, [snapshot?.sites, sites, showToast]);
+  }, [branchSites, sites, showToast]);
 
   const handleSelectSiteFromSearch = useCallback((site) => {
     if (!site) return;
@@ -1686,8 +1694,8 @@ export default function FixablyInventoryDashboard({
                       <span style={{ color: '#cbd5e1' }}>•</span>
                       <span style={{ color: '#0f172a', fontWeight: 600 }}>
                         {(!isSuperadmin && isPmgUser)
-                          ? `${displayMetrics.totalUnits.toLocaleString()} Branch Units (${(snapshot.globalMetrics?.totalUnits || snapshot.items?.length || 0).toLocaleString()} Network)`
-                          : `${(snapshot.globalMetrics?.totalUnits || snapshot.items?.length || 0).toLocaleString()} Units across ${snapshot.sites?.length || 0} Service Points`}
+                          ? `${displayMetrics.totalUnits.toLocaleString()} Branch Units (${branchItems.length.toLocaleString()} Network)`
+                          : `${branchItems.length.toLocaleString()} Units across ${branchSites.length} Service Points`}
                       </span>
                     </>
                   ) : (
@@ -1713,7 +1721,7 @@ export default function FixablyInventoryDashboard({
                 {snapshot && (
                   <button
                     type="button"
-                    onClick={() => exportDeadStockToExcel(snapshot.items, 'NETWORK')}
+                    onClick={() => exportDeadStockToExcel(branchItems, 'NETWORK')}
                     style={{
                       height: '36px',
                       padding: '0 14px',
@@ -1737,10 +1745,10 @@ export default function FixablyInventoryDashboard({
                   </button>
                 )}
 
-                {snapshot && snapshot.investigationItems?.length > 0 && (
+                {snapshot && branchInvestigationItems.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => exportInvestigationToExcel(snapshot.investigationItems, 'NETWORK')}
+                    onClick={() => exportInvestigationToExcel(branchInvestigationItems, 'NETWORK')}
                     style={{
                       height: '36px',
                       padding: '0 14px',
@@ -1759,7 +1767,7 @@ export default function FixablyInventoryDashboard({
                     title="Export flagged investigation items (closed GSX repairs) to Excel"
                   >
                     <ShieldAlert size={14} color="#e11d48" />
-                    <span>Export Flagged ({snapshot.investigationItems.length})</span>
+                    <span>Export Flagged ({branchInvestigationItems.length})</span>
                   </button>
                 )}
               </div>
@@ -2372,7 +2380,7 @@ export default function FixablyInventoryDashboard({
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                 <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                  Showing <strong style={{ color: '#0f172a', fontWeight: 800 }}>{filteredMasterItems.length.toLocaleString()}</strong> of {(snapshot?.items?.length || 0).toLocaleString()} units
+                  Showing <strong style={{ color: '#0f172a', fontWeight: 800 }}>{filteredMasterItems.length.toLocaleString()}</strong> of {branchItems.length.toLocaleString()} units
                 </div>
 
                 {(masterSearch || siteFilter !== 'ALL' || agingFilter !== 'ALL' || classificationFilter !== 'ALL' || investigationFilter !== 'ALL' || transferFilter !== 'ALL') && (
@@ -2428,8 +2436,8 @@ export default function FixablyInventoryDashboard({
                   value={siteFilter}
                   onChange={(e) => setSiteFilter(e.target.value)}
                 >
-                  <option value="ALL">All Branches ({snapshot?.sites?.length || 0})</option>
-                  {snapshot?.sites?.map(s => (
+                  <option value="ALL">All Branches ({branchSites.length})</option>
+                  {branchSites.map(s => (
                     <option key={s.siteCode} value={s.siteCode}>
                       {s.siteCode} ({s.totalUnits})
                     </option>
@@ -4301,42 +4309,6 @@ export default function FixablyInventoryDashboard({
                   {provincialSitesList.reduce((acc, s) => acc + s.totalUnits, 0).toLocaleString()} units
                 </span>
               </button>
-
-              {isSuperadmin && centralDcSitesList.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedRegion('central_dc');
-                    setSelectedSiteCode('DC');
-                  }}
-                  style={{
-                    flex: 1,
-                    minWidth: '220px',
-                    padding: '11px 18px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    background: selectedRegion === 'central_dc' ? 'linear-gradient(135deg, #4f46e5 0%, #3730a3 100%)' : '#f8fafc',
-                    color: selectedRegion === 'central_dc' ? '#ffffff' : '#1e293b',
-                    boxShadow: selectedRegion === 'central_dc' ? '0 4px 10px rgba(79, 70, 229, 0.25)' : 'none',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Boxes size={18} color={selectedRegion === 'central_dc' ? '#ffffff' : '#4f46e5'} />
-                    <div style={{ textAlign: 'left' }}>
-                      <div style={{ fontWeight: 800, fontSize: '13.5px' }}>Central DC Warehouse</div>
-                      <div style={{ fontSize: '11.5px', opacity: 0.9 }}>DC-MDC On-Hand Stock Pool</div>
-                    </div>
-                  </div>
-                  <span style={{ background: selectedRegion === 'central_dc' ? 'rgba(255, 255, 255, 0.25)' : '#e0e7ff', color: selectedRegion === 'central_dc' ? '#ffffff' : '#3730a3', padding: '3px 10px', borderRadius: '999px', fontSize: '11.5px', fontWeight: 800 }}>
-                    {centralDcSitesList.reduce((acc, s) => acc + s.totalUnits, 0).toLocaleString()} units
-                  </span>
-                </button>
-              )}
             </div>
 
             {/* Individual Branch Selector Chips with Crisp Contrast */}
@@ -4346,7 +4318,7 @@ export default function FixablyInventoryDashboard({
               </div>
               
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                {(selectedRegion === 'central_dc' ? centralDcSitesList : selectedRegion === 'provincial' ? provincialSitesList : metroManilaSitesList).map(site => {
+                {(selectedRegion === 'provincial' ? provincialSitesList : metroManilaSitesList).map(site => {
                   const cleanCode = site.siteCode.replace(/^(ASP|APP)\s+/, '');
                   const isSelected = Boolean(selectedSiteCode && selectedSiteCode.toUpperCase() === cleanCode.toUpperCase());
                   const isSiteAssignedToUser = isSiteMatchingUser(site);
