@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppContext';
 import { generateAuditTrailPDF } from '../utils/pdfGenerator';
@@ -7,6 +7,7 @@ import { formatTo12HourTime, formatTo12HourDateTime } from '../utils/dateUtils';
 import { formatAuditEntityDisplay } from '../utils/appContextHelpers';
 import { resolveSiteBranchCode } from '../utils/shipmentHelpers';
 import SerialDossierModal from './SerialDossierModal';
+import './AuditTrail.css';
 import {
   History,
   Search,
@@ -29,7 +30,8 @@ import {
   UserCheck,
   ChevronLeft,
   ChevronRight,
-  Printer,
+  ChevronDown,
+  MoreVertical,
   MapPin,
   ExternalLink,
   Clock,
@@ -90,6 +92,34 @@ export default function AuditTrail() {
   // Modals & Async state
   const [showPurgeModal, setShowPurgeModal] = useState(false);
   const [isPurging, setIsPurging] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showAdminMenu, setShowAdminMenu] = useState(false);
+  const exportMenuRef = useRef(null);
+  const adminMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!showExportMenu && !showAdminMenu) return;
+    const handleOutsideClick = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+        setShowExportMenu(false);
+      }
+      if (adminMenuRef.current && !adminMenuRef.current.contains(e.target)) {
+        setShowAdminMenu(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setShowExportMenu(false);
+        setShowAdminMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showExportMenu, showAdminMenu]);
 
   // ── Helpers & Badge Metadata ────────────────────────────────────────────────
   const getActionDisplayMeta = (action, category) => {
@@ -1408,635 +1438,553 @@ export default function AuditTrail() {
     }
   };
 
+  // Single-pass category counts for the Master Activity Log filter dropdown
+  const masterCategoryCounts = useMemo(() => {
+    const counts = {
+      ALL: allMasterEvents.length,
+      REQUISITION: 0,
+      LOGISTICS: 0,
+      CONSUMPTION: 0,
+      INVENTORY: 0,
+      HARDWARE_SCAN: 0,
+      DATA_IMPORT: 0,
+      SECURITY_SESSION: 0,
+      DELETION: 0
+    };
+    for (let i = 0; i < allMasterEvents.length; i++) {
+      const cat = allMasterEvents[i]?.category;
+      if (cat && counts[cat] !== undefined) {
+        counts[cat] += 1;
+      }
+    }
+    return counts;
+  }, [allMasterEvents]);
+
+  const masterCategoryLabels = {
+    ALL: 'All Categories',
+    REQUISITION: 'Requisitions',
+    LOGISTICS: 'Logistics & Shipments',
+    CONSUMPTION: 'Repairs & Parts Used',
+    INVENTORY: 'Stock & Intake',
+    HARDWARE_SCAN: 'Barcode Scans',
+    DATA_IMPORT: 'Master Imports',
+    SECURITY_SESSION: 'Security & Sessions',
+    DELETION: 'Deletions & Purges'
+  };
+
+  const activeTabExportLabel = {
+    master: 'Activity Log',
+    report: 'Executive Report',
+    uploads: 'File Ingestion',
+    deletions: 'Deletions & Purge',
+    serial_tracer: 'Serial Trace',
+    scan_logs: 'Scanner Logs',
+    session_activity: 'Session Logs'
+  }[auditTab] || 'Current View';
+
+  const handleExportActiveTabXLSX = () => {
+    setShowExportMenu(false);
+    if (auditTab === 'master') return handleExportMasterXLSX();
+    if (auditTab === 'uploads') return handleExportUploadsXLSX();
+    if (auditTab === 'deletions') return handleExportDeletionsXLSX();
+    if (auditTab === 'scan_logs') return handleExportScanLogsXLSX();
+    if (auditTab === 'session_activity') return handleExportSessionLogsXLSX();
+    if (auditTab === 'serial_tracer') return handleExportSerialTracerXLSX();
+    return handleExportAllAuditsXLSX();
+  };
+
+  const hasActiveMasterFilters =
+    masterCategoryFilter !== 'ALL' ||
+    masterRoleFilter !== 'ALL' ||
+    masterSiteFilter !== 'ALL' ||
+    masterDateFilter !== 'ALL' ||
+    masterSearch.trim() !== '';
+
+  const resetMasterFilters = () => {
+    setMasterCategoryFilter('ALL');
+    setMasterRoleFilter('ALL');
+    setMasterSiteFilter('ALL');
+    setMasterDateFilter('ALL');
+    setMasterSearch('');
+    setMasterPage(1);
+  };
+
   return (
-    <div className="audit-view" style={{ maxWidth: '100%', margin: '0 auto', paddingBottom: '30px' }}>
-      {/* ── Top Header & KPI Banner Card ────────────────────────────────────────── */}
-      <div className="card" style={{ marginBottom: '16px', padding: '18px 22px', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', padding: '10px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 8px rgba(2,132,199,0.3)' }}>
-              <ShieldCheck size={26} />
+    <div className="audit-view">
+      {/* ── Unified Header, Interactive KPI Strip & Underline Tab Navigation ──── */}
+      <div className="audit-shell">
+        <div className="audit-header-bar">
+          <div className="audit-title-group">
+            <div className="audit-title-icon">
+              <ShieldCheck size={20} />
             </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h2 style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: 0 }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="audit-title-row">
+                <h2 className="audit-title">
                   Serialized Lifecycle &amp; Traceability Audit System
                 </h2>
-                <span
-                  style={{
-                    background: '#ecfdf5',
-                    color: '#059669',
-                    border: '1px solid #a7f3d0',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '2px 8px',
-                    borderRadius: '12px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}
-                >
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-                  Live Traceability Active
+                <span className="audit-live-pill">
+                  <span className="audit-live-dot" />
+                  Live
                 </span>
               </div>
-              <p style={{ fontSize: '12.5px', color: '#64748b', margin: '3px 0 0' }}>
-                Enterprise custody chain, masterlist ingestion history, hardware scanner events, and immutable deletion audit records.
+              <p className="audit-subtitle">
+                Custody chain, masterlist ingestion, barcode scans, and immutable audit logs.
               </p>
             </div>
           </div>
 
-          {/* Action Tools in Header */}
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {/* Grouped Action Controls: Sync | Export ▾ | Admin ⋮ */}
+          <div className="audit-header-actions">
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="audit-action-btn"
               onClick={() => autoRefreshData && autoRefreshData({ force: true, silent: false, reason: 'AuditTrail manual refresh', tables: ['saved_records'] })}
               disabled={isAutoRefreshing}
               title="Force reload latest audit logs from Supabase cloud database"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, padding: '6px 12px', borderRadius: '6px' }}
             >
               <RefreshCw size={13} className={isAutoRefreshing ? 'spin-animation' : ''} />
               <span>{isAutoRefreshing ? 'Syncing...' : 'Sync Cloud'}</span>
             </button>
 
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleExportAllAuditsXLSX}
-              title="Export complete 3-sheet audit archive (.xlsx)"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, padding: '6px 12px', borderRadius: '6px', color: '#047857' }}
-            >
-              <FileSpreadsheet size={14} color="#059669" />
-              <span>Export Full XLSX</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => handleExportPDF(auditTab)}
-              title="Export active audit view as official branded PDF report"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, padding: '6px 12px', borderRadius: '6px', color: '#dc2626' }}
-            >
-              <FileText size={14} color="#dc2626" />
-              <span>Export PDF Report</span>
-            </button>
-
-            {/* Superadmin Delete All Audits Trigger */}
-            {isSuperadmin && (
+            {/* Consolidated Export Dropdown */}
+            <div className="audit-menu-wrap" ref={exportMenuRef}>
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setShowPurgeModal(true)}
-                title="Superadmin authority: Delete all audit logs across system and cloud database"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontWeight: 700,
-                  padding: '6px 12px',
-                  borderRadius: '6px',
-                  background: '#fef2f2',
-                  color: '#b91c1c',
-                  border: '1px solid #fecaca',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
+                className="audit-action-btn audit-action-btn--primary"
+                onClick={() => {
+                  setShowExportMenu(prev => !prev);
+                  setShowAdminMenu(false);
                 }}
+                aria-expanded={showExportMenu}
+                aria-haspopup="menu"
               >
-                <Trash2 size={13} color="#b91c1c" />
-                <span>Delete All Audits</span>
+                <Download size={13} />
+                <span>Export</span>
+                <ChevronDown size={13} style={{ opacity: 0.85 }} />
               </button>
+
+              {showExportMenu && (
+                <div className="audit-dropdown-menu" role="menu">
+                  <div className="audit-dropdown-section-label">
+                    Current View ({activeTabExportLabel})
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="audit-dropdown-item"
+                    onClick={handleExportActiveTabXLSX}
+                  >
+                    <FileSpreadsheet size={15} color="#059669" style={{ flexShrink: 0 }} />
+                    <span className="audit-dropdown-item-text">
+                      <span>Export {activeTabExportLabel} (.xlsx)</span>
+                      <span className="audit-dropdown-item-sub">Spreadsheet for active tab &amp; filters</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="audit-dropdown-item"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      handleExportPDF(auditTab);
+                    }}
+                  >
+                    <FileText size={15} color="#dc2626" style={{ flexShrink: 0 }} />
+                    <span className="audit-dropdown-item-text">
+                      <span>Export {activeTabExportLabel} (PDF)</span>
+                      <span className="audit-dropdown-item-sub">Official printable branded PDF report</span>
+                    </span>
+                  </button>
+
+                  <div className="audit-dropdown-divider" />
+                  <div className="audit-dropdown-section-label">Complete Archive</div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="audit-dropdown-item"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      handleExportAllAuditsXLSX();
+                    }}
+                  >
+                    <Layers size={15} color="#0284c7" style={{ flexShrink: 0 }} />
+                    <span className="audit-dropdown-item-text">
+                      <span>Full Multi-Sheet Archive (.xlsx)</span>
+                      <span className="audit-dropdown-item-sub">All audit streams in one workbook</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Superadmin Overflow Menu (keeps destructive purge safe from accidental clicks) */}
+            {isSuperadmin && (
+              <div className="audit-menu-wrap" ref={adminMenuRef}>
+                <button
+                  type="button"
+                  className="audit-action-btn audit-action-btn--icon"
+                  onClick={() => {
+                    setShowAdminMenu(prev => !prev);
+                    setShowExportMenu(false);
+                  }}
+                  title="Admin actions"
+                  aria-label="Admin actions"
+                  aria-expanded={showAdminMenu}
+                  aria-haspopup="menu"
+                >
+                  <MoreVertical size={15} />
+                </button>
+
+                {showAdminMenu && (
+                  <div className="audit-dropdown-menu" role="menu">
+                    <div className="audit-dropdown-section-label">Superadmin Danger Zone</div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="audit-dropdown-item audit-dropdown-item--danger"
+                      onClick={() => {
+                        setShowAdminMenu(false);
+                        setShowPurgeModal(true);
+                      }}
+                    >
+                      <Trash2 size={15} style={{ flexShrink: 0 }} />
+                      <span className="audit-dropdown-item-text">
+                        <span>Delete All Audits</span>
+                        <span className="audit-dropdown-item-sub">Permanently purge local &amp; cloud logs</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
 
-        {/* ── 4 Executive Enterprise KPI Metric Cards ───────────────────────────── */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginTop: '16px' }}>
-          {/* KPI 1: Total Universal Audit Events */}
-          <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#e0f2fe', color: '#0284c7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <ShieldCheck size={20} />
-            </div>
-            <div>
-              <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Total Audit Events</div>
-              <div className="font-mono" style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                {reportMetrics.totalSystemEvents.toLocaleString()} Verified Events
-              </div>
-              <div style={{ fontSize: '10.5px', color: '#0284c7', fontWeight: 600 }}>Across all roles &amp; branches</div>
-            </div>
-          </div>
-
-          {/* KPI 2: PMG & Branch Operations */}
-          <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#dcfce7', color: '#15803d', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <ClipboardList size={20} />
-            </div>
-            <div>
-              <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>PMG &amp; Branch Actions</div>
-              <div className="font-mono" style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                {reportMetrics.totalPmgEvents.toLocaleString()} Activities
-              </div>
-              <div style={{ fontSize: '10.5px', color: '#15803d', fontWeight: 600 }}>Requisitions &amp; repair usage</div>
-            </div>
-          </div>
-
-          {/* KPI 3: Outbound Logistics & Dispatches */}
-          <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#f5f3ff', color: '#7c3aed', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Truck size={20} />
-            </div>
-            <div>
-              <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Logistics &amp; Shipments</div>
-              <div className="font-mono" style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                {reportMetrics.totalLogisticsEvents.toLocaleString()} Dispatches
-              </div>
-              <div style={{ fontSize: '10.5px', color: '#7c3aed', fontWeight: 600 }}>Courier manifests &amp; dispatches</div>
-            </div>
-          </div>
-
-          {/* KPI 4: Hardware Scans & Serial Lifecycles */}
-          <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#fef3c7', color: '#b45309', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <History size={20} />
-            </div>
-            <div>
-              <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Hardware Scans &amp; Trace</div>
-              <div className="font-mono" style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                {reportMetrics.totalScansAndSerials.toLocaleString()} Scans &amp; Trace
-              </div>
-              <div style={{ fontSize: '10.5px', color: '#b45309', fontWeight: 600 }}>Realtime barcode stream</div>
-            </div>
-          </div>
-        </div>
-
-        {/* ── Sub-Tabs Segmented Ribbon ────────────────────────────────────────── */}
-        <div
-          style={{
-            background: '#f1f5f9',
-            padding: '4px',
-            borderRadius: '10px',
-            border: '1px solid #e2e8f0',
-            display: 'flex',
-            gap: '4px',
-            alignItems: 'center',
-            marginTop: '16px',
-            overflowX: 'auto'
-          }}
-        >
-          {/* Tab 1: Master Activity Log (Flagship) */}
+        {/* ── 4 Compact Interactive KPI Cards ────────────────────────────────── */}
+        <div className="audit-kpi-strip">
           <button
             type="button"
-            onClick={() => { setAuditTab('master'); setMasterPage(1); }}
-            style={{
-              background: auditTab === 'master' ? 'linear-gradient(135deg, #0f172a 0%, #334155 100%)' : 'transparent',
-              color: auditTab === 'master' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'master' ? 700 : 600,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'master' ? '0 2px 6px rgba(15,23,42,0.3)' : 'none'
+            className={`audit-kpi-card ${auditTab === 'master' && masterCategoryFilter === 'ALL' ? 'audit-kpi-card--active' : ''}`}
+            onClick={() => {
+              setAuditTab('master');
+              setMasterCategoryFilter('ALL');
+              setMasterPage(1);
             }}
+            title="View all verified audit events"
+          >
+            <div className="audit-kpi-icon" style={{ background: '#e0f2fe', color: '#0284c7' }}>
+              <ShieldCheck size={17} />
+            </div>
+            <div className="audit-kpi-meta">
+              <div className="audit-kpi-label">Total Audit Events</div>
+              <div className="audit-kpi-value-row">
+                <span className="audit-kpi-value font-mono">{reportMetrics.totalSystemEvents.toLocaleString()}</span>
+                <span className="audit-kpi-sub" style={{ color: '#0284c7' }}>All roles &amp; sites</span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`audit-kpi-card ${auditTab === 'master' && masterCategoryFilter === 'CONSUMPTION' ? 'audit-kpi-card--active' : ''}`}
+            onClick={() => {
+              setAuditTab('master');
+              setMasterCategoryFilter('CONSUMPTION');
+              setMasterPage(1);
+            }}
+            title="Filter by PMG & branch repair usage activities"
+          >
+            <div className="audit-kpi-icon" style={{ background: '#dcfce7', color: '#15803d' }}>
+              <ClipboardList size={17} />
+            </div>
+            <div className="audit-kpi-meta">
+              <div className="audit-kpi-label">PMG &amp; Branch Actions</div>
+              <div className="audit-kpi-value-row">
+                <span className="audit-kpi-value font-mono">{reportMetrics.totalPmgEvents.toLocaleString()}</span>
+                <span className="audit-kpi-sub" style={{ color: '#15803d' }}>Requisitions &amp; repairs</span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`audit-kpi-card ${auditTab === 'master' && masterCategoryFilter === 'LOGISTICS' ? 'audit-kpi-card--active' : ''}`}
+            onClick={() => {
+              setAuditTab('master');
+              setMasterCategoryFilter('LOGISTICS');
+              setMasterPage(1);
+            }}
+            title="Filter by outbound logistics & shipments"
+          >
+            <div className="audit-kpi-icon" style={{ background: '#f5f3ff', color: '#7c3aed' }}>
+              <Truck size={17} />
+            </div>
+            <div className="audit-kpi-meta">
+              <div className="audit-kpi-label">Logistics &amp; Shipments</div>
+              <div className="audit-kpi-value-row">
+                <span className="audit-kpi-value font-mono">{reportMetrics.totalLogisticsEvents.toLocaleString()}</span>
+                <span className="audit-kpi-sub" style={{ color: '#7c3aed' }}>Manifests &amp; dispatches</span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`audit-kpi-card ${auditTab === 'scan_logs' ? 'audit-kpi-card--active' : ''}`}
+            onClick={() => setAuditTab('scan_logs')}
+            title="Open Barcode Scanner Event Logs"
+          >
+            <div className="audit-kpi-icon" style={{ background: '#fef3c7', color: '#b45309' }}>
+              <History size={17} />
+            </div>
+            <div className="audit-kpi-meta">
+              <div className="audit-kpi-label">Hardware Scans &amp; Trace</div>
+              <div className="audit-kpi-value-row">
+                <span className="audit-kpi-value font-mono">{reportMetrics.totalScansAndSerials.toLocaleString()}</span>
+                <span className="audit-kpi-sub" style={{ color: '#b45309' }}>Barcode stream</span>
+              </div>
+            </div>
+          </button>
+        </div>
+
+        {/* ── Clean Underline Tab Navigation (Core Views | Specialized Logs) ── */}
+        <div className="audit-tab-nav" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={auditTab === 'master'}
+            className={`audit-tab-btn ${auditTab === 'master' ? 'audit-tab-btn--active' : ''}`}
+            onClick={() => { setAuditTab('master'); setMasterPage(1); }}
           >
             <ClipboardList size={14} />
             <span>Master Activity Log</span>
-            <span
-              style={{
-                background: auditTab === 'master' ? 'rgba(255,255,255,0.2)' : '#e2e8f0',
-                color: auditTab === 'master' ? '#ffffff' : '#475569',
-                padding: '1px 6px',
-                borderRadius: '10px',
-                fontSize: '10px',
-                fontWeight: 700
-              }}
-            >
-              {allMasterEvents.length}
-            </span>
+            <span className="audit-tab-count">{allMasterEvents.length.toLocaleString()}</span>
           </button>
 
-          {/* Tab: Report Summary UI */}
           <button
             type="button"
+            role="tab"
+            aria-selected={auditTab === 'report'}
+            className={`audit-tab-btn ${auditTab === 'report' ? 'audit-tab-btn--active' : ''}`}
             onClick={() => setAuditTab('report')}
-            style={{
-              background: auditTab === 'report' ? 'linear-gradient(135deg, #0f172a 0%, #334155 100%)' : 'transparent',
-              color: auditTab === 'report' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'report' ? 700 : 600,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'report' ? '0 2px 6px rgba(15,23,42,0.3)' : 'none'
-            }}
           >
             <BarChart3 size={14} />
-            <span>Executive Audit Report</span>
-            <span
-              style={{
-                background: auditTab === 'report' ? 'rgba(255,255,255,0.2)' : '#e2e8f0',
-                color: auditTab === 'report' ? '#ffffff' : '#475569',
-                padding: '1px 6px',
-                borderRadius: '10px',
-                fontSize: '10px',
-                fontWeight: 700
-              }}
-            >
-              Summary
-            </span>
+            <span>Executive Report</span>
           </button>
 
-          {/* Tab: Uploads */}
           <button
             type="button"
-            onClick={() => setAuditTab('uploads')}
-            style={{
-              background: auditTab === 'uploads' ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)' : 'transparent',
-              color: auditTab === 'uploads' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'uploads' ? 700 : 500,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'uploads' ? '0 2px 6px rgba(2,132,199,0.25)' : 'none'
-            }}
-          >
-            <UploadCloud size={14} />
-            <span>Master File Ingestion</span>
-            <span
-              style={{
-                background: auditTab === 'uploads' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
-                color: auditTab === 'uploads' ? '#ffffff' : '#475569',
-                padding: '2px 7px',
-                borderRadius: '12px',
-                fontSize: '10.5px',
-                fontWeight: 700
-              }}
-            >
-              {uploadAuditLogs?.length || 0}
-            </span>
-          </button>
-
-          {/* Tab: Deletions */}
-          <button
-            type="button"
-            onClick={() => setAuditTab('deletions')}
-            style={{
-              background: auditTab === 'deletions' ? 'linear-gradient(135deg, #b91c1c 0%, #991b1b 100%)' : 'transparent',
-              color: auditTab === 'deletions' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'deletions' ? 700 : 500,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'deletions' ? '0 2px 6px rgba(185,28,28,0.25)' : 'none'
-            }}
-          >
-            <Trash2 size={14} />
-            <span>Data Deletions &amp; Purge</span>
-            <span
-              style={{
-                background: auditTab === 'deletions' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
-                color: auditTab === 'deletions' ? '#ffffff' : '#475569',
-                padding: '2px 7px',
-                borderRadius: '12px',
-                fontSize: '10.5px',
-                fontWeight: 700
-              }}
-            >
-              {deletionAuditLogs?.length || 0}
-            </span>
-          </button>
-
-          {/* Tab: Serial Tracer */}
-          <button
-            type="button"
+            role="tab"
+            aria-selected={auditTab === 'serial_tracer'}
+            className={`audit-tab-btn ${auditTab === 'serial_tracer' ? 'audit-tab-btn--active' : ''}`}
             onClick={() => setAuditTab('serial_tracer')}
-            style={{
-              background: auditTab === 'serial_tracer' ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)' : 'transparent',
-              color: auditTab === 'serial_tracer' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'serial_tracer' ? 700 : 500,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'serial_tracer' ? '0 2px 6px rgba(2,132,199,0.25)' : 'none'
-            }}
           >
             <Box size={14} />
-            <span>Serialized Part Custody Tracer</span>
+            <span>Serial Tracer</span>
           </button>
 
-          {/* Tab: Scanner Logs */}
+          <span className="audit-tab-divider" aria-hidden="true" />
+
           <button
             type="button"
+            role="tab"
+            aria-selected={auditTab === 'uploads'}
+            className={`audit-tab-btn ${auditTab === 'uploads' ? 'audit-tab-btn--active' : ''}`}
+            onClick={() => setAuditTab('uploads')}
+          >
+            <UploadCloud size={14} />
+            <span>File Ingestion</span>
+            <span className="audit-tab-count">{uploadAuditLogs?.length || 0}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={auditTab === 'deletions'}
+            className={`audit-tab-btn audit-tab-btn--danger ${auditTab === 'deletions' ? 'audit-tab-btn--active' : ''}`}
+            onClick={() => setAuditTab('deletions')}
+          >
+            <Trash2 size={14} />
+            <span>Deletions &amp; Purge</span>
+            <span className="audit-tab-count">{deletionAuditLogs?.length || 0}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={auditTab === 'scan_logs'}
+            className={`audit-tab-btn ${auditTab === 'scan_logs' ? 'audit-tab-btn--active' : ''}`}
             onClick={() => setAuditTab('scan_logs')}
-            style={{
-              background: auditTab === 'scan_logs' ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)' : 'transparent',
-              color: auditTab === 'scan_logs' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'scan_logs' ? 700 : 500,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'scan_logs' ? '0 2px 6px rgba(2,132,199,0.25)' : 'none'
-            }}
           >
             <History size={14} />
-            <span>Barcode Scanner Event Logs</span>
-            <span
-              style={{
-                background: auditTab === 'scan_logs' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
-                color: auditTab === 'scan_logs' ? '#ffffff' : '#475569',
-                padding: '2px 7px',
-                borderRadius: '12px',
-                fontSize: '10.5px',
-                fontWeight: 700
-              }}
-            >
-              {scanLogs?.length || 0}
-            </span>
+            <span>Scanner Logs</span>
+            <span className="audit-tab-count">{scanLogs?.length || 0}</span>
           </button>
 
-          {/* Tab: Session & Auto-Logout Activity */}
           <button
             type="button"
+            role="tab"
+            aria-selected={auditTab === 'session_activity'}
+            className={`audit-tab-btn ${auditTab === 'session_activity' ? 'audit-tab-btn--active' : ''}`}
             onClick={() => setAuditTab('session_activity')}
-            style={{
-              background: auditTab === 'session_activity' ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)' : 'transparent',
-              color: auditTab === 'session_activity' ? '#ffffff' : '#475569',
-              border: 'none',
-              borderRadius: '7px',
-              padding: '7px 14px',
-              fontSize: '12px',
-              fontWeight: auditTab === 'session_activity' ? 700 : 500,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              whiteSpace: 'nowrap',
-              boxShadow: auditTab === 'session_activity' ? '0 2px 6px rgba(2,132,199,0.25)' : 'none'
-            }}
           >
             <Clock size={14} />
-            <span>Session &amp; Auto-Logout</span>
-            <span
-              style={{
-                background: auditTab === 'session_activity' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
-                color: auditTab === 'session_activity' ? '#ffffff' : '#475569',
-                padding: '2px 7px',
-                borderRadius: '12px',
-                fontSize: '10.5px',
-                fontWeight: 700
-              }}
-            >
-              {sessionAuditLogs?.length || 0}
-            </span>
+            <span>Sessions</span>
+            <span className="audit-tab-count">{sessionAuditLogs?.length || 0}</span>
           </button>
         </div>
       </div>
 
       {/* ── TAB 1: Master Activity Log (Flagship Universal Audit Stream) ──────── */}
       {auditTab === 'master' && (
-        <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
-          {/* Master Toolbar Header */}
-          <div style={{ padding: '16px 20px', background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px', marginBottom: '14px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <ClipboardList size={18} color="#0284c7" />
-                  <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', margin: 0 }}>
-                    Master System Activity &amp; Traceability Stream
-                  </h3>
-                  <span style={{ background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0', fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-                    Live &amp; Immutable
-                  </span>
-                </div>
-                <p style={{ fontSize: '12px', color: '#64748b', margin: '4px 0 0' }}>
-                  Authoritative, system-wide audit trail recording every user action across Super Admins, PMG Specialists, Technicians, and automated system engines.
-                </p>
+        <div className="audit-content-card">
+          {/* Unified Compact Filter Toolbar */}
+          <div className="audit-toolbar">
+            <div className="audit-toolbar-row">
+              <div className="audit-toolbar-heading">
+                <ClipboardList size={15} color="#0284c7" />
+                <h3 className="audit-toolbar-title">
+                  Master System Activity &amp; Traceability Stream
+                </h3>
+                <span className="audit-count-badge">
+                  {filteredMasterEvents.length.toLocaleString()} {filteredMasterEvents.length === 1 ? 'record' : 'records'}
+                </span>
               </div>
-
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleExportMasterXLSX}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px' }}
-                >
-                  <Download size={13} />
-                  <span>Export Activity (.xlsx)</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => handleExportPDF('master')}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, fontSize: '12px', color: '#dc2626' }}
-                >
-                  <Printer size={13} color="#dc2626" />
-                  <span>Print PDF Report</span>
-                </button>
-              </div>
+              <span style={{ fontSize: '11.5px', color: '#64748b' }}>
+                Click any row to inspect its immutable event dossier
+              </span>
             </div>
 
-            {/* Quick Category Filter Chips */}
-            <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '6px', marginBottom: '12px', alignItems: 'center' }}>
-              {[
-                { id: 'ALL', label: 'All Activities', icon: Activity, count: allMasterEvents.length },
-                { id: 'REQUISITION', label: 'Requisitions', icon: ClipboardList, count: allMasterEvents.filter(e => e.category === 'REQUISITION').length },
-                { id: 'LOGISTICS', label: 'Logistics & Shipments', icon: Truck, count: allMasterEvents.filter(e => e.category === 'LOGISTICS').length },
-                { id: 'CONSUMPTION', label: 'Repairs & Parts Used', icon: Wrench, count: allMasterEvents.filter(e => e.category === 'CONSUMPTION').length },
-                { id: 'INVENTORY', label: 'Stock & Intake', icon: Box, count: allMasterEvents.filter(e => e.category === 'INVENTORY').length },
-                { id: 'HARDWARE_SCAN', label: 'Barcode Scans', icon: History, count: allMasterEvents.filter(e => e.category === 'HARDWARE_SCAN').length },
-                { id: 'DATA_IMPORT', label: 'Master Imports', icon: UploadCloud, count: allMasterEvents.filter(e => e.category === 'DATA_IMPORT').length },
-                { id: 'SECURITY_SESSION', label: 'Security & Sessions', icon: ShieldCheck, count: allMasterEvents.filter(e => e.category === 'SECURITY_SESSION').length },
-                { id: 'DELETION', label: 'Deletions & Purges', icon: Trash2, count: allMasterEvents.filter(e => e.category === 'DELETION').length }
-              ].map(cat => {
-                const isActive = masterCategoryFilter === cat.id;
-                const CatIcon = cat.icon;
-                return (
+            {/* Single-Row Search + Category + Role + Site + Time Filters */}
+            <div className="audit-filter-bar">
+              <div className="audit-search-wrap">
+                <Search size={14} className="audit-search-icon" />
+                <input
+                  type="text"
+                  placeholder="Search Part #, Serial #, User, Action, Site, WO, Tracking #..."
+                  value={masterSearch}
+                  onChange={(e) => { setMasterSearch(e.target.value); setMasterPage(1); }}
+                  className="audit-search-input"
+                />
+                {masterSearch && (
                   <button
-                    key={cat.id}
                     type="button"
-                    onClick={() => { setMasterCategoryFilter(cat.id); setMasterPage(1); }}
-                    style={{
-                      background: isActive ? '#0f172a' : '#f1f5f9',
-                      color: isActive ? '#ffffff' : '#475569',
-                      border: '1px solid ' + (isActive ? '#0f172a' : '#e2e8f0'),
-                      borderRadius: '20px',
-                      padding: '5px 12px',
-                      fontSize: '11.5px',
-                      fontWeight: isActive ? 700 : 500,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      transition: 'all 0.15s ease'
-                    }}
+                    className="audit-search-clear"
+                    onClick={() => { setMasterSearch(''); setMasterPage(1); }}
+                    aria-label="Clear search"
                   >
-                    <CatIcon size={12} />
-                    <span>{cat.label}</span>
-                    <span style={{
-                      background: isActive ? 'rgba(255,255,255,0.2)' : '#e2e8f0',
-                      color: isActive ? '#ffffff' : '#64748b',
-                      padding: '1px 6px',
-                      borderRadius: '10px',
-                      fontSize: '10px',
-                      fontWeight: 700
-                    }}>
-                      {cat.count}
-                    </span>
+                    <X size={13} />
                   </button>
-                );
-              })}
+                )}
+              </div>
+
+              <select
+                value={masterCategoryFilter}
+                onChange={(e) => { setMasterCategoryFilter(e.target.value); setMasterPage(1); }}
+                className={`audit-select ${masterCategoryFilter !== 'ALL' ? 'audit-select--active' : ''}`}
+                aria-label="Filter by activity category"
+              >
+                <option value="ALL">All Categories ({masterCategoryCounts.ALL.toLocaleString()})</option>
+                <option value="REQUISITION">Requisitions ({masterCategoryCounts.REQUISITION.toLocaleString()})</option>
+                <option value="LOGISTICS">Logistics &amp; Shipments ({masterCategoryCounts.LOGISTICS.toLocaleString()})</option>
+                <option value="CONSUMPTION">Repairs &amp; Parts Used ({masterCategoryCounts.CONSUMPTION.toLocaleString()})</option>
+                <option value="INVENTORY">Stock &amp; Intake ({masterCategoryCounts.INVENTORY.toLocaleString()})</option>
+                <option value="HARDWARE_SCAN">Barcode Scans ({masterCategoryCounts.HARDWARE_SCAN.toLocaleString()})</option>
+                <option value="DATA_IMPORT">Master Imports ({masterCategoryCounts.DATA_IMPORT.toLocaleString()})</option>
+                <option value="SECURITY_SESSION">Security &amp; Sessions ({masterCategoryCounts.SECURITY_SESSION.toLocaleString()})</option>
+                <option value="DELETION">Deletions &amp; Purges ({masterCategoryCounts.DELETION.toLocaleString()})</option>
+              </select>
+
+              <select
+                value={masterRoleFilter}
+                onChange={(e) => { setMasterRoleFilter(e.target.value); setMasterPage(1); }}
+                className={`audit-select ${masterRoleFilter !== 'ALL' ? 'audit-select--active' : ''}`}
+                aria-label="Filter by operator role"
+              >
+                <option value="ALL">All Roles</option>
+                <option value="superadmin">Super Admin (Central DC)</option>
+                <option value="site_supervisor">Site Supervisor (Retail ASP)</option>
+                <option value="parts_management">PMG Specialist (Retail ASP)</option>
+                <option value="technician">Service Technician</option>
+                <option value="warehouse_staff">Warehouse &amp; Logistics</option>
+              </select>
+
+              <select
+                value={masterSiteFilter}
+                onChange={(e) => { setMasterSiteFilter(e.target.value); setMasterPage(1); }}
+                className={`audit-select ${masterSiteFilter !== 'ALL' ? 'audit-select--active' : ''}`}
+                aria-label="Filter by site or location"
+              >
+                <option value="ALL">All Locations</option>
+                <option value="DC-MDC">Distribution Center (DC-MDC)</option>
+                {(sites || []).map(s => (
+                  <option key={s.id || s.code} value={s.code || s.id}>
+                    {s.code} - {s.name || 'Branch'}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={masterDateFilter}
+                onChange={(e) => { setMasterDateFilter(e.target.value); setMasterPage(1); }}
+                className={`audit-select ${masterDateFilter !== 'ALL' ? 'audit-select--active' : ''}`}
+                aria-label="Filter by time horizon"
+              >
+                <option value="ALL">All Time</option>
+                <option value="TODAY">Today</option>
+                <option value="7DAYS">Last 7 Days</option>
+                <option value="30DAYS">Last 30 Days</option>
+              </select>
             </div>
 
-            {/* Multi-Filter Dropdowns & Live Search Bar */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', alignItems: 'end' }}>
-              {/* Search Input */}
-              <div style={{ gridColumn: 'span 2', minWidth: '240px' }}>
-                <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>
-                  Search Activity Stream
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-                  <input
-                    type="text"
-                    placeholder="Search Part #, Serial #, User, Action, Site, WO, Tracking #..."
-                    value={masterSearch}
-                    onChange={(e) => { setMasterSearch(e.target.value); setMasterPage(1); }}
-                    className="form-input"
-                    style={{ paddingLeft: '32px', paddingRight: masterSearch ? '28px' : '10px', height: '36px', fontSize: '12px', width: '100%', borderRadius: '8px' }}
-                  />
-                  {masterSearch && (
-                    <button
-                      type="button"
-                      onClick={() => { setMasterSearch(''); setMasterPage(1); }}
-                      style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 0 }}
-                    >
-                      <X size={13} />
-                    </button>
+            {/* Active Filter Pills Strip */}
+            {hasActiveMasterFilters && (
+              <div className="audit-active-filters">
+                <div className="audit-active-pills">
+                  {masterCategoryFilter !== 'ALL' && (
+                    <span className="audit-filter-pill">
+                      <span>Category: {masterCategoryLabels[masterCategoryFilter] || masterCategoryFilter}</span>
+                      <button type="button" onClick={() => { setMasterCategoryFilter('ALL'); setMasterPage(1); }} aria-label="Remove category filter">
+                        <X size={11} />
+                      </button>
+                    </span>
+                  )}
+                  {masterRoleFilter !== 'ALL' && (
+                    <span className="audit-filter-pill">
+                      <span>Role: {masterRoleFilter.replace(/_/g, ' ')}</span>
+                      <button type="button" onClick={() => { setMasterRoleFilter('ALL'); setMasterPage(1); }} aria-label="Remove role filter">
+                        <X size={11} />
+                      </button>
+                    </span>
+                  )}
+                  {masterSiteFilter !== 'ALL' && (
+                    <span className="audit-filter-pill">
+                      <span>Site: {masterSiteFilter}</span>
+                      <button type="button" onClick={() => { setMasterSiteFilter('ALL'); setMasterPage(1); }} aria-label="Remove site filter">
+                        <X size={11} />
+                      </button>
+                    </span>
+                  )}
+                  {masterDateFilter !== 'ALL' && (
+                    <span className="audit-filter-pill">
+                      <span>Time: {masterDateFilter === 'TODAY' ? 'Today' : masterDateFilter === '7DAYS' ? 'Last 7 Days' : 'Last 30 Days'}</span>
+                      <button type="button" onClick={() => { setMasterDateFilter('ALL'); setMasterPage(1); }} aria-label="Remove time filter">
+                        <X size={11} />
+                      </button>
+                    </span>
+                  )}
+                  {masterSearch.trim() !== '' && (
+                    <span className="audit-filter-pill">
+                      <span>Search: &ldquo;{masterSearch.trim()}&rdquo;</span>
+                      <button type="button" onClick={() => { setMasterSearch(''); setMasterPage(1); }} aria-label="Remove search filter">
+                        <X size={11} />
+                      </button>
+                    </span>
                   )}
                 </div>
-              </div>
 
-              {/* User Role Filter */}
-              <div>
-                <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>
-                  Operator Role
-                </label>
-                <select
-                  value={masterRoleFilter}
-                  onChange={(e) => { setMasterRoleFilter(e.target.value); setMasterPage(1); }}
-                  className="form-select"
-                  style={{ height: '36px', fontSize: '12px', width: '100%', borderRadius: '8px' }}
-                >
-                  <option value="ALL">All User Roles</option>
-                  <option value="superadmin">Super Admin (Central DC)</option>
-                  <option value="site_supervisor">Site Supervisor (Retail ASP)</option>
-                  <option value="parts_management">PMG Specialist (Retail ASP)</option>
-                  <option value="technician">Service Technician</option>
-                  <option value="warehouse_staff">Warehouse &amp; Logistics</option>
-                </select>
-              </div>
-
-              {/* Site / Branch Filter */}
-              <div>
-                <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>
-                  Site / Location
-                </label>
-                <select
-                  value={masterSiteFilter}
-                  onChange={(e) => { setMasterSiteFilter(e.target.value); setMasterPage(1); }}
-                  className="form-select"
-                  style={{ height: '36px', fontSize: '12px', width: '100%', borderRadius: '8px' }}
-                >
-                  <option value="ALL">All Locations / Sites</option>
-                  <option value="DC-MDC">Distribution Center (DC-MDC)</option>
-                  {(sites || []).map(s => (
-                    <option key={s.id || s.code} value={s.code || s.id}>
-                      {s.code} - {s.name || 'Branch'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Date Period Filter */}
-              <div>
-                <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>
-                  Time Horizon
-                </label>
-                <select
-                  value={masterDateFilter}
-                  onChange={(e) => { setMasterDateFilter(e.target.value); setMasterPage(1); }}
-                  className="form-select"
-                  style={{ height: '36px', fontSize: '12px', width: '100%', borderRadius: '8px' }}
-                >
-                  <option value="ALL">All Time History</option>
-                  <option value="TODAY">Today Only</option>
-                  <option value="7DAYS">Last 7 Days</option>
-                  <option value="30DAYS">Last 30 Days</option>
-                </select>
-              </div>
-            </div>
-
-            {(masterCategoryFilter !== 'ALL' || masterRoleFilter !== 'ALL' || masterSiteFilter !== 'ALL' || masterDateFilter !== 'ALL' || masterSearch.trim() !== '') && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', paddingTop: '10px', borderTop: '1px dashed #e2e8f0', flexWrap: 'wrap', gap: '8px' }}>
-                <span style={{ fontSize: '12px', color: '#475569' }}>
-                  Showing <strong>{filteredMasterEvents.length}</strong> matching {filteredMasterEvents.length === 1 ? 'record' : 'records'}
-                  {masterCategoryFilter !== 'ALL' ? ` in ${masterCategoryFilter.replace(/_/g, ' ')}` : ''}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    setMasterCategoryFilter('ALL');
-                    setMasterRoleFilter('ALL');
-                    setMasterSiteFilter('ALL');
-                    setMasterDateFilter('ALL');
-                    setMasterSearch('');
-                    setMasterPage(1);
-                  }}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 600 }}
-                >
+                <button type="button" className="audit-clear-btn" onClick={resetMasterFilters}>
                   <X size={12} />
                   <span>Reset Filters</span>
                 </button>
@@ -2084,13 +2032,8 @@ export default function AuditTrail() {
                     return (
                       <tr
                         key={evt.id || index}
-                        style={{
-                          borderBottom: '1px solid #f1f5f9',
-                          background: index % 2 === 0 ? '#ffffff' : '#f8fafc',
-                          transition: 'background 0.15s ease'
-                        }}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = '#f0f9ff'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = index % 2 === 0 ? '#ffffff' : '#f8fafc'; }}
+                        className="audit-master-row"
+                        onClick={() => setSelectedEventForDossier(evt)}
                       >
                         {/* 1. Row # */}
                         <td className="font-mono" style={{ textAlign: 'center', padding: '12px 8px', color: '#94a3b8', fontWeight: 700, fontSize: '11px', verticalAlign: 'middle' }}>
@@ -2299,10 +2242,12 @@ export default function AuditTrail() {
                         <td style={{ textAlign: 'center', padding: '12px 10px', verticalAlign: 'middle' }}>
                           <button
                             type="button"
-                            onClick={() => setSelectedEventForDossier(evt)}
-                            className="btn btn-secondary btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedEventForDossier(evt);
+                            }}
+                            className="audit-inspect-btn"
                             title="Inspect complete event cryptographic dossier & metadata"
-                            style={{ padding: '4px 10px', fontSize: '11px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap', borderRadius: '6px' }}
                           >
                             <Eye size={12} />
                             <span>Inspect</span>
@@ -2390,42 +2335,21 @@ export default function AuditTrail() {
       {auditTab === 'report' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Report Summary Card */}
-          <div className="card" style={{ padding: '22px 24px', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
+          <div className="audit-content-card" style={{ padding: '20px 22px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <BarChart3 size={20} color="#0284c7" />
-                  <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', margin: 0 }}>
+                  <BarChart3 size={18} color="#0284c7" />
+                  <h3 className="audit-toolbar-title" style={{ fontSize: '15.5px' }}>
                     Monthly Master Ingestion &amp; Period Valuation Report
                   </h3>
-                  <span style={{ background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0', fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '10px' }}>
+                  <span style={{ background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0', fontSize: '10.5px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
                     Executive View
                   </span>
                 </div>
-                <p style={{ fontSize: '12.5px', color: '#64748b', margin: '3px 0 0' }}>
-                  Consolidated breakdown of all masterlist datasets, period unit totals, aggregate inventory valuations, and audit timestamps.
+                <p style={{ fontSize: '12px', color: '#64748b', margin: '3px 0 0' }}>
+                  Consolidated breakdown of masterlist datasets, period unit totals, inventory valuations, and audit timestamps.
                 </p>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleExportAllAuditsXLSX}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}
-                >
-                  <Download size={13} />
-                  <span>Download Report (.xlsx)</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => handleExportPDF('report')}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600, color: '#dc2626' }}
-                >
-                  <Printer size={13} color="#dc2626" />
-                  <span>Print PDF Report</span>
-                </button>
               </div>
             </div>
 
@@ -2528,95 +2452,62 @@ export default function AuditTrail() {
 
       {/* ── TAB 1: File Upload & Master Ingestion Audits ────────────────────────── */}
       {auditTab === 'uploads' && (
-        <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff' }}>
+        <div className="audit-content-card">
           {/* Toolbar */}
-          <div
-            style={{
-              padding: '14px 18px',
-              background: '#ffffff',
-              borderBottom: '1px solid #e2e8f0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h3 style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <FileSpreadsheet size={16} color="#0284c7" />
+          <div className="audit-toolbar">
+            <div className="audit-toolbar-row">
+              <div className="audit-toolbar-heading">
+                <FileSpreadsheet size={16} color="#0284c7" />
+                <h3 className="audit-toolbar-title">
                   Master Ingestion &amp; Upload History
                 </h3>
-                <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 700 }}>
+                <span className="audit-count-badge" style={{ background: '#e0f2fe', color: '#0369a1' }}>
                   {filteredUploads.length} Events
                 </span>
               </div>
-            </div>
 
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              {/* Period Filter Dropdown */}
-              <select
-                value={periodFilter}
-                onChange={(e) => {
-                  setPeriodFilter(e.target.value);
-                  setCurrentPage(1);
-                }}
-                className="form-select"
-                style={{ height: '34px', fontSize: '12px', width: '150px', borderRadius: '6px' }}
-              >
-                <option value="ALL">All Periods</option>
-                <option value="September 2026">September 2026</option>
-                <option value="August 2026">August 2026</option>
-              </select>
-
-              {/* Search Bar */}
-              <div style={{ position: 'relative', width: '200px' }}>
-                <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-                <input
-                  type="text"
-                  placeholder="Search file, user..."
-                  value={localSearch}
+              <div className="audit-filter-bar" style={{ flex: '0 1 auto' }}>
+                <select
+                  value={periodFilter}
                   onChange={(e) => {
-                    setLocalSearch(e.target.value);
+                    setPeriodFilter(e.target.value);
                     setCurrentPage(1);
                   }}
-                  className="form-input"
-                  style={{ paddingLeft: '30px', paddingRight: localSearch ? '26px' : '10px', height: '34px', fontSize: '12px', width: '100%', borderRadius: '6px' }}
-                />
-                {localSearch && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLocalSearch('');
+                  className={`audit-select ${periodFilter !== 'ALL' ? 'audit-select--active' : ''}`}
+                  aria-label="Filter by target period"
+                >
+                  <option value="ALL">All Periods</option>
+                  <option value="September 2026">September 2026</option>
+                  <option value="August 2026">August 2026</option>
+                </select>
+
+                <div className="audit-search-wrap" style={{ flex: '0 1 220px', minWidth: '180px' }}>
+                  <Search size={13} className="audit-search-icon" />
+                  <input
+                    type="text"
+                    placeholder="Search file, user..."
+                    value={localSearch}
+                    onChange={(e) => {
+                      setLocalSearch(e.target.value);
                       setCurrentPage(1);
                     }}
-                    style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 0 }}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
+                    className="audit-search-input"
+                  />
+                  {localSearch && (
+                    <button
+                      type="button"
+                      className="audit-search-clear"
+                      onClick={() => {
+                        setLocalSearch('');
+                        setCurrentPage(1);
+                      }}
+                      aria-label="Clear search"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
               </div>
-
-              {/* Single Tab Export Buttons */}
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleExportUploadsXLSX}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '34px', fontSize: '11.5px', fontWeight: 600 }}
-              >
-                <Download size={13} />
-                <span>Export XLSX</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleExportPDF('uploads')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '34px', fontSize: '11.5px', fontWeight: 600 }}
-              >
-                <FileText size={13} />
-                <span>PDF Report</span>
-              </button>
             </div>
           </div>
 
@@ -2807,91 +2698,58 @@ export default function AuditTrail() {
 
       {/* ── TAB 2: Data Deletions & Purge Audits ────────────────────────────────── */}
       {auditTab === 'deletions' && (
-        <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff' }}>
+        <div className="audit-content-card">
           {/* Toolbar */}
-          <div
-            style={{
-              padding: '14px 18px',
-              background: '#ffffff',
-              borderBottom: '1px solid #e2e8f0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h3 style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Trash2 size={16} color="#b91c1c" />
+          <div className="audit-toolbar">
+            <div className="audit-toolbar-row">
+              <div className="audit-toolbar-heading">
+                <Trash2 size={16} color="#b91c1c" />
+                <h3 className="audit-toolbar-title">
                   Data Deletions &amp; Purge Audit Trail
                 </h3>
-                <span style={{ background: '#fee2e2', color: '#991b1b', padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 700 }}>
+                <span className="audit-count-badge" style={{ background: '#fee2e2', color: '#991b1b' }}>
                   {filteredDeletions.length} Events
                 </span>
               </div>
-            </div>
 
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              {/* Entity Type Filter */}
-              <select
-                value={deletionEntityTypeFilter}
-                onChange={(e) => setDeletionEntityTypeFilter(e.target.value)}
-                className="form-select"
-                style={{ height: '34px', fontSize: '12px', width: '160px', borderRadius: '6px' }}
-              >
-                <option value="ALL">All Entities ({deletionAuditLogs.length})</option>
-                <option value="Part Catalog">Parts Catalog</option>
-                <option value="Service Site">Service Sites &amp; Branches</option>
-                <option value="DC Intake Record">Intake Records</option>
-                <option value="Period Snapshot">Period Snapshots</option>
-                <option value="Shipment Manifest">Shipments</option>
-                <option value="Purchase Order">Purchase Orders</option>
-                <option value="Inventory Unit">Inventory Units</option>
-              </select>
+              <div className="audit-filter-bar" style={{ flex: '0 1 auto' }}>
+                <select
+                  value={deletionEntityTypeFilter}
+                  onChange={(e) => setDeletionEntityTypeFilter(e.target.value)}
+                  className={`audit-select ${deletionEntityTypeFilter !== 'ALL' ? 'audit-select--active' : ''}`}
+                  aria-label="Filter by deleted entity type"
+                >
+                  <option value="ALL">All Entities ({deletionAuditLogs.length})</option>
+                  <option value="Part Catalog">Parts Catalog</option>
+                  <option value="Service Site">Service Sites &amp; Branches</option>
+                  <option value="DC Intake Record">Intake Records</option>
+                  <option value="Period Snapshot">Period Snapshots</option>
+                  <option value="Shipment Manifest">Shipments</option>
+                  <option value="Purchase Order">Purchase Orders</option>
+                  <option value="Inventory Unit">Inventory Units</option>
+                </select>
 
-              {/* Search Bar */}
-              <div style={{ position: 'relative', width: '190px' }}>
-                <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-                <input
-                  type="text"
-                  placeholder="Search ID, user, reason..."
-                  value={localSearch}
-                  onChange={(e) => setLocalSearch(e.target.value)}
-                  className="form-input"
-                  style={{ paddingLeft: '30px', paddingRight: localSearch ? '26px' : '10px', height: '34px', fontSize: '12px', width: '100%', borderRadius: '6px' }}
-                />
-                {localSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setLocalSearch('')}
-                    style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 0 }}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
+                <div className="audit-search-wrap" style={{ flex: '0 1 220px', minWidth: '180px' }}>
+                  <Search size={13} className="audit-search-icon" />
+                  <input
+                    type="text"
+                    placeholder="Search ID, user, reason..."
+                    value={localSearch}
+                    onChange={(e) => setLocalSearch(e.target.value)}
+                    className="audit-search-input"
+                  />
+                  {localSearch && (
+                    <button
+                      type="button"
+                      className="audit-search-clear"
+                      onClick={() => setLocalSearch('')}
+                      aria-label="Clear search"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
               </div>
-
-              {/* Export Buttons */}
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleExportDeletionsXLSX}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '34px', fontSize: '11.5px', fontWeight: 600 }}
-              >
-                <Download size={13} />
-                <span>Export XLSX</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleExportPDF('deletions')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '34px', fontSize: '11.5px', fontWeight: 600 }}
-              >
-                <FileText size={13} />
-                <span>PDF Report</span>
-              </button>
             </div>
           </div>
 
@@ -3108,57 +2966,33 @@ export default function AuditTrail() {
       {auditTab === 'serial_tracer' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Search Card */}
-          <div className="card" style={{ padding: '18px 22px', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Box size={16} color="#0284c7" />
-                  Serialized Unit Custody Chain Tracer
-                </h3>
-                <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#64748b' }}>
-                  Search any individual Apple serial number to inspect its lifecycle: Scan-In &rarr; Allocation &rarr; Pack Out &rarr; Branch Dispatch.
-                </p>
-              </div>
-
-              {matchedUnit && (
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={handleExportSerialTracerXLSX}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                  >
-                    <Download size={13} />
-                    <span>Export XLSX</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => handleExportPDF('serial_tracer')}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                  >
-                    <FileText size={13} />
-                    <span>Trace PDF</span>
-                  </button>
-                </div>
-              )}
+          <div className="audit-content-card" style={{ padding: '18px 20px' }}>
+            <div style={{ marginBottom: '12px' }}>
+              <h3 className="audit-toolbar-title" style={{ fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Box size={16} color="#0284c7" />
+                Serialized Unit Custody Chain Tracer
+              </h3>
+              <p style={{ margin: '3px 0 0', fontSize: '12px', color: '#64748b' }}>
+                Search any individual Apple serial number to inspect its lifecycle: Scan-In &rarr; Allocation &rarr; Pack Out &rarr; Branch Dispatch.
+              </p>
             </div>
 
-            <div style={{ position: 'relative', maxWidth: '580px' }}>
-              <Search size={14} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+            <div className="audit-search-wrap" style={{ maxWidth: '580px' }}>
+              <Search size={14} className="audit-search-icon" />
               <input
                 type="text"
                 placeholder="Enter exact Apple Serial Number (e.g. FG9HTN005WS00006TT)..."
                 value={selectedSerial}
                 onChange={(e) => setSelectedSerial(e.target.value)}
-                className="form-input font-mono"
-                style={{ paddingLeft: '34px', height: '40px', fontSize: '13px', fontWeight: 600, width: '100%', borderRadius: '8px' }}
+                className="audit-search-input font-mono"
+                style={{ height: '40px', fontSize: '13px', fontWeight: 600 }}
               />
               {selectedSerial && (
                 <button
                   type="button"
+                  className="audit-search-clear"
                   onClick={() => setSelectedSerial('')}
-                  style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                  aria-label="Clear serial search"
                 >
                   <X size={14} />
                 </button>
@@ -3349,74 +3183,40 @@ export default function AuditTrail() {
 
       {/* ── TAB 4: Barcode Scanner Event Logs ──────────────────────────────────── */}
       {auditTab === 'scan_logs' && (
-        <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff' }}>
+        <div className="audit-content-card">
           {/* Toolbar */}
-          <div
-            style={{
-              padding: '14px 18px',
-              background: '#ffffff',
-              borderBottom: '1px solid #e2e8f0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h3 style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <History size={16} color="#0284c7" />
+          <div className="audit-toolbar">
+            <div className="audit-toolbar-row">
+              <div className="audit-toolbar-heading">
+                <History size={16} color="#0284c7" />
+                <h3 className="audit-toolbar-title">
                   Hardware Barcode Scanner Event Logs
                 </h3>
-                <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 700 }}>
+                <span className="audit-count-badge" style={{ background: '#e0f2fe', color: '#0369a1' }}>
                   {filteredScanLogs.length} Events
                 </span>
               </div>
-            </div>
 
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              {/* Search Bar */}
-              <div style={{ position: 'relative', width: '200px' }}>
-                <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+              <div className="audit-search-wrap" style={{ flex: '0 1 240px', minWidth: '180px' }}>
+                <Search size={13} className="audit-search-icon" />
                 <input
                   type="text"
                   placeholder="Search serial, P/N..."
                   value={localSearch}
                   onChange={(e) => setLocalSearch(e.target.value)}
-                  className="form-input"
-                  style={{ paddingLeft: '30px', paddingRight: localSearch ? '26px' : '10px', height: '34px', fontSize: '12px', width: '100%', borderRadius: '6px' }}
+                  className="audit-search-input"
                 />
                 {localSearch && (
                   <button
                     type="button"
+                    className="audit-search-clear"
                     onClick={() => setLocalSearch('')}
-                    style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 0 }}
+                    aria-label="Clear search"
                   >
                     <X size={12} />
                   </button>
                 )}
               </div>
-
-              {/* Single Tab Export Buttons */}
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleExportScanLogsXLSX}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '34px', fontSize: '11.5px', fontWeight: 600 }}
-              >
-                <Download size={13} />
-                <span>Export XLSX</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleExportPDF('scan_logs')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '34px', fontSize: '11.5px', fontWeight: 600 }}
-              >
-                <FileText size={13} />
-                <span>PDF Report</span>
-              </button>
             </div>
           </div>
 
@@ -3540,28 +3340,24 @@ export default function AuditTrail() {
 
       {/* ── Sub-Tab 6: Session & Auto-Logout Activity Table ─────────────────────── */}
       {auditTab === 'session_activity' && (
-        <div className="card" style={{ padding: '0', border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden', background: '#ffffff', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
+        <div className="audit-content-card">
           {/* Table Toolbar Header */}
-          <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-            <div>
-              <h3 style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', margin: '0 0 3px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Clock size={18} color="#0284c7" />
-                <span>User Session Lifecycle &amp; Auto-Logout Audit Log</span>
-              </h3>
-              <p style={{ fontSize: '12px', color: '#64748b', margin: 0 }}>
-                Authoritative compliance log of automated scheduled logouts, advance grace-period session refreshes, and security policy modifications.
-              </p>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleExportSessionLogsXLSX}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, color: '#047857' }}
-              >
-                <FileSpreadsheet size={13} color="#059669" />
-                <span>Export Session Log (.xlsx)</span>
-              </button>
+          <div className="audit-toolbar">
+            <div className="audit-toolbar-row">
+              <div>
+                <div className="audit-toolbar-heading">
+                  <Clock size={16} color="#0284c7" />
+                  <h3 className="audit-toolbar-title">
+                    User Session Lifecycle &amp; Auto-Logout Audit Log
+                  </h3>
+                  <span className="audit-count-badge">
+                    {filteredSessionLogs.length} Events
+                  </span>
+                </div>
+                <p style={{ fontSize: '12px', color: '#64748b', margin: '3px 0 0' }}>
+                  Compliance log of automated scheduled logouts, advance session refreshes, and security policy updates.
+                </p>
+              </div>
             </div>
           </div>
 

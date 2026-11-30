@@ -251,16 +251,20 @@ export default async function handler(req, res) {
       }
       const cookiePairs = readCookieFromReq(req, SESSION_COOKIE_NAME) || String(params.refresh_token || '').trim();
       if (!cookiePairs) {
-        return res.status(401).json({ jwt: null, error: { message: 'No active Neon session cookie' } });
+        // Normal unauthenticated state (e.g. login screen before sign-in): return 200 with jwt: null
+        return res.status(200).json({ jwt: null, authenticated: false, error: null });
       }
       const jwt = await exchangeCookieForJwt(authUrl, origin, cookiePairs);
       if (!jwt) {
-        return res.status(401).json({ jwt: null, error: { message: 'Neon session expired' } });
+        // Clear expired session cookie and report unauthenticated cleanly without noisy 401 errors
+        setSameOriginSessionCookie(res, req, '', 0);
+        return res.status(200).json({ jwt: null, authenticated: false, expired: true, error: null });
       }
       setSameOriginSessionCookie(res, req, cookiePairs);
       const jwtPayload = decodeJwtPayload(jwt);
       return res.status(200).json({
         jwt,
+        authenticated: true,
         expires_at: jwtPayload?.exp || Math.floor(Date.now() / 1000) + 900,
         error: null
       });

@@ -71,6 +71,7 @@ export function createNeonCompatClient({ dataApiUrl }) {
 
   let cachedSession = readStoredNeonSession();
   let refreshPromise = null;
+  let noActiveSessionConfirmed = false;
   const authListeners = new Set();
 
   const notifyAuthListeners = (event, session) => {
@@ -93,12 +94,18 @@ export function createNeonCompatClient({ dataApiUrl }) {
     return json;
   };
 
-  const ensureFreshJwt = async () => {
+  const ensureFreshJwt = async ({ forceCheck = false } = {}) => {
     if (!cachedSession) {
       cachedSession = readStoredNeonSession();
     }
     if (cachedSession?.access_token && !isJwtExpiringSoon(cachedSession.access_token, 60)) {
+      noActiveSessionConfirmed = false;
       return cachedSession.access_token;
+    }
+
+    // Avoid repeatedly hitting /api/neon-auth-bridge when we already confirmed no active session
+    if (!forceCheck && noActiveSessionConfirmed && !cachedSession?.refresh_token) {
+      return null;
     }
 
     if (!refreshPromise) {
@@ -108,6 +115,7 @@ export function createNeonCompatClient({ dataApiUrl }) {
             refresh_token: cachedSession?.refresh_token || ''
           });
           if (res?.jwt && isValidJwtFormat(res.jwt)) {
+            noActiveSessionConfirmed = false;
             const payload = decodeJwtPayload(res.jwt);
             cachedSession = {
               ...(cachedSession || {}),
@@ -123,15 +131,43 @@ export function createNeonCompatClient({ dataApiUrl }) {
             notifyAuthListeners('TOKEN_REFRESHED', cachedSession);
             return res.jwt;
           }
+          if (res?.authenticated === false || res?.expired) {
+            noActiveSessionConfirmed = true;
+            if (cachedSession && (!cachedSession.access_token || isJwtExpiringSoon(cachedSession.access_token, 0))) {
+              cachedSession = null;
+              writeStoredNeonSession(null);
+            }
+          }
         } catch {
           // Keep existing token if refresh fails transiently
         } finally {
           refreshPromise = null;
         }
-        return isValidJwtFormat(cachedSession?.access_token) ? cachedSession.access_token : null;
+        return isValidJwtFormat(cachedSession?.access_token) && !isJwtExpiringSoon(cachedSession.access_token, 0)
+          ? cachedSession.access_token
+          : null;
       })();
     }
     return refreshPromise;
+  };
+
+  const KNOWN_OVERSIZED_SAVED_RECORDS = new Set(['master_used_parts_registry']);
+
+  const fetchLargeSavedRecordViaBridge = async (recordId, headers) => {
+    const bridgeRes = await callAuthBridge('fetch_large_saved_record', {
+      id: recordId,
+      refresh_token: cachedSession?.refresh_token || ''
+    });
+    if (!bridgeRes?.error && bridgeRes?.data) {
+      const acceptHeader = String(headers.get('Accept') || '');
+      const wantsSingle = acceptHeader.includes('vnd.pgrst.object');
+      const bodyPayload = wantsSingle ? bridgeRes.data : [bridgeRes.data];
+      return new Response(JSON.stringify(bodyPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return null;
   };
 
   const neonAuthorizedFetch = async (input, init = {}) => {
@@ -142,6 +178,29 @@ export function createNeonCompatClient({ dataApiUrl }) {
       const jwt = await ensureFreshJwt();
       if (jwt) {
         headers.set('Authorization', `Bearer ${jwt}`);
+      } else {
+        // Prevent unauthenticated requests from hitting Neon Data API and logging noisy 401 console errors
+        return new Response(
+          JSON.stringify({ code: 'PGRST301', message: 'Not authenticated' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    const reqUrl = typeof input === 'string' ? input : (input?.url || '');
+    const method = String(init?.method || 'GET').toUpperCase();
+
+    // Proactively route known >10MB saved_records (e.g. master_used_parts_registry) via bridge to avoid wasted 400 errors
+    if (method === 'GET' && reqUrl.includes('/saved_records') && reqUrl.includes('id=eq.')) {
+      const match = reqUrl.match(/[?&]id=eq\.([^&]+)/);
+      const recordId = match ? decodeURIComponent(match[1]) : '';
+      if (recordId && KNOWN_OVERSIZED_SAVED_RECORDS.has(recordId)) {
+        try {
+          const bridged = await fetchLargeSavedRecordViaBridge(recordId, headers);
+          if (bridged) return bridged;
+        } catch {
+          // Fall through to standard PostgREST fetch
+        }
       }
     }
 
@@ -150,16 +209,14 @@ export function createNeonCompatClient({ dataApiUrl }) {
     // If JWT just expired mid-flight (401), refresh once via same-origin HttpOnly cookie and retry
     if (response.status === 401 && cachedSession) {
       cachedSession = { ...cachedSession, access_token: '' };
-      const freshJwt = await ensureFreshJwt();
+      const freshJwt = await ensureFreshJwt({ forceCheck: true });
       if (freshJwt) {
         headers.set('Authorization', `Bearer ${freshJwt}`);
         response = await fetch(input, { ...init, headers });
       }
     }
 
-    // Fallback for oversized saved_records (>10 MB Neon Data API single-response cap, e.g. master_used_parts_registry)
-    const reqUrl = typeof input === 'string' ? input : (input?.url || '');
-    const method = String(init?.method || 'GET').toUpperCase();
+    // Fallback for any other oversized saved_records (>10 MB Neon Data API single-response cap)
     if (response.status === 400 && method === 'GET' && reqUrl.includes('/saved_records') && reqUrl.includes('id=eq.')) {
       try {
         const cloned = response.clone();
@@ -168,19 +225,9 @@ export function createNeonCompatClient({ dataApiUrl }) {
           const match = reqUrl.match(/[?&]id=eq\.([^&]+)/);
           const recordId = match ? decodeURIComponent(match[1]) : '';
           if (recordId) {
-            const bridgeRes = await callAuthBridge('fetch_large_saved_record', {
-              id: recordId,
-              refresh_token: cachedSession?.refresh_token || ''
-            });
-            if (!bridgeRes?.error && bridgeRes?.data) {
-              const acceptHeader = String(headers.get('Accept') || '');
-              const wantsSingle = acceptHeader.includes('vnd.pgrst.object');
-              const bodyPayload = wantsSingle ? bridgeRes.data : [bridgeRes.data];
-              return new Response(JSON.stringify(bodyPayload), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' }
-              });
-            }
+            KNOWN_OVERSIZED_SAVED_RECORDS.add(recordId);
+            const bridged = await fetchLargeSavedRecordViaBridge(recordId, headers);
+            if (bridged) return bridged;
           }
         }
       } catch {
@@ -194,6 +241,41 @@ export function createNeonCompatClient({ dataApiUrl }) {
   const postgrest = new PostgrestClient(cleanDataApiUrl, {
     fetch: neonAuthorizedFetch
   });
+
+  // Ensure PostgrestBuilder instances support .catch() and .finally() like native Promises
+  try {
+    const sampleBuilder = postgrest.from('_');
+    let proto = Object.getPrototypeOf(sampleBuilder);
+    while (proto && proto !== Object.prototype) {
+      if (typeof proto.then === 'function') {
+        if (typeof proto.catch !== 'function') {
+          Object.defineProperty(proto, 'catch', {
+            value(onRejected) {
+              return this.then(undefined, onRejected);
+            },
+            configurable: true,
+            writable: true
+          });
+        }
+        if (typeof proto.finally !== 'function') {
+          Object.defineProperty(proto, 'finally', {
+            value(onFinally) {
+              return this.then(
+                (val) => Promise.resolve(onFinally?.()).then(() => val),
+                (err) => Promise.resolve(onFinally?.()).then(() => { throw err; })
+              );
+            },
+            configurable: true,
+            writable: true
+          });
+        }
+        break;
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+  } catch {
+    // Non-fatal if prototype is frozen
+  }
 
   const auth = {
     async getSession() {
@@ -210,7 +292,8 @@ export function createNeonCompatClient({ dataApiUrl }) {
       if (cachedSession) {
         cachedSession = { ...cachedSession, access_token: '' };
       }
-      const freshJwt = await ensureFreshJwt();
+      noActiveSessionConfirmed = false;
+      const freshJwt = await ensureFreshJwt({ forceCheck: true });
       if (!freshJwt) {
         return { data: { session: null, user: null }, error: { message: 'Unable to refresh Neon JWT' } };
       }
@@ -231,6 +314,7 @@ export function createNeonCompatClient({ dataApiUrl }) {
         };
       }
 
+      noActiveSessionConfirmed = false;
       cachedSession = res.session;
       writeStoredNeonSession(cachedSession);
       notifyAuthListeners('SIGNED_IN', cachedSession);
@@ -247,6 +331,7 @@ export function createNeonCompatClient({ dataApiUrl }) {
     async signOut() {
       const refreshToken = cachedSession?.refresh_token || '';
       cachedSession = null;
+      noActiveSessionConfirmed = true;
       writeStoredNeonSession(null);
       notifyAuthListeners('SIGNED_OUT', null);
 

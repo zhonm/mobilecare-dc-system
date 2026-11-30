@@ -447,7 +447,11 @@ export function useCatalogAndSites({
 
             for (let i = 0; i < updates.length; i += 50) {
               const chunk = updates.slice(i, i + 50);
-              await supabase.from('parts').upsert(chunk, { onConflict: 'part_number' }).catch(() => {});
+              try {
+                await supabase.from('parts').upsert(chunk, { onConflict: 'part_number' });
+              } catch {
+                // Non-fatal auto-heal upsert error
+              }
             }
           })();
         }

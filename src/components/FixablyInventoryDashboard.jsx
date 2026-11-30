@@ -682,7 +682,7 @@ export default function FixablyInventoryDashboard({
               .select('*')
               .eq('id', 'master_fixably_inventory_snapshot')
               .maybeSingle()
-              .catch(() => ({ data: null, error: null }))
+              .then((res) => res, () => ({ data: null, error: null }))
           : { data: null, error: null };
 
         const cloudRec = cloudResult?.data;
