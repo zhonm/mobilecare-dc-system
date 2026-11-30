@@ -28,8 +28,21 @@ export function resolveSite(siteIdOrCode, sitesList = []) {
   found = list.find(s => s.code && String(s.code).toLowerCase() === rawLower);
   if (found) return found;
 
-  // 3. Slug or normalized alphanumeric match (e.g. 'site-app-npm' -> 'app npm' or 'npm')
-  const cleanSlug = rawLower.replace(/^site-/, '').replace(/[^a-z0-9]/g, '');
+  // 3. Slug or normalized alphanumeric match (e.g. 'site-app-npm' -> 'app npm' or 'npm', plus Fixably aliases VER->ASPVN, MAG->APPRM, CBO->ASPCOT)
+  const rawSlug = rawLower.replace(/^site-/, '').replace(/[^a-z0-9]/g, '');
+  const slugAliasMap = {
+    ver: 'aspvn',
+    aspver: 'aspvn',
+    vn: 'aspvn',
+    mag: 'apprm',
+    appmag: 'apprm',
+    rm: 'apprm',
+    cbo: 'aspcot',
+    cot: 'aspcot',
+    appilo: 'aspilo',
+    aur: 'appaur'
+  };
+  const cleanSlug = slugAliasMap[rawSlug] || rawSlug;
   if (cleanSlug) {
     found = list.find(s => {
       const sClean = String(s.code || '').toLowerCase().replace(/[^a-z0-9]/g, '');

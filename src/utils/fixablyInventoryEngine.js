@@ -1,6 +1,10 @@
 import * as XLSX from 'xlsx';
 import knownDcSerialsList from '../data/knownDcSerials.json' with { type: 'json' };
-import { OFFICIAL_BRANCH_DIRECTORY } from '../constants/branchDirectory.js';
+import {
+  OFFICIAL_BRANCH_DIRECTORY,
+  resolveBranchDirectoryEntry,
+  resolveCanonicalSiteName
+} from '../constants/branchDirectory.js';
 import { normalizeSite, normalizeDate } from './siteTransfersReconciler.js';
 import { getPartCategory } from './categoryFilter.js';
 import { resolveCanonicalIPhoneModel } from './partResolver.js';
@@ -2028,15 +2032,47 @@ export function hydrateFixablySnapshot(snapshot, sitesList = []) {
     }
   }
 
-  // If sites are already present and have complete segmented lists, ensure investigation counts stay synced with items
+  // If sites are already present and have complete segmented lists, heal any stale short-code site names (e.g. 'VER' -> 'MOBILECARE - VERTIS NORTH') and sync investigation counts
   if (Array.isArray(snapshot.sites) && snapshot.sites.length > 0 && snapshot.sites[0]?.metrics?.segmentedLists) {
-    const syncedInvestigationItems = snapshot.items.filter(it => it.isInvestigation);
+    let healedAnyName = false;
+    const healedSites = snapshot.sites.map(siteObj => {
+      const canonical = resolveCanonicalSiteName(siteObj.siteCode || siteObj.code, siteObj.siteName || siteObj.name);
+      if (canonical && canonical !== siteObj.siteName) {
+        healedAnyName = true;
+        const dirEntry = resolveBranchDirectoryEntry(siteObj.siteCode || siteObj.code) || {};
+        return {
+          ...siteObj,
+          siteName: canonical,
+          shipTo: siteObj.shipTo || dirEntry.ship_to || null,
+          supervisor: (!siteObj.supervisor || siteObj.supervisor === 'Store Supervisor') ? (dirEntry.contact_person || siteObj.supervisor) : siteObj.supervisor,
+          phone: siteObj.phone || dirEntry.contact_phone || '',
+          email: siteObj.email || dirEntry.contact_email || '',
+          address: siteObj.address || dirEntry.full_address || dirEntry.address || ''
+        };
+      }
+      return siteObj;
+    });
+
+    const healedItems = snapshot.items.map(it => {
+      const code = it.cleanSiteCode || it.siteCode || it.site_code;
+      const canonical = resolveCanonicalSiteName(code, it.siteName);
+      if (canonical && canonical !== it.siteName) {
+        healedAnyName = true;
+        return { ...it, siteName: canonical };
+      }
+      return it;
+    });
+
+    const syncedInvestigationItems = healedItems.filter(it => it.isInvestigation);
     if (
+      healedAnyName ||
       snapshot.globalMetrics?.investigationCount !== syncedInvestigationItems.length ||
       (snapshot.investigationItems?.length ?? 0) !== syncedInvestigationItems.length
     ) {
       return {
         ...snapshot,
+        sites: healedSites,
+        items: healedItems,
         investigationItems: syncedInvestigationItems,
         globalMetrics: {
           ...(snapshot.globalMetrics || {}),
@@ -2102,13 +2138,24 @@ export function hydrateFixablySnapshot(snapshot, sitesList = []) {
 
     if (!siteMap.has(siteCode)) {
       const isDc = siteCode === 'DC' || siteCode === 'DC-MDC';
-      const matchedSite = (sitesList || []).find(s =>
-        isDc
-          ? Boolean(s.is_dc || ['DC', 'DC-MDC'].includes(String(s.code || '').toUpperCase()) || s.id === 'site-dc')
-          : (s.code || '').toUpperCase().replace(/^(ASP|APP)\s+/, '') === siteCode
+      const matchedSite = (sitesList || []).find(s => {
+        if (!s) return false;
+        const codeUpper = String(s.code || '').toUpperCase();
+        const clean = codeUpper.replace(/^(ASP|APP)\s+/, '');
+        if (isDc) {
+          return Boolean(s.is_dc || ['DC', 'DC-MDC'].includes(codeUpper) || s.id === 'site-dc');
+        }
+        return codeUpper === siteCode || clean === siteCode ||
+          (siteCode === 'VER' && (clean === 'VN' || codeUpper === 'ASP VN')) ||
+          (siteCode === 'MAG' && (clean === 'RM' || codeUpper === 'APP RM')) ||
+          (siteCode === 'COT' && (clean === 'COT' || clean === 'CBO' || codeUpper === 'ASP COT')) ||
+          (siteCode === 'ILO' && (clean === 'ILO' || codeUpper === 'ASP ILO'));
+      });
+      const dirEntry = resolveBranchDirectoryEntry(siteCode) || OFFICIAL_BRANCH_DIRECTORY[siteCode] || OFFICIAL_BRANCH_DIRECTORY[`APP ${siteCode}`] || OFFICIAL_BRANCH_DIRECTORY[`ASP ${siteCode}`] || {};
+      const siteName = resolveCanonicalSiteName(
+        siteCode,
+        dirEntry.name || matchedSite?.name || normSite.name || it.siteName || (isDc ? 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center' : siteCode)
       );
-      const dirEntry = OFFICIAL_BRANCH_DIRECTORY[siteCode] || OFFICIAL_BRANCH_DIRECTORY[`APP ${siteCode}`] || OFFICIAL_BRANCH_DIRECTORY[`ASP ${siteCode}`] || {};
-      const siteName = dirEntry.name || matchedSite?.name || it.siteName || (isDc ? 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center' : siteCode);
 
       siteMap.set(siteCode, {
         siteCode,
@@ -2123,6 +2170,10 @@ export function hydrateFixablySnapshot(snapshot, sitesList = []) {
         region: isDc ? 'Central DC' : (dirEntry.region || (['ABR', 'CDO', 'CEB', 'COT', 'ILO', 'LAN', 'LAU', 'LIM', 'NAG', 'ZAM'].includes(siteCode) ? 'Provincial' : 'Metro Manila')),
         items: []
       });
+    }
+    const resolvedSiteName = siteMap.get(siteCode).siteName;
+    if (!it.siteName || it.siteName.trim().length <= 4 || it.siteName.trim().toUpperCase() === siteCode) {
+      it.siteName = resolvedSiteName;
     }
     siteMap.get(siteCode).items.push(it);
   });

@@ -382,15 +382,123 @@ export const OFFICIAL_BRANCH_DIRECTORY = {
 };
 
 /**
- * Normalizes a raw site code (e.g. 'APPILO' -> 'APP ILO')
+ * Canonical code alias lookup for Fixably, GSX, and internal branch codes.
+ * Maps short codes, alternate codes (e.g. VER -> ASP VN, MAG -> APP RM, CBO -> ASP COT),
+ * and stripped prefixes directly to their canonical OFFICIAL_BRANCH_DIRECTORY key.
+ */
+export const SITE_CODE_ALIAS_TO_CANONICAL = {
+  'DC': 'DC-MDC',
+  'MDC': 'DC-MDC',
+  'DCMDC': 'DC-MDC',
+  'DC-MDC': 'DC-MDC',
+  'SITE-DC': 'DC-MDC',
+  'VER': 'ASP VN',
+  'VN': 'ASP VN',
+  'ASP VER': 'ASP VN',
+  'APP VER': 'ASP VN',
+  'ASP VN': 'ASP VN',
+  'MAG': 'APP RM',
+  'RM': 'APP RM',
+  'APP MAG': 'APP RM',
+  'ASP MAG': 'APP RM',
+  'APP RM': 'APP RM',
+  'CBO': 'ASP COT',
+  'COT': 'ASP COT',
+  'ASP CBO': 'ASP COT',
+  'ASP COT': 'ASP COT',
+  'APPILO': 'ASP ILO',
+  'APP ILO': 'ASP ILO',
+  'ILO': 'ASP ILO',
+  'ASP ILO': 'ASP ILO',
+  'AUR': 'APP AUR',
+  'APP-AUR': 'APP AUR',
+  'APP AUR': 'APP AUR',
+  'BHS': 'APP BHS',
+  'GB3': 'APP GB3',
+  'PPM': 'APP PPM',
+  'GL5': 'ASP GL5',
+  'SMS': 'ASP SMS',
+  'MOA': 'APP MOA',
+  'POD': 'ASP POD',
+  'MEG': 'APP MEG',
+  'ANX': 'APP ANX',
+  'TRI': 'APP TRI',
+  'NES': 'ASP NES',
+  'FES': 'APP FES',
+  'MRK': 'ASP MRK',
+  'LIM': 'ASP LIM',
+  'NPM': 'ASP NPM',
+  'NAG': 'ASP NAG',
+  'LAU': 'ASP LAU',
+  'CEB': 'ASP CEB',
+  'ZAM': 'ASP ZAM',
+  'ABR': 'ASP ABR',
+  'CDO': 'ASP CDO',
+  'LAN': 'APP LAN'
+};
+
+/**
+ * Normalizes a raw site code (e.g. 'VER' -> 'ASP VN', 'MAG' -> 'APP RM', 'CBO' -> 'ASP COT', 'APPILO' -> 'APP ILO')
  */
 export function normalizeSiteCode(rawCode) {
   if (!rawCode) return '';
   const clean = String(rawCode).trim().toUpperCase();
   if (clean === 'APPILO') return 'APP ILO';
   if (clean === 'CBO' || clean === 'COT') return 'ASP COT';
-  if (clean === 'DC') return 'DC-MDC';
+  if (clean === 'VER' || clean === 'VN' || clean === 'ASP VER') return 'ASP VN';
+  if (clean === 'MAG' || clean === 'RM' || clean === 'APP MAG') return 'APP RM';
+  if (clean === 'AUR' || clean === 'APP-AUR') return 'APP AUR';
+  if (clean === 'DC' || clean === 'MDC' || clean === 'DCMDC') return 'DC-MDC';
   return clean;
+}
+
+/**
+ * Resolves any branch code, Fixably short code (e.g. VER, MAG, CBO, FES), or full site name
+ * to its canonical OFFICIAL_BRANCH_DIRECTORY entry.
+ */
+export function resolveBranchDirectoryEntry(codeOrName) {
+  if (!codeOrName) return null;
+  const raw = String(codeOrName).trim().toUpperCase();
+  if (!raw) return null;
+
+  if (OFFICIAL_BRANCH_DIRECTORY[raw]) return OFFICIAL_BRANCH_DIRECTORY[raw];
+
+  const aliasedKey = SITE_CODE_ALIAS_TO_CANONICAL[raw];
+  if (aliasedKey && OFFICIAL_BRANCH_DIRECTORY[aliasedKey]) {
+    return OFFICIAL_BRANCH_DIRECTORY[aliasedKey];
+  }
+
+  const stripped = raw.replace(/^(ASP|APP)\s+/, '').trim();
+  const strippedAlias = SITE_CODE_ALIAS_TO_CANONICAL[stripped];
+  if (strippedAlias && OFFICIAL_BRANCH_DIRECTORY[strippedAlias]) {
+    return OFFICIAL_BRANCH_DIRECTORY[strippedAlias];
+  }
+
+  if (OFFICIAL_BRANCH_DIRECTORY[`APP ${stripped}`]) return OFFICIAL_BRANCH_DIRECTORY[`APP ${stripped}`];
+  if (OFFICIAL_BRANCH_DIRECTORY[`ASP ${stripped}`]) return OFFICIAL_BRANCH_DIRECTORY[`ASP ${stripped}`];
+
+  return Object.values(OFFICIAL_BRANCH_DIRECTORY).find(
+    d => d?.name && d.name.trim().toUpperCase() === raw
+  ) || null;
+}
+
+/**
+ * Returns the canonical full site name (e.g. 'MOBILECARE - VERTIS NORTH') for any site code or name.
+ * Replaces bare/abbreviated codes (e.g. 'VER', 'MAG', 'VN', 'RM') with their proper complete names.
+ */
+export function resolveCanonicalSiteName(codeOrName, candidateName = '') {
+  const fromCode = resolveBranchDirectoryEntry(codeOrName);
+  if (fromCode?.name) return fromCode.name;
+
+  const fromCandidate = resolveBranchDirectoryEntry(candidateName);
+  if (fromCandidate?.name) return fromCandidate.name;
+
+  const trimmedCandidate = String(candidateName || '').trim();
+  if (trimmedCandidate && trimmedCandidate.length > 4) {
+    return trimmedCandidate;
+  }
+
+  return trimmedCandidate || String(codeOrName || '').trim();
 }
 
 /**
@@ -400,18 +508,17 @@ export function normalizeSiteCode(rawCode) {
 export function enrichSiteWithDirectory(site) {
   if (!site) return site;
   const normCode = normalizeSiteCode(site.code);
-  const dir = OFFICIAL_BRANCH_DIRECTORY[normCode]
-    || Object.values(OFFICIAL_BRANCH_DIRECTORY).find(d =>
-        (d.name && site.name && d.name.trim().toUpperCase() === site.name.trim().toUpperCase()) ||
-        (d.code && site.code && d.code.trim().toUpperCase() === site.code.trim().toUpperCase())
-      );
+  const dir = resolveBranchDirectoryEntry(normCode) || resolveBranchDirectoryEntry(site.code) || resolveBranchDirectoryEntry(site.name);
 
   if (!dir) return site;
+
+  const existingName = String(site.name || '').trim();
+  const isBareShortCode = !existingName || existingName.length <= 4 || existingName.toUpperCase() === String(site.code || '').trim().toUpperCase();
 
   return {
     ...site,
     code: normCode || site.code,
-    name: site.name || dir.name,
+    name: isBareShortCode ? dir.name : existingName,
     ship_to: site.ship_to || dir.ship_to || null,
     sold_to: site.sold_to || dir.sold_to || null,
     contact_person: site.contact_person || dir.contact_person || '',

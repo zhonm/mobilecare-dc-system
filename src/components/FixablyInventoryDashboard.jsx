@@ -31,6 +31,7 @@ import {
 import dbStorage from '../utils/dbStorage.js';
 import { supabase } from '../supabase/client.js';
 import { resolveSite } from '../utils/appContextHelpers.js';
+import { resolveCanonicalSiteName } from '../constants/branchDirectory.js';
 import { isProvincialSite } from '../utils/partResolver.js';
 import { resolveSerialFullDetails } from '../utils/serialTracker.js';
 import { syncFixablyTransfersToHistory, loadLocalTransferHistory } from '../services/transferHistoryService.js';
@@ -1004,7 +1005,7 @@ export default function FixablyInventoryDashboard({
           description: latestTr.productName || 'Transferred Service Part',
           siteCode: latestTr.toSiteName || destCode,
           cleanSiteCode: destCode,
-          siteName: latestTr.toSiteName || `MOBILECARE - ${destCode}`,
+          siteName: resolveCanonicalSiteName(destCode, latestTr.toSiteName || `MOBILECARE - ${destCode}`),
           stockType: latestTr.isDcToSite ? 'DC Stock' : 'MSPI-Owned / C/I REP',
           serialNumber: sn,
           quantity: 1,
@@ -1338,7 +1339,7 @@ export default function FixablyInventoryDashboard({
               partNumber: tr.productCode || tr.part_number || 'N/A',
               description: tr.productName || tr.description || 'Transferred Part',
               siteCode: tr.toSiteName || tr.toSiteCode || 'BRANCH',
-              siteName: tr.toSiteName || `MOBILECARE - ${tr.toSiteCode || 'BRANCH'}`,
+              siteName: resolveCanonicalSiteName(tr.toSiteCode, tr.toSiteName || `MOBILECARE - ${tr.toSiteCode || 'BRANCH'}`),
               agingDays: 0,
               statusLabel: formatConsumedOrderLabel(sn, tr),
               badgeBg: '#f5f3ff',
@@ -1411,7 +1412,7 @@ export default function FixablyInventoryDashboard({
           partNumber: latestTr.productCode || latestTr.part_number || 'N/A',
           description: latestTr.productName || latestTr.description || 'Transferred Part',
           siteCode: latestTr.toSiteName || latestTr.toSiteCode || 'BRANCH',
-          siteName: latestTr.toSiteName || `MOBILECARE - ${latestTr.toSiteCode || 'BRANCH'}`,
+          siteName: resolveCanonicalSiteName(latestTr.toSiteCode, latestTr.toSiteName || `MOBILECARE - ${latestTr.toSiteCode || 'BRANCH'}`),
           agingDays: 0,
           statusLabel: formatConsumedOrderLabel(latestTr.serialNumber || latestTr.serial_number, latestTr),
           badgeBg: '#f5f3ff',
@@ -1472,19 +1473,28 @@ export default function FixablyInventoryDashboard({
       if (!siteStockMap.has(cleanSiteCode)) {
         const siteObj = (snapshot?.sites || []).find(s => {
           const sc = String(s.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
-          return sc === cleanSiteCode;
+          return sc === cleanSiteCode ||
+            (cleanSiteCode === 'VER' && sc === 'VN') ||
+            (cleanSiteCode === 'MAG' && sc === 'RM') ||
+            (cleanSiteCode === 'COT' && sc === 'CBO');
         }) || (sites || []).find(s => {
           const sc = String(s.code || s.site_code || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
-          return sc === cleanSiteCode;
+          return sc === cleanSiteCode ||
+            (cleanSiteCode === 'VER' && sc === 'VN') ||
+            (cleanSiteCode === 'MAG' && sc === 'RM') ||
+            (cleanSiteCode === 'COT' && sc === 'CBO');
         });
 
         const isDcItem = isFixablyDcSite(it);
         const isProv = !isDcItem && (provCodes.has(cleanSiteCode) || isProvincialSite(siteObj || { code: cleanSiteCode, name: it.siteName }));
+        const resolvedSiteName = isDcItem
+          ? 'Central DC Warehouse (DC-MDC)'
+          : resolveCanonicalSiteName(cleanSiteCode, siteObj?.siteName || siteObj?.name || it.siteName || `Service Branch ${cleanSiteCode}`);
 
         siteStockMap.set(cleanSiteCode, {
           siteCode: it.siteCode || cleanSiteCode,
           cleanCode: cleanSiteCode,
-          siteName: it.siteName || siteObj?.siteName || siteObj?.name || (isDcItem ? 'Central DC Warehouse (DC-MDC)' : `Service Branch ${cleanSiteCode}`),
+          siteName: resolvedSiteName,
           region: isDcItem ? 'central_dc' : (isProv ? 'provincial' : 'metro_manila'),
           totalUnits: 0,
           dcStockUnits: 0,
