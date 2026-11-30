@@ -1418,22 +1418,25 @@ export function useCloudSync({
                     snapshot_data: { records: cachedUsed || [] }
                   });
                 }
-                (async () => {
-                  try {
-                    const { data: fullUsedDoc } = await withTimeout(
-                      supabase.from('saved_records').select('*').eq('id', 'master_used_parts_registry').maybeSingle(),
-                      15000,
-                      'master_used_parts_registry_bg'
-                    );
-                    if (fullUsedDoc?.snapshot_data?.records && Array.isArray(fullUsedDoc.snapshot_data.records)) {
-                      await dbStorage.setItem('mdc_master_used_parts_registry', fullUsedDoc.snapshot_data.records, { skipLocalStorage: true });
-                      if (fullUsedDoc.updated_at) {
-                        try { localStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at); } catch (e) {}
-                        dbStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at).catch(() => {});
+                // Defer non-urgent 6-10 MB historical used parts archive hydration until after initial dashboard paint
+                setTimeout(() => {
+                  (async () => {
+                    try {
+                      const { data: fullUsedDoc } = await withTimeout(
+                        supabase.from('saved_records').select('*').eq('id', 'master_used_parts_registry').maybeSingle(),
+                        15000,
+                        'master_used_parts_registry_bg'
+                      );
+                      if (fullUsedDoc?.snapshot_data?.records && Array.isArray(fullUsedDoc.snapshot_data.records)) {
+                        await dbStorage.setItem('mdc_master_used_parts_registry', fullUsedDoc.snapshot_data.records, { skipLocalStorage: true });
+                        if (fullUsedDoc.updated_at) {
+                          try { localStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at); } catch (e) {}
+                          dbStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at).catch(() => {});
+                        }
                       }
-                    }
-                  } catch (e) {}
-                })();
+                    } catch (e) {}
+                  })();
+                }, 4000);
               }
             } else {
               systemRows.push({

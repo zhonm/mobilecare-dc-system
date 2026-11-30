@@ -546,6 +546,32 @@ export function expandInventoryUnit(c) {
  */
 export function saveInventoryToLocalStorage(units) {
   if (typeof localStorage === 'undefined' || !Array.isArray(units)) return;
+  // For large datasets (>2,500 units), skip expensive full JSON.stringify passes that exceed
+  // browser 5MB localStorage quotas and block the main thread; IndexedDB (dbStorage) holds the full dataset.
+  if (units.length > 2500) {
+    try {
+      const activeUnits = [];
+      const recentUsed = [];
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (!u) continue;
+        if (String(u.status || '').toLowerCase() !== 'used') {
+          if (activeUnits.length < 2000) activeUnits.push(compactInventoryUnit(u));
+        } else if (recentUsed.length < 500) {
+          recentUsed.push(compactInventoryUnit(u));
+        }
+      }
+      const subset = activeUnits.concat(recentUsed).filter(Boolean);
+      const serialized = JSON.stringify(subset);
+      if (serialized.length <= 1500000) {
+        localStorage.setItem('mdc_inventory', serialized);
+      }
+    } catch {
+      // IndexedDB is authoritative for large inventory sets; avoid noisy quota warnings
+    }
+    return;
+  }
+
   try {
     const fullJson = JSON.stringify(units);
     // Safari origin quota is ~5MB total. If payload is > 1.2MB, directly compact to stay under quota safely
@@ -555,20 +581,12 @@ export function saveInventoryToLocalStorage(units) {
       return;
     }
     localStorage.setItem('mdc_inventory', fullJson);
-  } catch (err) {
+  } catch {
     try {
       const compacted = units.map(compactInventoryUnit).filter(Boolean);
       localStorage.setItem('mdc_inventory', JSON.stringify(compacted));
-    } catch (e2) {
-      try {
-        const activeAndRecent = units.filter(u => u && String(u.status || '').toLowerCase() !== 'used').concat(
-          units.filter(u => u && String(u.status || '').toLowerCase() === 'used').slice(0, 1500)
-        );
-        const compactedSubset = activeAndRecent.map(compactInventoryUnit).filter(Boolean);
-        localStorage.setItem('mdc_inventory', JSON.stringify(compactedSubset));
-      } catch (e3) {
-        console.warn('[LocalStorage] Could not save inventory even in compact mode:', e3?.message);
-      }
+    } catch {
+      // IndexedDB holds the full inventory dataset
     }
   }
 }

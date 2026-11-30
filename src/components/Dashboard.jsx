@@ -46,13 +46,6 @@ import {
   CartesianGrid,
   ReferenceLine
 } from 'recharts';
-import { generatePackingListPDF } from '../utils/pdfGenerator';
-import {
-  exportDashboardReportToExcel,
-  exportDashboardReportToPDF,
-  exportDcInventoryToExcel,
-  exportDcInventoryToPDF
-} from '../utils/dashboardReportExporter';
 import { captureChartsFromContainer } from '../utils/pdfChartCapture';
 import {
   getMasterlistSummary,
@@ -73,7 +66,6 @@ import {
 } from '../utils/kgbConsumptionEngine';
 import { supabase } from '../supabase/client.js';
 import dbStorage from '../utils/dbStorage';
-import { parseUniversalExcel } from '../utils/excelParser';
 import { isPartMatchingCategoryFilter, getCategoryForPart } from '../utils/categoryFilter';
 import {
   filterActiveOutboundShipments,
@@ -162,7 +154,7 @@ export default function Dashboard() {
   // PDF Download Selection Modal State (Superadmin exclusive)
   const [pdfSelectModalState, setPdfSelectModalState] = useState(null);
 
-  const handleRequestPrintOrPDF = (shipmentObj, items, siteObj, customOptions = {}) => {
+  const handleRequestPrintOrPDF = async (shipmentObj, items, siteObj, customOptions = {}) => {
     const includeDeclaration = isSuperadmin
       ? (customOptions?.includeDeclarationForm !== undefined ? customOptions.includeDeclarationForm : true)
       : false;
@@ -183,6 +175,7 @@ export default function Dashboard() {
     };
 
     const sourceItems = items && items.length > 0 ? items : (targetShipment?.items || shipmentObj?.items || []);
+    const { generatePackingListPDF } = await import('../utils/pdfGenerator');
     generatePackingListPDF(targetShipment, sourceItems, siteObj || {}, pdfOptions);
     if (includeDeclaration) {
       showToast?.(`Downloaded 2-Page PDF (Packing List + Declaration Form) for ${targetShipment?.invoice_ref || shipmentObj?.invoice_ref || 'manifest'}`, 'info');
@@ -864,6 +857,7 @@ export default function Dashboard() {
         chartImages = [];
       }
 
+      const { exportDashboardReportToExcel } = await import('../utils/dashboardReportExporter');
       await exportDashboardReportToExcel({
         activeTab: reportTab,
         masterPartsReport: partsReportToExport,
@@ -918,6 +912,7 @@ export default function Dashboard() {
         typeof document !== 'undefined' ? (document.querySelector('.dashboard-page') || document.body) : null
       );
 
+      const { exportDashboardReportToPDF } = await import('../utils/dashboardReportExporter');
       exportDashboardReportToPDF({
         activeTab: reportTab,
         masterPartsReport: partsReportToExport,
@@ -949,6 +944,7 @@ export default function Dashboard() {
 
   const handleExportDcInventoryExcel = async () => {
     try {
+      const { exportDcInventoryToExcel } = await import('../utils/dashboardReportExporter');
       await exportDcInventoryToExcel(groupedInventory, {
         filter: activeSnapshotFilter,
         search: tableSearch
@@ -960,8 +956,9 @@ export default function Dashboard() {
     }
   };
 
-  const handleExportDcInventoryPDF = () => {
+  const handleExportDcInventoryPDF = async () => {
     try {
+      const { exportDcInventoryToPDF } = await import('../utils/dashboardReportExporter');
       exportDcInventoryToPDF(groupedInventory, {
         filter: activeSnapshotFilter,
         search: tableSearch,
@@ -992,6 +989,7 @@ export default function Dashboard() {
 
     try {
       setIsUploadingMasterlist(true);
+      const { parseUniversalExcel } = await import('../utils/excelParser');
       const parsed = await parseUniversalExcel(file);
 
       // Determine rows/records to scan

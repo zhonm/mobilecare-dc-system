@@ -20,7 +20,7 @@ import {
 import { getPartCategory, resolvePartCategoryUUID } from '../utils/categoryFilter';
 import { queuedSavedRecordsUpsert, flushSavedRecordsQueue } from '../utils/savedRecordsQueue';
 import { cleanSerialNumberInput } from '../utils/serialTracker';
-import { resolveSiteFromSheetOrCode } from '../utils/excelParser';
+import { resolveSiteFromSheetOrCode } from '../utils/siteResolver';
 import { formatSiteOwner, normalizeSiteCode, recordPartTransfer } from '../services/transferHistoryService';
 import { buildScanInAuditRecord, appendScanInAuditRecords, isDcAuditSite } from '../services/scanInAuditService';
 import { parseKgbUsedFile, matchAndReconcileKgbConsumption, MASTER_USED_PARTS_REGISTRY_DOC_ID } from '../utils/kgbConsumptionEngine';
