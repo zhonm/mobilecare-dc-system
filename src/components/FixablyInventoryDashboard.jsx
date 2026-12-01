@@ -321,6 +321,7 @@ export default function FixablyInventoryDashboard({
   // 5. Cross-Site Part Number & Serial Number Search & Autocomplete State
   const [partSearchInput, setPartSearchInput] = useState('');
   const [partSearchQuery, setPartSearchQuery] = useState('');
+  const [partSearchRegionFilter, setPartSearchRegionFilter] = useState('all'); // 'all' | 'metro_manila' | 'provincial'
   const [selectedSerialUnit, setSelectedSerialUnit] = useState(null);
   const [highlightedSerial, setHighlightedSerial] = useState(null);
   const [inspectedSerialDetails, setInspectedSerialDetails] = useState(null);
@@ -328,6 +329,11 @@ export default function FixablyInventoryDashboard({
   const [highlightedPartIndex, setHighlightedPartIndex] = useState(-1);
   const [branchFilterQuery, setBranchFilterQuery] = useState('');
   const partSearchContainerRef = useRef(null);
+
+  // Reset region filter whenever a new part/serial search is executed
+  useEffect(() => {
+    setPartSearchRegionFilter('all');
+  }, [partSearchQuery]);
 
   // Close autocomplete dropdown on click outside
   useEffect(() => {
@@ -3856,12 +3862,17 @@ export default function FixablyInventoryDashboard({
                               </div>
                             </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                              <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 8px', borderRadius: '6px', background: '#0f172a', color: '#ffffff' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, textAlign: 'right' }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                                <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a' }}>
+                                  {unit.siteName || `Branch ${unit.siteCode}`}
+                                </span>
+                                <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b' }}>
+                                  Branch Location
+                                </span>
+                              </div>
+                              <span style={{ fontSize: '11.5px', fontWeight: 800, padding: '4px 9px', borderRadius: '6px', background: '#0f172a', color: '#ffffff', letterSpacing: '0.02em' }}>
                                 {unit.siteCode}
-                              </span>
-                              <span style={{ fontSize: '11px', color: '#64748b' }}>
-                                {unit.siteName || ''}
                               </span>
                             </div>
                           </div>
@@ -3920,32 +3931,19 @@ export default function FixablyInventoryDashboard({
                               </div>
                             </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                              <span
-                                style={{
-                                  fontSize: '11px',
-                                  fontWeight: 800,
-                                  padding: '2px 8px',
-                                  borderRadius: '999px',
-                                  background: item.totalUnits > 0 ? '#ecfdf5' : '#fee2e2',
-                                  color: item.totalUnits > 0 ? '#065f46' : '#991b1b',
-                                  border: item.totalUnits > 0 ? '1px solid #a7f3d0' : '1px solid #fecdd3'
-                                }}
-                              >
-                                {item.totalUnits} on-hand
-                              </span>
-                              <span
-                                style={{
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  padding: '2px 8px',
-                                  borderRadius: '999px',
-                                  background: '#f1f5f9',
-                                  color: '#334155'
-                                }}
-                              >
-                                {item.siteCount} {item.siteCount === 1 ? 'site' : 'sites'}
-                              </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
+                              <div style={{ textAlign: 'right' }}>
+                                <div style={{ fontSize: '15px', fontWeight: 800, color: item.totalUnits > 0 ? '#047857' : '#b91c1c', fontVariantNumeric: 'tabular-nums', lineHeight: 1.1 }}>
+                                  {item.totalUnits}
+                                  <span style={{ fontSize: '11px', fontWeight: 600, color: '#64748b', marginLeft: '4px' }}>
+                                    {item.totalUnits === 1 ? 'unit' : 'units'}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748b', marginTop: '2px' }}>
+                                  {item.siteCount} {item.siteCount === 1 ? 'branch site' : 'branch sites'}
+                                </div>
+                              </div>
+                              <ChevronRight size={15} color="#94a3b8" />
                             </div>
                           </div>
                         );
@@ -3967,61 +3965,74 @@ export default function FixablyInventoryDashboard({
             {partStockBySite && (
               <div
                 style={{
-                  marginTop: '16px',
-                  padding: '16px',
+                  marginTop: '18px',
+                  padding: '20px',
                   background: '#f8fafc',
-                  border: '1.5px solid #e2e8f0',
-                  borderRadius: '10px'
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '12px'
                 }}
               >
                 {/* Dedicated Serial Located Card */}
                 {partStockBySite.locatedSerial && (
                   <div
                     style={{
-                      marginBottom: '16px',
-                      padding: '14px 18px',
-                      background: 'linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 100%)',
-                      border: '2px solid #86efac',
+                      marginBottom: '18px',
+                      padding: '16px 20px',
+                      background: '#ffffff',
+                      border: '1px solid #cbd5e1',
+                      borderLeft: '4px solid #16a34a',
                       borderRadius: '10px',
-                      boxShadow: '0 4px 12px rgba(22, 163, 74, 0.08)'
+                      boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)'
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
-                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
-                        <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: '#16a34a', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, boxShadow: '0 2px 6px rgba(22, 163, 74, 0.3)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', flex: '1 1 320px' }}>
+                        <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#15803d', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                           <Barcode size={22} />
                         </div>
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#15803d', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                            <span style={{ fontSize: '11px', fontWeight: 800, color: '#15803d', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                               Serial Number Located
                             </span>
-                            <span style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)' }}>
+                            <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: partStockBySite.locatedSerial.badgeBg || '#fee2e2', color: partStockBySite.locatedSerial.badgeColor || '#dc2626' }}>
+                              {partStockBySite.locatedSerial.agingDays}d {partStockBySite.locatedSerial.statusLabel || ''}
+                            </span>
+                            <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: '#f1f5f9', color: '#334155', border: '1px solid #e2e8f0' }}>
+                              {partStockBySite.locatedSerial.stockType || 'Stock'}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)', letterSpacing: '-0.01em' }}>
                               {partStockBySite.locatedSerial.serialNumber}
                             </span>
                             <button
                               type="button"
                               onClick={() => handleCopy(partStockBySite.locatedSerial.serialNumber, 'Serial')}
-                              style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#16a34a', padding: '2px' }}
+                              style={{ border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: '5px', cursor: 'pointer', color: '#475569', padding: '3px 6px', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 600 }}
                               title="Copy serial"
                             >
-                              <Copy size={13} />
+                              <Copy size={12} />
+                              <span>Copy</span>
                             </button>
-                            <span style={{ fontSize: '11px', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', background: partStockBySite.locatedSerial.badgeBg || '#fee2e2', color: partStockBySite.locatedSerial.badgeColor || '#dc2626' }}>
-                              {partStockBySite.locatedSerial.agingDays}d {partStockBySite.locatedSerial.statusLabel || ''}
-                            </span>
-                            <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: '#ffffff', color: '#1e293b', border: '1px solid #cbd5e1' }}>
-                              {partStockBySite.locatedSerial.stockType || 'Stock'}
-                            </span>
                           </div>
 
                           <div style={{ fontSize: '13px', color: '#334155', marginTop: '4px' }}>
-                            Part: <strong style={{ color: '#0284c7', fontFamily: 'var(--font-sans)' }}>{partStockBySite.locatedSerial.partNumber}</strong> — {partStockBySite.locatedSerial.description || partStockBySite.partDescription || 'Apple Genuine Component'}
+                            <strong style={{ color: '#0f172a', fontFamily: 'var(--font-sans)' }}>{partStockBySite.locatedSerial.partNumber}</strong>
+                            <span style={{ color: '#94a3b8', margin: '0 6px' }}>•</span>
+                            <span>{partStockBySite.locatedSerial.description || partStockBySite.partDescription || 'Apple Genuine Component'}</span>
                           </div>
 
-                          <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <MapPin size={13} color="#0284c7" />
-                            <span>Currently on-hand at: <strong style={{ color: '#0f172a' }}>{partStockBySite.locatedSerial.siteCode}</strong> — {partStockBySite.locatedSerial.siteName || `Branch ${partStockBySite.locatedSerial.siteCode}`}</span>
+                          <div style={{ marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '5px 10px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
+                            <MapPin size={14} color="#0284c7" />
+                            <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>On-hand at:</span>
+                            <span style={{ fontSize: '11px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: '#0f172a', color: '#ffffff' }}>
+                              {partStockBySite.locatedSerial.siteCode}
+                            </span>
+                            <strong style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a' }}>
+                              {partStockBySite.locatedSerial.siteName || `Branch ${partStockBySite.locatedSerial.siteCode}`}
+                            </strong>
                           </div>
                         </div>
                       </div>
@@ -4031,21 +4042,20 @@ export default function FixablyInventoryDashboard({
                           type="button"
                           onClick={() => handleSelectSerial(partStockBySite.locatedSerial)}
                           style={{
-                            padding: '8px 14px',
-                            background: '#16a34a',
+                            padding: '9px 14px',
+                            background: '#0f172a',
                             color: '#ffffff',
                             border: 'none',
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                            fontWeight: 800,
+                            borderRadius: '7px',
+                            fontSize: '12.5px',
+                            fontWeight: 700,
                             cursor: 'pointer',
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '6px',
-                            boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)'
+                            gap: '6px'
                           }}
                         >
-                          <Building2 size={13} />
+                          <Building2 size={14} />
                           <span>Jump to {partStockBySite.locatedSerial.siteCode} Stock &amp; Highlight</span>
                         </button>
 
@@ -4064,12 +4074,12 @@ export default function FixablyInventoryDashboard({
                             if (sd) setInspectedSerialDetails(sd);
                           }}
                           style={{
-                            padding: '8px 14px',
+                            padding: '9px 14px',
                             background: '#ffffff',
-                            color: '#0369a1',
-                            border: '1.5px solid #0284c7',
-                            borderRadius: '6px',
-                            fontSize: '12px',
+                            color: '#0f172a',
+                            border: '1px solid #cbd5e1',
+                            borderRadius: '7px',
+                            fontSize: '12.5px',
                             fontWeight: 700,
                             cursor: 'pointer',
                             display: 'flex',
@@ -4077,7 +4087,7 @@ export default function FixablyInventoryDashboard({
                             gap: '6px'
                           }}
                         >
-                          <Zap size={13} />
+                          <Zap size={14} color="#0284c7" />
                           <span>Serial Dossier</span>
                         </button>
                       </div>
@@ -4085,149 +4095,436 @@ export default function FixablyInventoryDashboard({
                   </div>
                 )}
 
-                {/* Result Summary Bar */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px', paddingBottom: '12px', borderBottom: '1px solid #cbd5e1' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                      <Package size={20} color="#0284c7" />
+                {/* Result Summary Bar: Part Identity, Availability Status & Network Totals */}
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '16px',
+                    marginBottom: '18px',
+                    padding: '16px 20px',
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '10px',
+                    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.03)'
+                  }}
+                >
+                  {/* Part Details & Status */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 300px', minWidth: 0 }}>
+                    <div
+                      style={{
+                        width: '46px',
+                        height: '46px',
+                        borderRadius: '10px',
+                        background: '#f1f5f9',
+                        border: '1px solid #e2e8f0',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0
+                      }}
+                    >
+                      <Package size={22} color="#0f172a" />
                     </div>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontSize: '20px',
+                            fontWeight: 800,
+                            color: '#0f172a',
+                            fontFamily: 'var(--font-sans)',
+                            letterSpacing: '-0.02em',
+                            lineHeight: 1.1
+                          }}
+                        >
                           {partStockBySite.searchedPartNumber}
                         </span>
-                        <span style={{ fontSize: '11px', fontWeight: 800, background: '#0284c7', color: '#ffffff', padding: '2px 8px', borderRadius: '999px' }}>
-                          {partStockBySite.totalNetworkUnits} Total Units On-Hand
-                        </span>
-                        <span style={{ fontSize: '11px', fontWeight: 700, background: '#e0e7ff', color: '#3730a3', border: '1px solid #c7d2fe', padding: '2px 8px', borderRadius: '999px' }}>
-                          Available at {partStockBySite.sitesCount} {partStockBySite.sitesCount === 1 ? 'Branch Site' : 'Branch Sites'}
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(partStockBySite.searchedPartNumber, 'Part Number')}
+                          style={{
+                            border: '1px solid #e2e8f0',
+                            background: '#f8fafc',
+                            borderRadius: '5px',
+                            cursor: 'pointer',
+                            color: '#64748b',
+                            padding: '3px 6px',
+                            display: 'inline-flex',
+                            alignItems: 'center'
+                          }}
+                          title="Copy part number"
+                        >
+                          <Copy size={12} />
+                        </button>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            padding: '3px 10px',
+                            borderRadius: '6px',
+                            background: partStockBySite.totalNetworkUnits > 0 ? '#f0fdf4' : '#fef2f2',
+                            color: partStockBySite.totalNetworkUnits > 0 ? '#15803d' : '#b91c1c',
+                            border: partStockBySite.totalNetworkUnits > 0 ? '1px solid #bbf7d0' : '1px solid #fecaca'
+                          }}
+                        >
+                          {partStockBySite.totalNetworkUnits > 0 ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                          <span>{partStockBySite.totalNetworkUnits > 0 ? 'In Stock' : 'Out of Stock'}</span>
                         </span>
                       </div>
-                      <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '2px' }}>
+                      <div style={{ fontSize: '14px', fontWeight: 500, color: '#334155', marginTop: '4px' }}>
                         {partStockBySite.partDescription || 'Apple Genuine Service Part'}
                       </div>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedSerialUnit(null);
-                      setHighlightedSerial(null);
-                      setPartSearchInput('');
-                      setPartSearchQuery('');
-                      setIsPartDropdownOpen(false);
-                    }}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '6px 12px',
-                      background: '#ffffff',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      color: '#64748b',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <X size={13} />
-                    <span>Clear Search</span>
-                  </button>
+                  {/* Key Metrics + Clear Action */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '20px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '18px', padding: '6px 16px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                          Total On-Hand
+                        </div>
+                        <div style={{ fontSize: '20px', fontWeight: 800, color: partStockBySite.totalNetworkUnits > 0 ? '#047857' : '#b91c1c', lineHeight: 1.15, fontVariantNumeric: 'tabular-nums', marginTop: '2px' }}>
+                          {partStockBySite.totalNetworkUnits.toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ width: '1px', height: '28px', background: '#cbd5e1' }} />
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                          Branch {partStockBySite.sitesCount === 1 ? 'Site' : 'Sites'}
+                        </div>
+                        <div style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a', lineHeight: 1.15, fontVariantNumeric: 'tabular-nums', marginTop: '2px' }}>
+                          {partStockBySite.sitesCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSerialUnit(null);
+                        setHighlightedSerial(null);
+                        setPartSearchInput('');
+                        setPartSearchQuery('');
+                        setIsPartDropdownOpen(false);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '8px 14px',
+                        background: '#ffffff',
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '7px',
+                        fontSize: '12.5px',
+                        fontWeight: 700,
+                        color: '#475569',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <X size={14} />
+                      <span>Clear</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Branch Stock Availability Listing */}
                 {partStockBySite.sitesWithStock.length === 0 ? (
-                  <div style={{ padding: '28px 16px', textAlign: 'center', background: '#ffffff', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
-                    <AlertTriangle size={32} color="#d97706" style={{ margin: '0 auto 8px', opacity: 0.8 }} />
-                    <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a' }}>
+                  <div style={{ padding: '32px 20px', textAlign: 'center', background: '#ffffff', borderRadius: '10px', border: '1px dashed #cbd5e1' }}>
+                    <AlertTriangle size={32} color="#d97706" style={{ margin: '0 auto 10px', opacity: 0.85 }} />
+                    <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>
                       No Available Stock for Part #{partStockBySite.searchedPartNumber}
                     </div>
-                    <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '4px' }}>
+                    <div style={{ fontSize: '13px', color: '#64748b', marginTop: '4px', maxWidth: '520px', marginLeft: 'auto', marginRight: 'auto' }}>
                       Currently 0 on-hand units across all 26 authorized service locations. You may create a parts requisition or check alternative part numbers.
                     </div>
                   </div>
                 ) : (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '10px' }}>
-                    {partStockBySite.sitesWithStock.map(site => {
-                      const isCurrentSelected = Boolean(selectedSiteCode && selectedSiteCode.toUpperCase() === site.cleanCode.toUpperCase());
+                  (() => {
+                    const mmSites = partStockBySite.sitesWithStock.filter(s => s.region === 'metro_manila');
+                    const provSites = partStockBySite.sitesWithStock.filter(s => s.region !== 'metro_manila');
+                    const mmUnits = mmSites.reduce((sum, s) => sum + s.totalUnits, 0);
+                    const provUnits = provSites.reduce((sum, s) => sum + s.totalUnits, 0);
+                    const displayedSearchSites =
+                      partSearchRegionFilter === 'metro_manila'
+                        ? mmSites
+                        : partSearchRegionFilter === 'provincial'
+                          ? provSites
+                          : partStockBySite.sitesWithStock;
 
-                      return (
-                        <div
-                          key={site.siteCode}
-                          style={{
-                            background: '#ffffff',
-                            border: isCurrentSelected ? '2px solid #0284c7' : '1px solid #cbd5e1',
-                            borderRadius: '8px',
-                            padding: '12px 14px',
-                            boxShadow: isCurrentSelected ? '0 4px 12px rgba(2, 132, 199, 0.15)' : '0 1px 3px rgba(15, 23, 42, 0.04)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            justifyContent: 'space-between',
-                            transition: 'all 0.15s ease'
-                          }}
-                        >
-                          <div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', marginBottom: '6px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ background: '#0f172a', color: '#ffffff', padding: '2px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 800 }}>
-                                  {site.siteCode}
-                                </span>
-                                <span style={{ fontSize: '10.5px', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', background: site.region === 'metro_manila' ? '#eff6ff' : '#fffbeb', color: site.region === 'metro_manila' ? '#0369a1' : '#b45309' }}>
-                                  {site.region === 'metro_manila' ? 'Metro Manila' : 'Provincial'}
-                                </span>
+                    return (
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px', padding: '0 2px' }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                            Branch Availability Breakdown — Sorted by Highest Stock
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            {mmSites.length > 0 && provSites.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPartSearchRegionFilter('all')}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  padding: '4px 11px',
+                                  borderRadius: '999px',
+                                  cursor: 'pointer',
+                                  background: partSearchRegionFilter === 'all' ? '#0f172a' : '#ffffff',
+                                  color: partSearchRegionFilter === 'all' ? '#ffffff' : '#475569',
+                                  border: partSearchRegionFilter === 'all' ? '1px solid #0f172a' : '1px solid #cbd5e1',
+                                  boxShadow: partSearchRegionFilter === 'all' ? '0 2px 6px rgba(15, 23, 42, 0.18)' : 'none',
+                                  transition: 'all 0.15s ease'
+                                }}
+                                title="Show all sites"
+                              >
+                                <span>All: <strong>{partStockBySite.sitesWithStock.length}</strong></span>
+                              </button>
+                            )}
+                            {mmSites.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPartSearchRegionFilter(prev => (prev === 'metro_manila' ? 'all' : 'metro_manila'))}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  padding: '4px 11px',
+                                  borderRadius: '999px',
+                                  cursor: 'pointer',
+                                  background: partSearchRegionFilter === 'metro_manila' ? '#0284c7' : '#eff6ff',
+                                  color: partSearchRegionFilter === 'metro_manila' ? '#ffffff' : '#0369a1',
+                                  border: partSearchRegionFilter === 'metro_manila' ? '1px solid #0284c7' : '1px solid #bae6fd',
+                                  boxShadow: partSearchRegionFilter === 'metro_manila' ? '0 2px 6px rgba(2, 132, 199, 0.28)' : 'none',
+                                  transition: 'all 0.15s ease'
+                                }}
+                                title={partSearchRegionFilter === 'metro_manila' ? 'Click to show all sites' : 'Filter to Metro Manila sites only'}
+                              >
+                                <Building2 size={12} color={partSearchRegionFilter === 'metro_manila' ? '#ffffff' : '#0284c7'} />
+                                <span>Metro Manila: <strong>{mmSites.length}</strong> ({mmUnits} {mmUnits === 1 ? 'unit' : 'units'})</span>
+                              </button>
+                            )}
+                            {provSites.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPartSearchRegionFilter(prev => (prev === 'provincial' ? 'all' : 'provincial'))}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  padding: '4px 11px',
+                                  borderRadius: '999px',
+                                  cursor: 'pointer',
+                                  background: partSearchRegionFilter === 'provincial' ? '#d97706' : '#fffbeb',
+                                  color: partSearchRegionFilter === 'provincial' ? '#ffffff' : '#b45309',
+                                  border: partSearchRegionFilter === 'provincial' ? '1px solid #d97706' : '1px solid #fde68a',
+                                  boxShadow: partSearchRegionFilter === 'provincial' ? '0 2px 6px rgba(217, 119, 6, 0.28)' : 'none',
+                                  transition: 'all 0.15s ease'
+                                }}
+                                title={partSearchRegionFilter === 'provincial' ? 'Click to show all sites' : 'Filter to Provincial sites only'}
+                              >
+                                <MapPin size={12} color={partSearchRegionFilter === 'provincial' ? '#ffffff' : '#d97706'} />
+                                <span>Provincial: <strong>{provSites.length}</strong> ({provUnits} {provUnits === 1 ? 'unit' : 'units'})</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '14px' }}>
+                          {displayedSearchSites.map(site => {
+                            const isCurrentSelected = Boolean(selectedSiteCode && selectedSiteCode.toUpperCase() === site.cleanCode.toUpperCase());
+                            const isMetroManila = site.region === 'metro_manila';
+                            const regionAccent = isMetroManila ? '#0284c7' : '#d97706';
+
+                            return (
+                              <div
+                                key={site.siteCode}
+                                style={{
+                                  background: '#ffffff',
+                                  border: isCurrentSelected ? `2px solid ${regionAccent}` : '1px solid #cbd5e1',
+                                  borderTop: `3px solid ${regionAccent}`,
+                                  borderRadius: '10px',
+                                  padding: '14px 16px',
+                                  boxShadow: isCurrentSelected
+                                    ? `0 4px 14px ${isMetroManila ? 'rgba(2, 132, 199, 0.16)' : 'rgba(217, 119, 6, 0.16)'}`
+                                    : '0 1px 2px rgba(15, 23, 42, 0.04)',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  justifyContent: 'space-between',
+                                  gap: '12px',
+                                  transition: 'all 0.15s ease'
+                                }}
+                              >
+                                {/* Top Row: Site Code + Distinct Region Badge (Left) & Simple Stock Quantity (Right) */}
+                                <div>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '9px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                      <span
+                                        style={{
+                                          background: '#0f172a',
+                                          color: '#ffffff',
+                                          padding: '2px 7px',
+                                          borderRadius: '4px',
+                                          fontSize: '11px',
+                                          fontWeight: 800,
+                                          letterSpacing: '0.03em'
+                                        }}
+                                      >
+                                        {site.siteCode}
+                                      </span>
+                                      <span
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '4px',
+                                          fontSize: '11px',
+                                          fontWeight: 800,
+                                          padding: '2px 8px',
+                                          borderRadius: '999px',
+                                          background: isMetroManila ? '#eff6ff' : '#fffbeb',
+                                          color: isMetroManila ? '#0369a1' : '#b45309',
+                                          border: isMetroManila ? '1px solid #bae6fd' : '1px solid #fde68a',
+                                          letterSpacing: '0.01em'
+                                        }}
+                                      >
+                                        {isMetroManila ? <Building2 size={11} color="#0284c7" /> : <MapPin size={11} color="#d97706" />}
+                                        <span>{isMetroManila ? 'Metro Manila' : 'Provincial'}</span>
+                                      </span>
+                                    </div>
+
+                                    <div
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'baseline',
+                                        gap: '4px',
+                                        flexShrink: 0
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          fontSize: '20px',
+                                          fontWeight: 800,
+                                          color: '#047857',
+                                          lineHeight: 1,
+                                          fontVariantNumeric: 'tabular-nums'
+                                        }}
+                                      >
+                                        {site.totalUnits}
+                                      </span>
+                                      <span
+                                        style={{
+                                          fontSize: '11.5px',
+                                          fontWeight: 700,
+                                          color: '#475569'
+                                        }}
+                                      >
+                                        {site.totalUnits === 1 ? 'unit' : 'units'}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {/* Highlighted Site Name with Region-Coded Accent */}
+                                  <div
+                                    style={{
+                                      borderLeft: `3px solid ${regionAccent}`,
+                                      paddingLeft: '9px'
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        fontSize: '14.5px',
+                                        fontWeight: 800,
+                                        color: '#0f172a',
+                                        lineHeight: 1.3,
+                                        letterSpacing: '-0.01em',
+                                        wordBreak: 'break-word'
+                                      }}
+                                    >
+                                      {site.siteName}
+                                    </div>
+                                  </div>
+                                </div>
+
+                            {/* Middle Section: Structured Stock Breakdown */}
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: site.agingBrackets.dead > 0 ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)',
+                                gap: '8px',
+                                padding: '9px 12px',
+                                background: '#f8fafc',
+                                border: '1px solid #e2e8f0',
+                                borderRadius: '8px'
+                              }}
+                            >
+                              <div>
+                                <div style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748b' }}>DC Stock</div>
+                                <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a', fontVariantNumeric: 'tabular-nums', marginTop: '1px' }}>
+                                  {site.dcStockUnits}
+                                </div>
                               </div>
-
-                              <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#059669', background: '#ecfdf5', border: '1px solid #a7f3d0', padding: '2px 8px', borderRadius: '999px' }}>
-                                {site.totalUnits} {site.totalUnits === 1 ? 'unit' : 'units'} on-hand
-                              </span>
-                            </div>
-
-                            <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>
-                              {site.siteName}
-                            </div>
-
-                            <div style={{ display: 'flex', gap: '10px', fontSize: '11.5px', color: '#64748b', marginBottom: '10px' }}>
-                              <span>DC Stock: <strong style={{ color: '#0f172a' }}>{site.dcStockUnits}</strong></span>
-                              <span>•</span>
-                              <span>MSPI-Owned: <strong style={{ color: '#0f172a' }}>{site.mspiOwnedUnits}</strong></span>
+                              <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: '10px' }}>
+                                <div style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748b' }}>MSPI-Owned</div>
+                                <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a', fontVariantNumeric: 'tabular-nums', marginTop: '1px' }}>
+                                  {site.mspiOwnedUnits}
+                                </div>
+                              </div>
                               {site.agingBrackets.dead > 0 && (
-                                <>
-                                  <span>•</span>
-                                  <span style={{ color: '#dc2626', fontWeight: 700 }}>{site.agingBrackets.dead} dead</span>
-                                </>
+                                <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: '10px' }}>
+                                  <div style={{ fontSize: '10.5px', fontWeight: 600, color: '#b91c1c' }}>Dead Stock</div>
+                                  <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#dc2626', fontVariantNumeric: 'tabular-nums', marginTop: '1px' }}>
+                                    {site.agingBrackets.dead}
+                                  </div>
+                                </div>
                               )}
                             </div>
-                          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleSelectSiteFromSearch(site)}
-                            style={{
-                              width: '100%',
-                              padding: '7px 10px',
-                              borderRadius: '6px',
-                              border: isCurrentSelected ? '1.5px solid #0284c7' : '1px solid #cbd5e1',
-                              background: isCurrentSelected ? '#0284c7' : '#f8fafc',
-                              color: isCurrentSelected ? '#ffffff' : '#0369a1',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '6px',
-                              transition: 'all 0.15s ease'
-                            }}
-                          >
-                            <Building2 size={13} />
-                            <span>{isCurrentSelected ? 'Currently Viewing This Branch' : `View ${site.siteCode} Stock →`}</span>
-                          </button>
-                        </div>
-                      );
-                    })}
+                            {/* Bottom Action Button */}
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSiteFromSearch(site)}
+                              style={{
+                                width: '100%',
+                                padding: '9px 12px',
+                                borderRadius: '8px',
+                                border: isCurrentSelected ? `1.5px solid ${regionAccent}` : '1px solid #cbd5e1',
+                                background: isCurrentSelected ? regionAccent : '#ffffff',
+                                color: isCurrentSelected ? '#ffffff' : '#0f172a',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '6px',
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              {isMetroManila
+                                ? <Building2 size={14} color={isCurrentSelected ? '#ffffff' : '#0284c7'} />
+                                : <MapPin size={14} color={isCurrentSelected ? '#ffffff' : '#d97706'} />}
+                              <span>{isCurrentSelected ? 'Currently Viewing This Branch' : `View ${site.siteCode} Stock`}</span>
+                              {!isCurrentSelected && <ChevronRight size={14} color="#64748b" />}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
+                    );
+                  })()
                 )}
               </div>
             )}
