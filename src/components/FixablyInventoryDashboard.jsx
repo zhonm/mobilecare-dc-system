@@ -330,9 +330,12 @@ export default function FixablyInventoryDashboard({
   const [branchFilterQuery, setBranchFilterQuery] = useState('');
   const partSearchContainerRef = useRef(null);
 
-  // Reset region filter whenever a new part/serial search is executed
+  // Reset region filter and clear any previously selected site whenever a new part/serial search is executed
   useEffect(() => {
     setPartSearchRegionFilter('all');
+    if (partSearchQuery) {
+      setSelectedSiteCode('');
+    }
   }, [partSearchQuery]);
 
   // Close autocomplete dropdown on click outside
@@ -1555,8 +1558,14 @@ export default function FixablyInventoryDashboard({
     setPartSearchInput(unit.serialNumber);
     setPartSearchQuery(unit.serialNumber);
     setIsPartDropdownOpen(false);
+    setSelectedSiteCode('');
+    setHighlightedSerial(unit.serialNumber);
 
-    // Auto-navigate to the branch site
+    showToast?.(`Located serial ${unit.serialNumber} at ${unit.siteName || unit.siteCode}`, 'success');
+  }, [showToast]);
+
+  const handleJumpToSerialSite = useCallback((unit) => {
+    if (!unit) return;
     const cleanSiteCode = String(unit.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
     const siteObj = branchSites.find(s => {
       const sc = String(s.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
@@ -1575,13 +1584,11 @@ export default function FixablyInventoryDashboard({
     setExpandedPartPn(unit.partNumber);
     setHighlightedSerial(unit.serialNumber);
 
-    showToast?.(`Located serial ${unit.serialNumber} at ${unit.siteName || unit.siteCode}`, 'success');
-
     setTimeout(() => {
       const el = document.getElementById(`serial-chip-${unit.serialNumber}`) || document.getElementById('branch-stock-section');
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 150);
-  }, [branchSites, sites, showToast]);
+  }, [branchSites, sites]);
 
   const handleSelectSiteFromSearch = useCallback((site) => {
     if (!site) return;
@@ -3898,6 +3905,7 @@ export default function FixablyInventoryDashboard({
                             key={item.partNumber}
                             onClick={() => {
                               setSelectedSerialUnit(null);
+                              setSelectedSiteCode('');
                               setPartSearchInput(item.partNumber);
                               setPartSearchQuery(item.partNumber);
                               setIsPartDropdownOpen(false);
@@ -4040,7 +4048,7 @@ export default function FixablyInventoryDashboard({
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <button
                           type="button"
-                          onClick={() => handleSelectSerial(partStockBySite.locatedSerial)}
+                          onClick={() => handleJumpToSerialSite(partStockBySite.locatedSerial)}
                           style={{
                             padding: '9px 14px',
                             background: '#0f172a',

@@ -2302,10 +2302,29 @@ export function isDraftSupersededOrFulfilled(draft, allShipments = [], sitesList
       }
     }
 
-    // Rule B: Un-serialized draft (status === 'draft') matching destination branch and sequence letter
+    // Rule B: Un-serialized draft (status === 'draft') with at least 1 item matching destination branch, sequence letter, and dated on/before completed shipment
     const hasSerials = draftItems.some(it => String(it.serial_number || it.serialNumber || '').trim());
-    if (!hasSerials && status === 'draft' && draftLetter && compLetter && draftLetter === compLetter) {
-      return true;
+    if (!hasSerials && draftItemCount > 0 && status === 'draft' && draftLetter && compLetter && draftLetter === compLetter) {
+      const draftCodeM = draftRef.match(/DCOWNED#?(\d{6})/);
+      const compCodeM = compRef.match(/DCOWNED#?(\d{6})/);
+      if (draftCodeM && compCodeM) {
+        const toYymmdd = (code) => code.slice(4, 6) + code.slice(0, 2) + code.slice(2, 4);
+        if (toYymmdd(compCodeM[1]) >= toYymmdd(draftCodeM[1])) {
+          return true;
+        }
+      } else {
+        const draftDateStr = draft.created_date || draft.created_at || draft.shipment_date || '';
+        const compDateStr = comp.shipment_date || comp.created_at || comp.dispatched_at || '';
+        if (draftDateStr && compDateStr) {
+          const dDate = new Date(draftDateStr);
+          const cDate = new Date(compDateStr);
+          if (!isNaN(dDate.getTime()) && !isNaN(cDate.getTime()) && cDate >= dDate) {
+            return true;
+          }
+        } else {
+          return true;
+        }
+      }
     }
   }
 

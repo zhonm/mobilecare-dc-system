@@ -107,7 +107,23 @@ export default function ScanOutPacking() {
   } = useApp();
 
   const serviceSites = useMemo(() => {
-    return (sites || []).filter(s => !s.is_dc && s.is_active !== false);
+    const raw = (sites || []).filter(s => !s.is_dc && s.is_active !== false);
+    const seen = new Map();
+    for (const s of raw) {
+      const normCode = String(s.code || s.name || s.id || '').trim().toUpperCase();
+      if (!normCode) continue;
+      if (!seen.has(normCode)) {
+        seen.set(normCode, s);
+      } else {
+        const existing = seen.get(normCode);
+        const existingScore = (existing.ship_to ? 1 : 0) + (existing.address || existing.full_address ? 1 : 0) + (existing.contact_person ? 1 : 0);
+        const candidateScore = (s.ship_to ? 1 : 0) + (s.address || s.full_address ? 1 : 0) + (s.contact_person ? 1 : 0);
+        if (candidateScore > existingScore) {
+          seen.set(normCode, s);
+        }
+      }
+    }
+    return Array.from(seen.values());
   }, [sites]);
 
   const [selectedSiteId, setSelectedSiteId] = useState(() => {
@@ -116,7 +132,7 @@ export default function ScanOutPacking() {
       const saved = localStorage.getItem(userKey) || localStorage.getItem('mdc_active_pack_draft');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && parsed.site_id && sites.some(s => s.id === parsed.site_id)) {
+        if (parsed && parsed.site_id && sites.some(s => s.id === parsed.site_id || s.code === parsed.site_id)) {
           return parsed.site_id;
         }
       }
@@ -126,7 +142,7 @@ export default function ScanOutPacking() {
 
   const selectedSite = useMemo(() => {
     if (!selectedSiteId) return null;
-    return sites.find(s => s.id === selectedSiteId) || null;
+    return sites.find(s => s.id === selectedSiteId || s.code === selectedSiteId) || null;
   }, [sites, selectedSiteId]);
 
   // Pop-up Site Selection Modal State
@@ -313,7 +329,13 @@ export default function ScanOutPacking() {
 
   // If active workstation draft has already been fulfilled/shipped, reset workstation to fresh draft
   useEffect(() => {
-    if (currentShipment && currentShipment.id && isDraftSupersededOrFulfilled(currentShipment, shipments, sites)) {
+    if (
+      currentShipment &&
+      currentShipment.id &&
+      Array.isArray(currentShipment.items) &&
+      currentShipment.items.length > 0 &&
+      isDraftSupersededOrFulfilled(currentShipment, shipments, sites)
+    ) {
       try {
         localStorage.removeItem(userDraftStorageKey);
         localStorage.removeItem('mdc_active_pack_draft');
@@ -631,6 +653,7 @@ export default function ScanOutPacking() {
 
   const handleSelectSiteFromModal = (site) => {
     handleSiteChange(site.id);
+    setSiteSearchQuery('');
     setIsSiteModalOpen(false);
     showToast(`Destination branch set to ${site.code} (${site.name})`, 'success');
   };
@@ -3257,7 +3280,8 @@ export default function ScanOutPacking() {
                 border: '1px solid #e2e8f0',
                 borderRadius: '6px',
                 padding: '10px 14px',
-                width: '305px',
+                width: '340px',
+                flexShrink: 0,
                 alignContent: 'center'
               }}
             >
@@ -3266,7 +3290,7 @@ export default function ScanOutPacking() {
                 <input
                   type="text"
                   className="packing-inline-input font-mono"
-                  style={{ fontWeight: 700, color: '#0f172a' }}
+                  style={{ fontWeight: 700, color: '#0f172a', minWidth: 0, letterSpacing: '-0.01em' }}
                   value={currentShipment.invoice_ref || ''}
                   placeholder="___________________"
                   title="Click to edit Invoice Reference"
@@ -4791,6 +4815,14 @@ export default function ScanOutPacking() {
                   placeholder="Search by branch code (e.g. BHS, NAG, PPM), branch name, region, address, or contact person..."
                   value={siteSearchQuery}
                   onChange={(e) => setSiteSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && filteredServiceSites.length > 0) {
+                      e.preventDefault();
+                      handleSelectSiteFromModal(filteredServiceSites[0]);
+                    } else if (e.key === 'Escape') {
+                      setIsSiteModalOpen(false);
+                    }
+                  }}
                   autoFocus
                   style={{
                     paddingLeft: '38px',

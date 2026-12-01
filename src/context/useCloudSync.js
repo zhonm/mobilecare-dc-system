@@ -3637,9 +3637,9 @@ export function useCloudSync({
                     ...u,
                     ...existing,
                     status: resolvedStatus,
-                    current_site_id: isExistingPackedOrShipped ? existing.current_site_id : (u.current_site_id || existing.current_site_id),
-                    site_code: u.site_code || existing.site_code,
-                    site_name: u.site_name || existing.site_name,
+                    current_site_id: (isExistingPackedOrShipped || preferExisting) ? (existing.current_site_id || u.current_site_id) : (u.current_site_id || existing.current_site_id),
+                    site_code: preferExisting ? (existing.site_code || u.site_code) : (u.site_code || existing.site_code),
+                    site_name: preferExisting ? (existing.site_name || u.site_name) : (u.site_name || existing.site_name),
                     work_order_number: resolvedStatus === 'used' ? (existing?.work_order_number || u.work_order_number || null) : (u.work_order_number || existing?.work_order_number || null),
                     usage_notes: resolvedStatus === 'used' ? (existing?.usage_notes || u.usage_notes || null) : (u.usage_notes || existing?.usage_notes || null),
                     used_at: resolvedStatus === 'used' ? (existing?.used_at || u.used_at || null) : (u.used_at || existing?.used_at || null),
@@ -3685,6 +3685,10 @@ export function useCloudSync({
             const activeFixablySerials = new Set();
             let hasFixablyDcInSnapshot = false;
             const seenOverlaySerials = new Map();
+            const fixablySnapshotMs = Math.max(
+              fixablyDoc?.updated_at ? new Date(fixablyDoc.updated_at).getTime() : 0,
+              _fixablySnapshot?.timestamp ? new Date(_fixablySnapshot.timestamp).getTime() : 0
+            );
 
             fixablyItems.forEach((it, idx) => {
               if (it?.status === 'used' || it?.usedInKgb) return;
@@ -3736,6 +3740,18 @@ export function useCloudSync({
                   : `${rawSiteCode} Stock`;
 
                 const existing = map.get(s);
+                const existingMs = existing
+                  ? Math.max(
+                      existing.updated_at ? new Date(existing.updated_at).getTime() : 0,
+                      existing.received_at ? new Date(existing.received_at).getTime() : 0
+                    )
+                  : 0;
+                // Authoritative scan-in / transfer / tag updates recorded AFTER the Fixably snapshot must NEVER
+                // be reverted to an older Fixably branch location or stale assignment tag on page refresh.
+                if (existing && existingMs > 0 && fixablySnapshotMs > 0 && existingMs > fixablySnapshotMs) {
+                  return;
+                }
+
                 const isPackedOrShipped = existing && (existing.status === 'packed' || existing.status === 'shipped');
                 const targetStatus = isPackedOrShipped ? existing.status : 'in_stock';
 
@@ -4000,7 +4016,7 @@ export function useCloudSync({
                 const isLocalLifecycle = u.status === 'used' || u.status === 'outtake' || u.status === 'transferred' || Boolean(u.used_at);
                 const isCloudStaleInStock = cloudUnit.status === 'in_stock' && !cloudUnit.used_at && !cloudUnit.outtake_at && !cloudUnit.transferred_at;
 
-                if (localTime >= cloudTime || (isLocalLifecycle && isCloudStaleInStock)) {
+                if (localTime > cloudTime || (isLocalLifecycle && isCloudStaleInStock)) {
                   const isLocalNewerDcInStock = u.status === 'in_stock' && localTime > cloudTime &&
                     (u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC');
                   const isCloudPackedOrShipped = (cloudUnit.status === 'packed' || cloudUnit.status === 'shipped') && !isLocalNewerDcInStock;

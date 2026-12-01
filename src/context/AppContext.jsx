@@ -543,6 +543,18 @@ export function AppProvider({ children }) {
         }
 
         const existing = existingBySerial.get(sn);
+        const snapMs = snapTs ? new Date(snapTs).getTime() : 0;
+        const existingMs = existing
+          ? Math.max(
+              existing.updated_at ? new Date(existing.updated_at).getTime() : 0,
+              existing.received_at ? new Date(existing.received_at).getTime() : 0
+            )
+          : 0;
+        if (existing && existingMs > 0 && snapMs > 0 && existingMs > snapMs) {
+          targetDcMap.set(sn, existing);
+          return;
+        }
+
         const partObj = cleanPn ? partsByPn.get(cleanPn) : null;
         const dcAssign = it.dcAssignment || inferDcAssignmentFromStockName(it.stockName || it.originalStockName || '', it.rawStockType || '');
         const isPackedOrShipped = existing && (existing.status === 'packed' || existing.status === 'shipped');
