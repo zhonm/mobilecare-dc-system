@@ -1,5 +1,7 @@
 export const ALL_PAGES = [
   { id: 'dashboard', label: 'DC Overview', section: 'Core' },
+  { id: 'pmg-dashboard', label: 'PMG Dashboard', section: 'Branch Operations' },
+  { id: 'supervisor-dashboard', label: 'Supervisor Dashboard', section: 'Branch Operations' },
   { id: 'import', label: 'Fixably / GSX Data Import', section: 'Planning' },
   { id: 'forecast', label: 'Demand Forecasting', section: 'Planning' },
   { id: 'orders', label: 'Purchase Orders', section: 'Planning' },
@@ -27,6 +29,8 @@ export const ALL_PAGES = [
 
 export const PAGE_TITLES = {
   dashboard: 'Distribution Center Overview',
+  'pmg-dashboard': 'PMG Branch Operations Dashboard',
+  'supervisor-dashboard': 'Site Supervisor Command Center',
   import: 'GSX & Fixably Data Import (ETL)',
   forecast: 'Demand Forecasting & PO Recommendations',
   orders: 'Purchase Order Tracking',

@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { resolveSite } from '../utils/appContextHelpers';
+import { isShipmentActive } from '../utils/shipmentHelpers';
 import mobileCareLogo from '../assets/mdc logo-noBG.png';
 import {
+  LayoutDashboard,
   Inbox,
   Wrench,
   ClipboardList,
@@ -26,6 +28,7 @@ export default function PmgSidebar() {
     currentUser,
     signOut,
     sites = [],
+    shipments = [],
     usersList = [],
     partsRequests = [],
     getStockOnHandForSite,
@@ -37,8 +40,12 @@ export default function PmgSidebar() {
 
   // Resolve user site object with universal resolver
   const userSite = useMemo(() => {
-    return resolveSite(currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode, sites);
-  }, [sites, currentUser?.siteId, currentUser?.site_id, currentUser?.siteCode]);
+    return resolveSite(
+      currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode,
+      sites,
+      currentUser?.siteCode || currentUser?.site_code || currentUser?.siteName
+    );
+  }, [sites, currentUser?.siteId, currentUser?.site_id, currentUser?.siteCode, currentUser?.site_code, currentUser?.siteName]);
 
   // Compute live branch stock and requests metrics for sidebar widget
   const branchStock = useMemo(() => {
@@ -66,6 +73,25 @@ export default function PmgSidebar() {
 
   const isSiteSupervisor = currentUser?.role === 'site_supervisor';
 
+  // Live incoming DC dispatches count for this site (highlighted on Dashboard nav card)
+  const incomingDispatchCount = useMemo(() => {
+    const targetSiteId = userSite?.id;
+    const targetSiteCode = userSite?.code;
+    return (shipments || []).filter(sh => {
+      if (!sh.items || sh.items.length === 0) return false;
+      if (!isShipmentActive(sh)) return false;
+      const normStatus = String(sh.status || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+      if (normStatus === 'draft' || normStatus === 'packing') return false;
+      const shSite = resolveSite(sh.site_id || sh.site_code || sh.siteId || sh.siteCode, sites);
+      return (
+        (shSite.id && (shSite.id === targetSiteId || shSite.id === targetSiteCode)) ||
+        (shSite.code && targetSiteCode && shSite.code.toUpperCase() === String(targetSiteCode).toUpperCase()) ||
+        (sh.site_id && (sh.site_id === targetSiteId || sh.site_id === targetSiteCode)) ||
+        (sh.site_code && (sh.site_code === targetSiteCode || sh.site_code === targetSiteId))
+      );
+    }).length;
+  }, [shipments, userSite, sites]);
+
   // Count of PMG Specialist accounts assigned to this Site Supervisor's branch
   const branchPmgCount = useMemo(() => {
     if (!isSiteSupervisor) return 0;
@@ -81,6 +107,21 @@ export default function PmgSidebar() {
 
   // PMG Navigation Items with rich subtitles and enlarged layout
   const pmgNavItems = [
+    {
+      id: isSiteSupervisor ? 'supervisor-dashboard' : 'pmg-dashboard',
+      label: isSiteSupervisor ? 'Supervisor Dashboard' : 'PMG Dashboard',
+      description: isSiteSupervisor
+        ? 'Branch oversight & incoming DC'
+        : 'Daily bench & incoming DC',
+      section: 'Branch Operations',
+      icon: LayoutDashboard,
+      badge: incomingDispatchCount,
+      badgeColor: '#f59e0b',
+      onClick: () => {
+        setActiveTab(isSiteSupervisor ? 'supervisor-dashboard' : 'pmg-dashboard');
+      },
+      isActive: activeTab === (isSiteSupervisor ? 'supervisor-dashboard' : 'pmg-dashboard')
+    },
     {
       id: 'requests',
       label: 'Parts Requests',

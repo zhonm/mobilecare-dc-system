@@ -1159,11 +1159,21 @@ export function useConsumablesAndTools({
 
   const updateToolMetadata = useCallback(({ assetId, adminAssetTag, ownershipTag, assignedTo, notes = '' }) => {
     const actor = resolveActor();
+    const activeUser = (typeof getCurrentUser === 'function' ? getCurrentUser() : null) || currentUser || {};
+    const activeRole = String(activeUser?.role || '').trim().toLowerCase();
+    const isDcOrSuperadmin = Boolean(
+      activeUser?.isSuperAdmin === true ||
+      activeRole === 'superadmin' ||
+      activeRole === 'super_admin' ||
+      activeRole === 'admin' ||
+      activeRole === 'dc_staff' ||
+      activeRole === 'dc'
+    );
     const res = updateToolAssetMetadata({
       toolAssets: ctToolAssets,
       assetId,
-      adminAssetTag,
-      ownershipTag,
+      adminAssetTag: isDcOrSuperadmin ? adminAssetTag : undefined,
+      ownershipTag: isDcOrSuperadmin ? ownershipTag : undefined,
       assignedTo,
       actorName: actor.name,
       actorId: actor.id,
@@ -1185,7 +1195,7 @@ export function useConsumablesAndTools({
     );
     showToast?.(`Saved updates for ${res.updatedAsset.asset_tag}`, 'success');
     return res;
-  }, [resolveActor, ctToolAssets, ctMovements, appendMovements, commitAndSyncState, showToast]);
+  }, [resolveActor, getCurrentUser, currentUser, ctToolAssets, ctMovements, appendMovements, commitAndSyncState, showToast]);
 
   const consumeCtStock = useCallback(({ partNumber, siteCode = 'DC-MDC', quantity, unitMode = 'piece', notes = '' }) => {
     const actor = resolveActor();

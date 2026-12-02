@@ -756,9 +756,20 @@ export function usePartsRequests({
     return { success: true };
   };
 
+  // Per-site memoization cache for getStockOnHandForSite (invalidates automatically when underlying data changes)
+  const siteStockCache = useMemo(
+    () => new Map(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [inventoryUnits, parts, sites, categories, currentUser?.role, fixablySnapshot]
+  );
+
   // 5. Stock on Hand Helper (Derives in-stock, allocated, and packed counts for any site from in-memory state)
   const getStockOnHandForSite = useCallback((siteIdOrCode) => {
     if (!siteIdOrCode) return { partsSummary: {}, totalUnits: 0, units: [] };
+    const cacheKey = String(siteIdOrCode).trim().toLowerCase();
+    if (siteStockCache.has(cacheKey)) {
+      return siteStockCache.get(cacheKey);
+    }
 
     const isAllTarget = String(siteIdOrCode).toUpperCase() === 'ALL';
     const isSuper = currentUser?.role === 'superadmin';
@@ -1132,7 +1143,7 @@ export function usePartsRequests({
       } catch (e) {}
     }
 
-    return {
+    const result = {
       siteId,
       siteCode,
       partsSummary,
@@ -1142,7 +1153,9 @@ export function usePartsRequests({
       totalUnits: matchingUnits.length,
       units: matchingUnits
     };
-  }, [inventoryUnits, parts, sites, categories, currentUser?.role, fixablySnapshot]);
+    siteStockCache.set(cacheKey, result);
+    return result;
+  }, [inventoryUnits, parts, sites, categories, currentUser?.role, fixablySnapshot, siteStockCache]);
 
   // 6. Multi-Site Stock Summary with Granular Serial Privacy & Masking
   const getAllSitesStockSummary = useCallback((targetSiteFilter = 'ALL') => {

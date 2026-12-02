@@ -240,6 +240,35 @@ export function useAuth({
                 return;
               }
 
+              const previousSavedUser = getStoredUserSession();
+              const isBranchPortalUser = resolvedRole === 'parts_management' || resolvedRole === 'site_supervisor';
+              const prevSite = String(previousSavedUser?.siteId || previousSavedUser?.site_id || '').trim().toLowerCase();
+              const nextSite = String(dbProf.site_id || '').trim().toLowerCase();
+              if (
+                isBranchPortalUser &&
+                previousSavedUser &&
+                String(previousSavedUser.email || '').trim().toLowerCase() === cleanAuthEmail &&
+                prevSite &&
+                nextSite &&
+                prevSite !== nextSite
+              ) {
+                try {
+                  localStorage.removeItem('mdc_local_data_owner');
+                  localStorage.removeItem('mdc_branch_inventory_updated_at');
+                  localStorage.removeItem('mdc_inventory_units_updated_at');
+                  localStorage.removeItem('mdc_shipments');
+                  localStorage.removeItem('mdc_users');
+                  sessionStorage.removeItem('mdc_users');
+                } catch (e) {}
+                clearStoredUserSession();
+                clearSessionAuthTimestamp();
+                await dbStorage.removeItem('mdc_current_user');
+                await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+                setCurrentUser(null);
+                showToast('Your assigned branch site was updated by DC. Please sign in again to load your new branch.', 'warning');
+                return;
+              }
+
               const recoveredUser = {
                 id: dbProf.id,
                 email: dbProf.email,
@@ -406,6 +435,21 @@ export function useAuth({
         }
 
         if (match) {
+          const isBranchPortalUser = currentUser.role === 'parts_management' || currentUser.role === 'site_supervisor';
+          const currentSiteNorm = String(currentUser.siteId || currentUser.site_id || '').trim().toLowerCase();
+          const matchSiteNorm = String(match.siteId || match.site_id || '').trim().toLowerCase();
+          if (isBranchPortalUser && currentSiteNorm && matchSiteNorm && currentSiteNorm !== matchSiteNorm) {
+            try {
+              localStorage.removeItem('mdc_local_data_owner');
+              localStorage.removeItem('mdc_branch_inventory_updated_at');
+              localStorage.removeItem('mdc_inventory_units_updated_at');
+              localStorage.removeItem('mdc_shipments');
+            } catch (e) {}
+            signOut();
+            showToast('Your assigned branch site was changed by an administrator. Please sign in again to load your new branch.', 'warning');
+            return;
+          }
+
           const permsMatch = Array.isArray(match.permittedPages) && Array.isArray(currentUser.permittedPages)
             ? match.permittedPages.length === currentUser.permittedPages.length && match.permittedPages.every((p, i) => p === currentUser.permittedPages[i])
             : JSON.stringify(match.permittedPages) === JSON.stringify(currentUser.permittedPages);
@@ -445,12 +489,25 @@ export function useAuth({
         (normalizedEmail && normalizedEmail === String(currentUser.email || '').toLowerCase());
     };
 
-    const revokeIfCurrentUser = async (userId, email, reason) => {
+    const revokeIfCurrentUser = async (userId, email, reason, clearBranchCache = false) => {
       if (matchesCurrentUser(userId, email)) {
+        if (clearBranchCache) {
+          try {
+            localStorage.removeItem('mdc_local_data_owner');
+            localStorage.removeItem('mdc_branch_inventory_updated_at');
+            localStorage.removeItem('mdc_inventory_units_updated_at');
+            localStorage.removeItem('mdc_shipments');
+            localStorage.removeItem('mdc_users');
+            sessionStorage.removeItem('mdc_users');
+          } catch (e) {}
+        }
         await signOut();
         showToast(`Your session was terminated: ${reason}. You have been signed out.`, 'warning');
       }
     };
+
+    const isBranchPortalUser = currentUser.role === 'parts_management' || currentUser.role === 'site_supervisor';
+    const currentSiteNorm = String(currentUser.siteId || currentUser.site_id || '').trim().toLowerCase();
 
     let broadcastBus = null;
     let profileChannel = null;
@@ -465,11 +522,20 @@ export function useAuth({
             ((payload?.userId && matchesCurrentUser(payload.userId, payload.email)) ||
               (!payload?.userId && matchesCurrentUser(null, payload?.email)))) {
             const remoteSiteId = payload.siteId || payload.site_id;
-            if (remoteSiteId) {
+            const remoteSiteNorm = String(remoteSiteId || '').trim().toLowerCase();
+            if (isBranchPortalUser && remoteSiteNorm && currentSiteNorm && remoteSiteNorm !== currentSiteNorm) {
+              revokeIfCurrentUser(
+                payload.userId,
+                payload.email,
+                'Assigned branch site was changed by an administrator. Please sign in again',
+                true
+              );
+            } else if (remoteSiteId) {
               setCurrentUser(prev => prev ? { ...prev, siteId: remoteSiteId } : prev);
             }
           } else if (event.data?.type === 'FORCE_LOGOUT_USER') {
-            revokeIfCurrentUser(payload?.userId, payload?.email, payload?.reason || 'Terminated by administrator');
+            const clearCache = Boolean(payload?.siteChanged || /site|branch/i.test(String(payload?.reason || '')));
+            revokeIfCurrentUser(payload?.userId, payload?.email, payload?.reason || 'Terminated by administrator', clearCache);
           }
         };
       }
@@ -486,7 +552,17 @@ export function useAuth({
                 event.eventType === 'DELETE' || record.is_deleted ? 'Account deleted' : record.is_active === false ? 'Account deactivated' : 'Password creation required'
               );
             } else if (event.eventType === 'UPDATE' && matchesCurrentUser(record.id, record.email) && record.site_id) {
-              setCurrentUser(prev => prev ? { ...prev, siteId: record.site_id } : prev);
+              const remoteSiteNorm = String(record.site_id).trim().toLowerCase();
+              if (isBranchPortalUser && currentSiteNorm && remoteSiteNorm !== currentSiteNorm) {
+                revokeIfCurrentUser(
+                  record.id,
+                  record.email,
+                  'Assigned branch site was changed by an administrator. Please sign in again',
+                  true
+                );
+              } else {
+                setCurrentUser(prev => prev ? { ...prev, siteId: record.site_id } : prev);
+              }
             }
           })
           .subscribe();
@@ -501,7 +577,7 @@ export function useAuth({
     };
     // signOut and showToast are intentionally read from the active render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.id, currentUser?.email]);
+  }, [currentUser?.id, currentUser?.email, currentUser?.role, currentUser?.siteId]);
 
   // Strict Permission Check Helper
   const canAccess = (pageId) => {
@@ -636,6 +712,8 @@ export function useAuth({
               role: resolvedRole,
               rolePosition: resolvedPosition,
               siteId: creds.site_id || creds.siteId || 'site-dc',
+              siteCode: creds.site_code || creds.siteCode || undefined,
+              siteName: creds.site_name || creds.siteName || undefined,
               hasSetPassword: hasPasswordSet,
               passwordHash: null,
               isActive: true,
@@ -949,6 +1027,8 @@ export function useAuth({
               role: resolvedRole,
               rolePosition: resolvedPosition,
               siteId: creds.site_id || creds.siteId || 'site-dc',
+              siteCode: creds.site_code || creds.siteCode || undefined,
+              siteName: creds.site_name || creds.siteName || undefined,
               hasSetPassword: hasPasswordSet,
               passwordHash: null,
               sessionToken: creds.is_valid && creds.session_token ? creds.session_token : null,
@@ -1255,7 +1335,11 @@ export function useAuth({
     const hasDashboard = user.role === 'superadmin' || user.role === 'admin' || user.role === 'user' || user.permittedPages?.includes('dashboard');
     const initialPage = hasDashboard
       ? 'dashboard'
-      : ((user.role === 'parts_management' || user.role === 'site_supervisor') ? 'request-parts' : (user.permittedPages?.[0] || 'request-parts'));
+      : (user.role === 'site_supervisor'
+          ? 'supervisor-dashboard'
+          : user.role === 'parts_management'
+          ? 'pmg-dashboard'
+          : (user.permittedPages?.[0] || 'request-parts'));
     if (typeof setActiveTab === 'function') setActiveTab(initialPage);
     showToast(`Welcome back, ${user.fullName}!`, 'success');
     return { success: true, user };
@@ -1306,6 +1390,8 @@ export function useAuth({
               role: resolvedRole,
               rolePosition: resolvedPosition,
               siteId: creds.site_id || creds.siteId || 'site-dc',
+              siteCode: creds.site_code || creds.siteCode || undefined,
+              siteName: creds.site_name || creds.siteName || undefined,
               hasSetPassword: true,
               isActive: true,
               permittedPages: perms,
@@ -1420,21 +1506,43 @@ export function useAuth({
     if (supabase) {
       try {
         let rpcSaved = false;
+        let rpcFailureMsg = null;
         try {
           const { data: rpcRes, error: rpcErr } = await supabase.rpc('set_initial_user_password', {
             p_email: cleanEmail,
             p_password: newPassword,
+            p_new_password: newPassword,
             p_password_hash: secureHash
           });
-          if (!rpcErr && rpcRes && rpcRes.success) {
+          if (!rpcErr && rpcRes && (rpcRes.success === true || rpcRes === true)) {
             rpcSaved = true;
             if (rpcRes.session_token) {
               updatedUser.sessionToken = rpcRes.session_token;
             }
+            if (rpcRes.site_id || rpcRes.siteId) {
+              updatedUser.siteId = rpcRes.site_id || rpcRes.siteId;
+            }
+            if (rpcRes.site_code || rpcRes.siteCode) {
+              updatedUser.siteCode = rpcRes.site_code || rpcRes.siteCode;
+            }
+            if (rpcRes.site_name || rpcRes.siteName) {
+              updatedUser.siteName = rpcRes.site_name || rpcRes.siteName;
+            }
           } else if (!rpcErr && rpcRes && rpcRes.success === false && rpcRes.error) {
             return { success: false, error: rpcRes.error };
+          } else if (rpcErr) {
+            rpcFailureMsg = rpcErr.message || 'Could not save password to server.';
           }
-        } catch (rpcEx) {}
+        } catch (rpcEx) {
+          rpcFailureMsg = rpcEx?.message || 'Could not save password to server.';
+        }
+
+        if (!rpcSaved && supabase.isNeon) {
+          return {
+            success: false,
+            error: rpcFailureMsg || 'Unable to save your new password to the server. Please try again.'
+          };
+        }
 
         if (!rpcSaved) {
           const passUpdateQuery = (user.id && isUUID(user.id))
@@ -1576,7 +1684,11 @@ export function useAuth({
     const hasDashboard = updatedUser.role === 'superadmin' || updatedUser.role === 'admin' || updatedUser.role === 'user' || updatedUser.permittedPages?.includes('dashboard');
     const initialPage = hasDashboard
       ? 'dashboard'
-      : ((updatedUser.role === 'parts_management' || updatedUser.role === 'site_supervisor') ? 'request-parts' : (updatedUser.permittedPages?.[0] || 'request-parts'));
+      : (updatedUser.role === 'site_supervisor'
+          ? 'supervisor-dashboard'
+          : updatedUser.role === 'parts_management'
+          ? 'pmg-dashboard'
+          : (updatedUser.permittedPages?.[0] || 'request-parts'));
     if (typeof setActiveTab === 'function') setActiveTab(initialPage);
     showToast(`Password successfully configured! Welcome to DC System, ${updatedUser.fullName}.`, 'success');
     return { success: true, user: updatedUser };

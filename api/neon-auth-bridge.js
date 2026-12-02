@@ -135,17 +135,54 @@ export default async function handler(req, res) {
       const rows = password !== null
         ? await sql`SELECT public.verify_login_credentials(${email}, ${password}) AS result`
         : await sql`SELECT public.verify_login_credentials(${email}) AS result`;
-      return res.status(200).json({ data: rows?.[0]?.result ?? null, error: null });
+      let result = rows?.[0]?.result ?? null;
+      if (result && typeof result === 'object' && result.site_id && !result.site_code) {
+        try {
+          const siteRows = await sql`SELECT id, code, name FROM public.sites WHERE id = ${result.site_id}::uuid LIMIT 1`;
+          if (siteRows?.[0]) {
+            result = {
+              ...result,
+              site_code: siteRows[0].code,
+              siteCode: siteRows[0].code,
+              site_name: siteRows[0].name,
+              siteName: siteRows[0].name
+            };
+          }
+        } catch {
+          // Non-fatal if site lookup is unavailable
+        }
+      }
+      return res.status(200).json({ data: result, error: null });
     }
 
     if (action === 'set_initial_user_password') {
       const email = String(params.p_email || '').trim();
-      const newPassword = String(params.p_new_password || '');
+      const newPassword = String(params.p_password || params.p_new_password || '');
+      const passwordHash = params.p_password_hash ? String(params.p_password_hash) : null;
       if (!email || !newPassword) {
         return res.status(400).json({ data: null, error: { message: 'Email and password are required' } });
       }
-      const rows = await sql`SELECT public.set_initial_user_password(${email}, ${newPassword}) AS result`;
-      return res.status(200).json({ data: rows?.[0]?.result ?? true, error: null });
+      const rows = passwordHash
+        ? await sql`SELECT public.set_initial_user_password(${email}, ${newPassword}, ${passwordHash}) AS result`
+        : await sql`SELECT public.set_initial_user_password(${email}, ${newPassword}) AS result`;
+      let result = rows?.[0]?.result ?? true;
+      if (result && typeof result === 'object' && result.site_id && !result.site_code) {
+        try {
+          const siteRows = await sql`SELECT id, code, name FROM public.sites WHERE id = ${result.site_id}::uuid LIMIT 1`;
+          if (siteRows?.[0]) {
+            result = {
+              ...result,
+              site_code: siteRows[0].code,
+              siteCode: siteRows[0].code,
+              site_name: siteRows[0].name,
+              siteName: siteRows[0].name
+            };
+          }
+        } catch {
+          // Non-fatal if site lookup is unavailable
+        }
+      }
+      return res.status(200).json({ data: result, error: null });
     }
 
     if (action === 'sign_in_and_get_jwt') {

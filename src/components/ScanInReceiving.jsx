@@ -132,10 +132,12 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         if (mounted) setAuditRecordCount(Array.isArray(list) ? list.length : 0);
       }).catch(() => {});
     };
-    refreshCount();
+    // Defer IndexedDB ledger count slightly so initial tab paint is never blocked
+    const initTimer = setTimeout(refreshCount, 180);
     const unsub = subscribeScanInAuditSync(refreshCount);
     return () => {
       mounted = false;
+      clearTimeout(initTimer);
       unsub();
     };
   }, [inventoryUnits?.length]);
@@ -479,10 +481,15 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     }).slice(0, 6);
   }, [partNumberInput, parts]);
 
-  // Fast lookup map for any serial number already present in the system (Session, Inventory, Batch Archives, Shipments)
-  // Fast lookup map for serial numbers already present in the active site (Session, Inventory, Batch Archives)
-  // Fast lookup map for serial numbers already present in the active site (Session, Inventory, Batch Archives)
-  const systemSerialsMap = useMemo(() => {
+  // Lazy on-demand lookup map for serial numbers already present in the active site (only built when a serial is typed/scanned)
+  const systemSerialsCache = useMemo(
+    () => ({ map: null }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessionScans, inventoryUnits, activeReceivingSite, dcSiteObj?.id, dcSiteObj?.code]
+  );
+
+  const getSystemSerialsMap = useCallback(() => {
+    if (systemSerialsCache.map) return systemSerialsCache.map;
     const map = new Map();
     const isDcMode = Boolean(activeReceivingSite?.is_dc) ||
       activeReceivingSite.id === 'site-dc' ||
@@ -543,11 +550,19 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       }
     });
 
+    systemSerialsCache.map = map;
     return map;
-  }, [sessionScans, inventoryUnits, activeReceivingSite, dcSiteObj?.id, dcSiteObj?.code]);
+  }, [systemSerialsCache, sessionScans, inventoryUnits, activeReceivingSite, dcSiteObj?.id, dcSiteObj?.code]);
 
-  // Fast lookup map for parts previously shipped to another site (for Return / Transfer Override feature)
-  const shippedSerialsLookupMap = useMemo(() => {
+  // Lazy on-demand lookup map for parts previously shipped to another site (only built when a serial is typed/scanned; avoids expensive toLocaleDateString in hot loops)
+  const shippedSerialsCache = useMemo(
+    () => ({ map: null }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shipments, inventoryUnits, sites, dcSiteObj?.id]
+  );
+
+  const getShippedSerialsLookupMap = useCallback(() => {
+    if (shippedSerialsCache.map) return shippedSerialsCache.map;
     const map = new Map();
     const sitesById = new Map((sites || []).map(s => [s.id, s]));
     const sitesByCode = new Map((sites || []).map(s => [String(s.code || '').toUpperCase(), s]));
@@ -562,7 +577,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       const resolvedSiteCode = siteObj?.code || sh.site_code || sh.destination_site_code || 'Branch Site';
       const resolvedSiteName = siteObj?.name || sh.site_name || sh.destination_site_name || 'Service Partner Site';
       const manifestRef = sh.invoice_ref || sh.shipment_number || 'Packing List';
-      const shipDate = sh.shipment_date || sh.created_date || (sh.created_at ? new Date(sh.created_at).toLocaleDateString('en-US') : 'N/A');
+      const shipDate = sh.shipment_date || sh.created_date || (sh.created_at ? String(sh.created_at).substring(0, 10) : 'N/A');
 
       sh.items.forEach(it => {
         if (!it) return;
@@ -604,13 +619,14 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           sitesByCode.get(String(u.site_code || '').toUpperCase());
         const resolvedSiteCode = siteObj?.code || u.site_code || 'Branch Site';
         const resolvedSiteName = siteObj?.name || u.site_name || 'Service Partner Site';
+        const rawDate = u.shipped_at || u.received_at || '';
         map.set(s, {
           serial_number: s,
           part_number: u.part_number || '',
           description: u.description || 'Genuine Apple Part',
           manifest_ref: u.previous_manifest_ref || u.shipment_number || 'Branch Assignment',
           shipment_status: u.status || 'shipped',
-          shipment_date: u.shipped_at ? new Date(u.shipped_at).toLocaleDateString('en-US') : (u.received_at ? new Date(u.received_at).toLocaleDateString('en-US') : 'N/A'),
+          shipment_date: rawDate ? String(rawDate).substring(0, 10) : 'N/A',
           site_code: resolvedSiteCode,
           site_name: resolvedSiteName,
           carrier: '',
@@ -623,8 +639,9 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       }
     });
 
+    shippedSerialsCache.map = map;
     return map;
-  }, [shipments, inventoryUnits, sites, dcSiteObj?.id]);
+  }, [shippedSerialsCache, shipments, inventoryUnits, sites, dcSiteObj?.id]);
 
   // Override Modal State for Returned / Previously Shipped Parts
   const [overrideModalState, setOverrideModalState] = useState(null);
@@ -670,13 +687,13 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   const duplicateSerialMatch = useMemo(() => {
     const clean = String(serialInput || '').trim().toUpperCase();
     if (!clean || clean.length < 4) return null;
-    const localMatch = systemSerialsMap.get(clean);
-    const shippedMatch = shippedSerialsLookupMap.get(clean);
+    const localMatch = getSystemSerialsMap().get(clean);
+    const shippedMatch = getShippedSerialsLookupMap().get(clean);
     if (localMatch && shippedMatch) {
       return { ...localMatch, ...shippedMatch, location: `${localMatch.location} • ${shippedMatch.location}` };
     }
     return localMatch || shippedMatch || null;
-  }, [serialInput, systemSerialsMap, shippedSerialsLookupMap]);
+  }, [serialInput, getSystemSerialsMap, getShippedSerialsLookupMap]);
 
   // Real-time Serial Number Security Validation
   const serialValidation = useMemo(() => {
@@ -797,8 +814,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       }
 
       const isLocalDup = sessionSerialsSetRef.current.has(cleanSN);
-      const shippedInfo = shippedSerialsLookupMap.get(cleanSN);
-      const localDupInfo = systemSerialsMap.get(cleanSN) || (isLocalDup ? {
+      const shippedInfo = getShippedSerialsLookupMap().get(cleanSN);
+      const localDupInfo = getSystemSerialsMap().get(cleanSN) || (isLocalDup ? {
         serial_number: cleanSN,
         part_number: rawPn,
         description: 'Received in Current Session',
@@ -1013,8 +1030,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       return;
     }
     const isLocalDup = sessionSerialsSetRef.current.has(cleanSN);
-    const shippedInfo = shippedSerialsLookupMap.get(cleanSN);
-    const localDup = systemSerialsMap.get(cleanSN) || (isLocalDup ? {
+    const shippedInfo = getShippedSerialsLookupMap().get(cleanSN);
+    const localDup = getSystemSerialsMap().get(cleanSN) || (isLocalDup ? {
       serial_number: cleanSN,
       part_number: cleanPn,
       description: 'Received in Current Session',
@@ -1157,7 +1174,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           setSerialInput('');
           return;
         }
-        const combinedDup = shippedSerialsLookupMap.get(cleanCombinedSn) || systemSerialsMap.get(cleanCombinedSn);
+        const combinedDup = getShippedSerialsLookupMap().get(cleanCombinedSn) || getSystemSerialsMap().get(cleanCombinedSn);
         if (cleanCombinedSn && (combinedDup || sessionSerialsSetRef.current.has(cleanCombinedSn))) {
           barcodeAudio.playError();
           if (combinedDup) {
@@ -1421,53 +1438,34 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       return normalizeInventoryUnits(rawDc, parts);
     }
 
-    // 1. Combine inventoryUnits with sessionScans for branch receiving
-    const serialMap = new Map();
-    const sessionSet = new Set();
-    (inventoryUnits || []).forEach(u => {
-      const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s) serialMap.set(s, u);
-    });
-    (sessionScans || []).forEach(u => {
-      const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s) {
-        sessionSet.add(s);
-        const existing = serialMap.get(s);
-        serialMap.set(s, { ...existing, ...u });
-      }
-    });
-    const pool = Array.from(serialMap.values());
+    // 1. Pre-filter inventoryUnits by status & site BEFORE building serialMap (avoids allocating 10,000+ entries for other sites)
+    const targetSiteId = activeReceivingSite?.id;
+    const targetSiteCode = activeReceivingSite?.code;
+    const isNonDcTarget = Boolean(targetSiteCode && targetSiteCode !== 'DC-MDC' && targetSiteCode !== 'DC');
 
-    const raw = pool.filter(u => {
-      const cleanSerial = String(u.serial_number || '').trim().toUpperCase();
-      const isInSession = cleanSerial && sessionSet.has(cleanSerial);
-      if (!isInSession && cleanSerial && packedSerialsSet.has(cleanSerial)) return false;
+    const matchesBranchSite = (u) => {
+      if (!u) return false;
       if (u.status === 'packed' || u.status === 'shipped' || u.status === 'dispatched' || u.status === 'allocated' || u.status === 'deleted' || u.is_deleted) return false;
       if (u.status !== 'in_stock' && u.status) return false;
-
-      const targetSiteId = activeReceivingSite?.id;
-      const targetSiteCode = activeReceivingSite?.code;
 
       if (isPmgUser) {
         // PMG users cannot view or access DC stocks under any circumstances!
         if (isDcStockUnit(u)) return false;
-
         const uSite = u.current_site_id || u.site_id || u.siteId;
         const uCode = u.site_code || u.siteCode;
-        const isUserSite = (
+        return (
           uSite === targetSiteId ||
           uSite === targetSiteCode ||
           uCode === targetSiteCode ||
           uCode === targetSiteId ||
           isUnitAddedByCurrentUser(u)
         );
-        return isUserSite;
       }
 
-      if (targetSiteCode && targetSiteCode !== 'DC-MDC' && targetSiteCode !== 'DC') {
+      if (isNonDcTarget) {
         const uSite = u.current_site_id || u.site_id || u.siteId;
         const uCode = u.site_code || u.siteCode;
-        const isUserSite = (
+        return (
           uSite === targetSiteId ||
           uSite === targetSiteCode ||
           uCode === targetSiteCode ||
@@ -1475,24 +1473,49 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           u.added_by_user_id === currentUser?.id ||
           u.received_by_id === currentUser?.id
         );
-        return isUserSite;
       }
 
-      const isDc = u.current_site_id === 'site-dc' ||
+      return (
+        u.current_site_id === 'site-dc' ||
         u.current_site_id === dcSiteObj?.id ||
         u.current_site_id === activeReceivingSite?.id ||
         u.site_code === 'DC-MDC' ||
         u.site_code === 'DC' ||
         u.site_code === dcSiteObj?.code ||
         u.site_code === activeReceivingSite?.code ||
-        (!u.current_site_id && !u.site_code);
-      return (u.status === 'in_stock' || !u.status) && isDc;
+        (!u.current_site_id && !u.site_code)
+      );
+    };
+
+    const serialMap = new Map();
+    const sessionSet = new Set();
+    (inventoryUnits || []).forEach(u => {
+      if (!matchesBranchSite(u)) return;
+      const s = String(u.serial_number || '').trim().toUpperCase();
+      if (s) serialMap.set(s, u);
     });
-    return normalizeInventoryUnits(raw, parts);
-  }, [inventoryUnits, sessionScans, packedSerialsSet, parts, isPmgUser, activeReceivingSite, dcSiteObj, currentUser, isDcStockUnit, isUnitAddedByCurrentUser, activePackDraft, shipments]);
+    (sessionScans || []).forEach(u => {
+      if (!matchesBranchSite(u)) return;
+      const s = String(u.serial_number || '').trim().toUpperCase();
+      if (s) {
+        sessionSet.add(s);
+        const existing = serialMap.get(s);
+        serialMap.set(s, { ...existing, ...u });
+      }
+    });
+
+    const raw = [];
+    serialMap.forEach((u, cleanSerial) => {
+      const isInSession = cleanSerial && sessionSet.has(cleanSerial);
+      if (!isInSession && cleanSerial && packedSerialsSet.has(cleanSerial)) return;
+      raw.push(u);
+    });
+    return activeReceiveTab === 'station' ? normalizeInventoryUnits(raw, parts) : raw;
+  }, [activeReceiveTab, inventoryUnits, sessionScans, packedSerialsSet, parts, isPmgUser, activeReceivingSite, dcSiteObj, currentUser, isDcStockUnit, isUnitAddedByCurrentUser, activePackDraft, shipments]);
 
   // Enrich available stock units with part catalog info and accurate Apple category classification
   const enrichedReceivedUnits = useMemo(() => {
+    if (activeReceiveTab !== 'station') return [];
     const partsMap = new Map((parts || []).map(p => [String(p.part_number || '').toUpperCase(), p]));
     const catMap = new Map((categories || []).map(c => [c.id, c]));
 
@@ -1549,7 +1572,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         intake_assignment: intakeAssignment
       };
     });
-  }, [availableInStockUnits, parts, categories]);
+  }, [activeReceiveTab, availableInStockUnits, parts, categories]);
 
   // Assignment counts for DC intake tabs
   const assignmentCounts = useMemo(() => {
@@ -1576,7 +1599,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
   // PMG counts for PMG navigation tabs
   const pmgCounts = useMemo(() => {
-    if (!isPmgUser) return { myAdded: 0, siteStock: 0, summaryKinds: 0 };
+    if (!isPmgUser || activeReceiveTab !== 'station') return { myAdded: 0, siteStock: 0, summaryKinds: 0 };
     const siteUnits = (enrichedReceivedUnits || []).filter(u => !isDcStockUnit(u));
     const myUnits = siteUnits.filter(u => isUnitAddedByCurrentUser(u));
     const uniquePns = new Set(siteUnits.map(u => String(u.part_number || '').toUpperCase()));
@@ -1585,10 +1608,11 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       siteStock: siteUnits.length,
       summaryKinds: uniquePns.size
     };
-  }, [isPmgUser, enrichedReceivedUnits, isDcStockUnit, isUnitAddedByCurrentUser]);
+  }, [activeReceiveTab, isPmgUser, enrichedReceivedUnits, isDcStockUnit, isUnitAddedByCurrentUser]);
 
   // Table items calculation with Assignment, Category, PMG View Mode & Search Filters
   const displayedUnits = useMemo(() => {
+    if (activeReceiveTab !== 'station') return [];
     return (enrichedReceivedUnits || []).filter(u => {
       if (isPmgUser) {
         // PMG users cannot view or access DC stocks under any circumstances
@@ -1630,12 +1654,12 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       }
 
       return true;
-    }).sort((a, b) => new Date(b.received_at || 0) - new Date(a.received_at || 0));
-  }, [enrichedReceivedUnits, isPmgUser, pmgViewMode, isDcStockUnit, canViewUnitSerial, isUnitAddedByCurrentUser, assignmentFilter, categoryFilter, tableSearch]);
+    }).sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || '')));
+  }, [activeReceiveTab, enrichedReceivedUnits, isPmgUser, pmgViewMode, isDcStockUnit, canViewUnitSerial, isUnitAddedByCurrentUser, assignmentFilter, categoryFilter, tableSearch]);
 
   // Aggregated Designated Sites Summary Table (Part Numbers & Quantities Only - Zero Serial Visibility)
   const pmgSiteSummaryRows = useMemo(() => {
-    if (!isPmgUser) return [];
+    if (!isPmgUser || activeReceiveTab !== 'station') return [];
     const grouped = {};
     (enrichedReceivedUnits || []).forEach(u => {
       if (isDcStockUnit(u)) return;
@@ -1675,7 +1699,31 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       list = list.filter(r => (r.category_code || '').toUpperCase() === targetCode || (r.category_name || '').toUpperCase().includes(targetCode));
     }
     return list.sort((a, b) => b.total_qty - a.total_qty || a.part_number.localeCompare(b.part_number));
-  }, [isPmgUser, enrichedReceivedUnits, isDcStockUnit, activeReceivingSite, isUnitAddedByCurrentUser, tableSearch, categoryFilter]);
+  }, [activeReceiveTab, isPmgUser, enrichedReceivedUnits, isDcStockUnit, activeReceivingSite, isUnitAddedByCurrentUser, tableSearch, categoryFilter]);
+
+  // Pagination for Receive Station tables (default 50 items per page for fast DOM rendering)
+  const [stationPage, setStationPage] = useState(1);
+  const [stationPageSize, setStationPageSize] = useState(50);
+
+  useEffect(() => {
+    setStationPage(1);
+  }, [tableSearch, categoryFilter, assignmentFilter, pmgViewMode, activeReceiveTab, stationPageSize]);
+
+  const activeStationTotal = (isPmgUser && pmgViewMode === 'site_summary')
+    ? pmgSiteSummaryRows.length
+    : displayedUnits.length;
+  const totalStationPages = Math.max(1, Math.ceil(activeStationTotal / stationPageSize));
+  const safeStationPage = Math.min(Math.max(1, stationPage), totalStationPages);
+
+  const paginatedDisplayedUnits = useMemo(() => {
+    const start = (safeStationPage - 1) * stationPageSize;
+    return displayedUnits.slice(start, start + stationPageSize);
+  }, [displayedUnits, safeStationPage, stationPageSize]);
+
+  const paginatedSiteSummaryRows = useMemo(() => {
+    const start = (safeStationPage - 1) * stationPageSize;
+    return pmgSiteSummaryRows.slice(start, start + stationPageSize);
+  }, [pmgSiteSummaryRows, safeStationPage, stationPageSize]);
 
   const handleConfirmDeletePart = async () => {
     if (!unitToDelete) return;
@@ -3234,12 +3282,13 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   </tr>
                 </thead>
                 <tbody>
-                  {pmgSiteSummaryRows.map((row, idx) => {
+                  {paginatedSiteSummaryRows.map((row, idx) => {
+                    const rowNumber = (safeStationPage - 1) * stationPageSize + idx + 1;
                     const catBadge = getCategoryBadgeStyle(row.category_code);
                     return (
-                      <tr key={`${row.part_number}-${idx}`}>
+                      <tr key={`${row.part_number}-${rowNumber}`}>
                         <td className="col-nowrap" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '11px' }}>
-                          {idx + 1}
+                          {rowNumber}
                         </td>
                         <td className="font-mono col-nowrap" style={{ fontWeight: 700, color: '#0f172a' }}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
@@ -3387,7 +3436,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 </tr>
               </thead>
               <tbody>
-                {displayedUnits.map((unit, idx) => {
+                {paginatedDisplayedUnits.map((unit, idx) => {
+                  const rowNumber = (safeStationPage - 1) * stationPageSize + idx + 1;
                   const catBadge = getCategoryBadgeStyle(unit.category_code);
                   const isTransferParts = isUnitTransferParts(unit);
                   const isSvnr = isUnitSvnr(unit);
@@ -3400,9 +3450,9 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   const canSeeSerial = canViewUnitSerial(unit);
 
                   return (
-                    <tr key={unit.id || `${unit.serial_number}-${idx}`}>
+                    <tr key={unit.id || `${unit.serial_number}-${rowNumber}`}>
                       <td className="col-nowrap" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '11px' }}>
-                        {idx + 1}
+                        {rowNumber}
                       </td>
                       <td className="font-mono col-nowrap" style={{ fontWeight: 700, color: '#0f172a' }}>
                         {unit.part_number}
@@ -3593,6 +3643,67 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Pagination Controls for Receive Station Table (Default: 50 items/page) */}
+        {activeStationTotal > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              marginTop: '12px',
+              paddingTop: '10px',
+              borderTop: '1px solid #e2e8f0',
+              fontSize: '12px',
+              color: '#475569'
+            }}
+          >
+            <div>
+              Showing <strong style={{ color: '#0f172a' }}>{(safeStationPage - 1) * stationPageSize + 1}</strong>–
+              <strong style={{ color: '#0f172a' }}>{Math.min(safeStationPage * stationPageSize, activeStationTotal)}</strong> of{' '}
+              <strong style={{ color: '#0f172a' }}>{activeStationTotal.toLocaleString()}</strong> items
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: '#64748b' }}>
+                <span>Per page:</span>
+                <select
+                  className="form-select"
+                  value={stationPageSize}
+                  onChange={(e) => setStationPageSize(Number(e.target.value))}
+                  style={{ height: '28px', padding: '0 8px', fontSize: '11.5px', width: 'auto' }}
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                  <option value={200}>200</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={safeStationPage <= 1}
+                onClick={() => setStationPage(p => Math.max(1, p - 1))}
+                style={{ padding: '4px 10px', fontSize: '11.5px' }}
+              >
+                Previous
+              </button>
+              <span style={{ fontWeight: 600, color: '#0f172a', fontSize: '12px' }}>
+                Page {safeStationPage} of {totalStationPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={safeStationPage >= totalStationPages}
+                onClick={() => setStationPage(p => Math.min(totalStationPages, p + 1))}
+                style={{ padding: '4px 10px', fontSize: '11.5px' }}
+              >
+                Next
+              </button>
+            </div>
           </div>
         )}
       </div>

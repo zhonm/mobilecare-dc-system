@@ -727,7 +727,11 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
   // Derive Incoming & In-Transit Shipments for this branch (Awaiting Superadmin confirmation)
   const incomingShipments = useMemo(() => {
-    const userResolved = resolveSite(currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode, sites);
+    const userResolved = resolveSite(
+      currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode,
+      sites,
+      currentUser?.siteCode || currentUser?.site_code || currentUser?.siteName
+    );
     const targetSiteId = isSuperadmin && selectedSiteId !== 'ALL' ? selectedSiteId : userResolved.id;
     const targetSiteCode = isSuperadmin && selectedSiteId !== 'ALL'
       ? (sites.find(s => s.id === selectedSiteId)?.code || selectedSiteId)
@@ -1016,6 +1020,15 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
   // Serialized Physical Units filtering and pagination for Branch Stock
   const filteredSerializedUnits = useMemo(() => {
     const list = siteStockData.units || [];
+    if (
+      stockSubTab !== 'serialized' &&
+      !serializedSearchQuery.trim() &&
+      serializedAgingFilter === 'ALL' &&
+      serializedClassificationFilter === 'ALL' &&
+      serializedTransferFilter === 'ALL'
+    ) {
+      return list;
+    }
     return list.filter(u => {
       // 1. Search Query
       if (serializedSearchQuery.trim()) {
@@ -1056,7 +1069,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
       return true;
     });
-  }, [siteStockData.units, serializedSearchQuery, serializedAgingFilter, serializedClassificationFilter, serializedTransferFilter]);
+  }, [stockSubTab, siteStockData.units, serializedSearchQuery, serializedAgingFilter, serializedClassificationFilter, serializedTransferFilter]);
 
   const totalSerializedPages = Math.max(1, Math.ceil(filteredSerializedUnits.length / serializedPageSize));
   const safeSerializedPage = Math.min(Math.max(1, serializedPage), totalSerializedPages);
@@ -1152,18 +1165,20 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     return Array.from(map.values());
   }, [parts]);
 
-  // Central DC Stock summary for parts availability reference
+  // Central DC Stock summary for parts availability reference (only computed when New Request form is open)
   const dcStockSummary = useMemo(() => {
+    if (!isFormOpen) return {};
     const dcStock = (typeof getStockOnHandForSite === 'function')
       ? (getStockOnHandForSite('site-dc') || getStockOnHandForSite('DC-MDC') || {})
       : {};
     return dcStock?.partsSummary || {};
-  }, [getStockOnHandForSite]);
+  }, [isFormOpen, getStockOnHandForSite]);
 
   // Restricted Catalog for Replenishment Requests (Strictly iPhone 13+ Displays & Batteries)
   const requestEligibleCatalog = useMemo(() => {
+    if (!isFormOpen) return [];
     return masterPartsCatalog.filter(p => isDisplayOrBatteryForIPhone13Plus(p));
-  }, [masterPartsCatalog]);
+  }, [isFormOpen, masterPartsCatalog]);
 
   // Helper to filter eligible parts for each request row based on search query, category, and model
   const getMatchingPartsForRow = (searchTerm) => {
@@ -1453,7 +1468,9 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
   // Unified Serial Metadata Index across Inventory Units, Fixably Inventory Value, Used Parts Registry, and Transfers
   // Enables instant Part Number auto-resolution (including for already-used parts) and Inventory Value field parity.
+  // Deferred until the Mark as Used modal is opened to keep initial page navigation instant.
   const serialMetadataIndex = useMemo(() => {
+    if (!isMarkUsedModalOpen) return new Map();
     const map = new Map();
     const upsert = (rawSn, patch) => {
       const sn = String(rawSn || '').trim().toUpperCase();
@@ -1543,7 +1560,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     });
 
     return map;
-  }, [inventoryUnits, fixablySnapshot, repairUsageRecords]);
+  }, [isMarkUsedModalOpen, inventoryUnits, fixablySnapshot, repairUsageRecords]);
 
   // Auto-resolve Part Number & Inventory Value fields when serials are typed, pasted, or checked in Mark as Used modal
   const detectedSerialMeta = useMemo(() => {
@@ -1836,8 +1853,9 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       .map(([value, label]) => ({ value, label }));
   }, [baseSiteUsedUnitsLog]);
 
-  // Live Used Units Log (filtered & sorted)
+  // Live Used Units Log (filtered & sorted — only runs full filter/sort when viewing usage_history)
   const liveUsedUnitsLog = useMemo(() => {
+    if (activeTab !== 'usage_history') return baseSiteUsedUnitsLog;
     let list = baseSiteUsedUnitsLog;
 
     // 1. Category Filter
@@ -1912,7 +1930,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     }
 
     return list;
-  }, [baseSiteUsedUnitsLog, usedLogCategoryFilter, usedLogStrategyFilter, usedLogMonthFilter, deferredUsedLogSearchQuery, usedLogSortBy]);
+  }, [activeTab, baseSiteUsedUnitsLog, usedLogCategoryFilter, usedLogStrategyFilter, usedLogMonthFilter, deferredUsedLogSearchQuery, usedLogSortBy]);
 
   // Paginated live used units
   const totalUsedLogPages = Math.max(1, Math.ceil(liveUsedUnitsLog.length / usedLogPageSize));
@@ -2248,6 +2266,56 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
     return sortedGroups;
   }, [stockRows, stockDeviceFilter]);
+
+  // Pagination for Branch Stock On Hand Catalog & Device Summary (default 50 items per page)
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogPageSize, setCatalogPageSize] = useState(50);
+
+  useEffect(() => {
+    setCatalogPage(1);
+  }, [stockSearchQuery, stockCategoryFilter, stockDeviceFilter, stockViewMode, selectedSiteId, catalogPageSize]);
+
+  const orderedCatalogRows = useMemo(() => {
+    if (stockViewMode === 'grouped') {
+      const flat = [];
+      groupedStockByDevice.forEach(g => {
+        g.rows.forEach(r => flat.push(r));
+      });
+      return flat;
+    }
+    return stockDeviceFilter === 'ALL'
+      ? stockRows
+      : stockRows.filter(r => (r.model || 'Universal / Multi-Model') === stockDeviceFilter);
+  }, [stockViewMode, groupedStockByDevice, stockRows, stockDeviceFilter]);
+
+  const totalCatalogItems = orderedCatalogRows.length;
+  const totalCatalogPages = Math.max(1, Math.ceil(totalCatalogItems / catalogPageSize));
+  const safeCatalogPage = Math.min(Math.max(1, catalogPage), totalCatalogPages);
+
+  const paginatedCatalogRows = useMemo(() => {
+    const start = (safeCatalogPage - 1) * catalogPageSize;
+    return orderedCatalogRows.slice(start, start + catalogPageSize);
+  }, [orderedCatalogRows, safeCatalogPage, catalogPageSize]);
+
+  const paginatedGroupedStockByDevice = useMemo(() => {
+    if (stockViewMode !== 'grouped') return [];
+    const groupMap = new Map();
+    paginatedCatalogRows.forEach(row => {
+      const model = (row.model || 'Universal / Multi-Model').trim();
+      if (!groupMap.has(model)) {
+        const fullGroup = groupedStockByDevice.find(g => g.model === model);
+        groupMap.set(model, {
+          model,
+          rows: [],
+          totalInStock: fullGroup?.totalInStock ?? 0,
+          totalAllocated: fullGroup?.totalAllocated ?? 0,
+          totalPacked: fullGroup?.totalPacked ?? 0
+        });
+      }
+      groupMap.get(model).rows.push(row);
+    });
+    return Array.from(groupMap.values());
+  }, [stockViewMode, paginatedCatalogRows, groupedStockByDevice]);
 
   const toggleDeviceCollapse = (modelName) => {
     setCollapsedDevices(prev => ({
@@ -5615,7 +5683,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                     };
 
                     if (stockViewMode === 'grouped') {
-                        return groupedStockByDevice.map(group => {
+                        return paginatedGroupedStockByDevice.map(group => {
                           const isCollapsed = Boolean(collapsedDevices[group.model]);
                           return (
                             <Fragment key={group.model}>
@@ -5734,13 +5802,74 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                         });
                       }
 
-                      // Flat list view
-                      return stockRows.map(row => renderRow(row, false));
+                      // Flat list view (paginated, max 50 items/page by default)
+                      return paginatedCatalogRows.map(row => renderRow(row, false));
                     })()}
                   </tbody>
                 </table>
               )}
             </div>
+
+            {/* Pagination Footer for Branch Stock On Hand Catalog (Default: 50 items/page) */}
+            {totalCatalogItems > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  padding: '12px 18px',
+                  background: '#f8fafc',
+                  borderTop: '1px solid #e2e8f0',
+                  fontSize: '12px',
+                  color: '#475569'
+                }}
+              >
+                <div>
+                  Showing <strong style={{ color: '#0f172a' }}>{(safeCatalogPage - 1) * catalogPageSize + 1}</strong>–
+                  <strong style={{ color: '#0f172a' }}>{Math.min(safeCatalogPage * catalogPageSize, totalCatalogItems)}</strong> of{' '}
+                  <strong style={{ color: '#0f172a' }}>{totalCatalogItems.toLocaleString()}</strong> parts
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: '#64748b' }}>
+                    <span>Per page:</span>
+                    <select
+                      className="form-select"
+                      value={catalogPageSize}
+                      onChange={(e) => setCatalogPageSize(Number(e.target.value))}
+                      style={{ height: '28px', padding: '0 8px', fontSize: '11.5px', width: 'auto' }}
+                    >
+                      <option value={25}>25</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={200}>200</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={safeCatalogPage <= 1}
+                    onClick={() => setCatalogPage(p => Math.max(1, p - 1))}
+                    style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                  >
+                    Previous
+                  </button>
+                  <span style={{ fontWeight: 600, color: '#0f172a', fontSize: '12px' }}>
+                    Page {safeCatalogPage} of {totalCatalogPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={safeCatalogPage >= totalCatalogPages}
+                    onClick={() => setCatalogPage(p => Math.min(totalCatalogPages, p + 1))}
+                    style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

@@ -632,7 +632,7 @@ export function useCloudSync({
       const isSiteSupervisor = curUser?.role === 'site_supervisor';
       const isPmgUser = curUser?.role === 'parts_management' || isSiteSupervisor;
       const userSiteId = curUser?.siteId || curUser?.site_id || curUser?.siteCode || curUser?.site_code;
-      const resolvedUserSite = resolveSite(userSiteId, sites);
+      const resolvedUserSite = resolveSite(userSiteId, sites, curUser?.siteCode || curUser?.site_code || curUser?.siteName);
       const resolvedUserSiteId = isUUID(userSiteId)
         ? userSiteId
         : (isUUID(resolvedUserSite?.id) ? resolvedUserSite.id : null);
@@ -645,7 +645,7 @@ export function useCloudSync({
         if (tbl === 'profiles' || tbl === 'user_page_permissions') {
           if (isSiteRestrictedPmg && !isSiteSupervisor) return false;
           const curTab = activeTabRef.current || (typeof window !== 'undefined' ? window.location.hash.replace(/^#\/?/, '') : '');
-          if (curTab === 'user-access' || (selectiveTables && selectiveTables.includes(tbl))) {
+          if (curTab === 'user-access' || (isSiteSupervisor && curTab === 'supervisor-dashboard') || (selectiveTables && selectiveTables.includes(tbl))) {
             return true;
           }
           if (isForce && (curUser?.role === 'superadmin' || curUser?.role === 'admin' || isSiteSupervisor)) {
@@ -1027,6 +1027,8 @@ export function useCloudSync({
               'master_supervisor_settings_registry',
               'master_auto_logout_settings_registry',
               'master_users_registry',
+              'master_shipments_registry',
+              'master_deleted_shipments_registry',
               'master_branch_inventory_registry',
               'master_used_parts_registry',
               'master_kgb_upload_history_registry',

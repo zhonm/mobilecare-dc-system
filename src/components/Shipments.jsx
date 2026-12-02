@@ -170,29 +170,6 @@ export default function Shipments() {
     setTimeout(() => setCopiedPackageSerialToken(null), 2000);
   };
 
-  const handleCopyPackageModalAllSerials = (shipment) => {
-    if (!shipment || !Array.isArray(shipment.items)) return;
-    const serials = extractShipmentSerials(shipment);
-    if (serials.length === 0) {
-      showToast('No serial numbers found in this package.', 'warning');
-      return;
-    }
-    const textToCopy = serials.join('\n');
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(textToCopy);
-    } else {
-      const textarea = document.createElement('textarea');
-      textarea.value = textToCopy;
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-    }
-    setCopiedPackageSerialToken('ALL');
-    showToast(`Copied ${serials.length} serials to clipboard`, 'success');
-    setTimeout(() => setCopiedPackageSerialToken(null), 2500);
-  };
-
   // Waybill Click-to-Copy State and Handler
   const [copiedWaybill, setCopiedWaybill] = useState(null);
 
@@ -3022,14 +2999,23 @@ export default function Shipments() {
         const isReceivedConfirmed = normStatus === 'received_confirmed' || isLockedConfirmedShipment(sh);
         const isShipped = normStatus === 'shipped';
         const isPendingPickup = normStatus === 'pending_pickup';
+        const isArchived = isShipmentArchived(sh);
 
-        const headerGradient = isReceivedConfirmed
-          ? 'linear-gradient(135deg, #064e3b 0%, #065f46 100%)'
+        const accentColor = isReceivedConfirmed
+          ? '#059669'
           : isShipped
-          ? 'linear-gradient(135deg, #0369a1 0%, #0284c7 100%)'
+          ? '#0284c7'
           : isPendingPickup
-          ? 'linear-gradient(135deg, #b45309 0%, #d97706 100%)'
-          : 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)';
+          ? '#d97706'
+          : '#475569';
+
+        const iconBg = isReceivedConfirmed
+          ? '#ecfdf5'
+          : isShipped
+          ? '#e0f2fe'
+          : isPendingPickup
+          ? '#fef3c7'
+          : '#f1f5f9';
 
         const modalTitle = isReceivedConfirmed
           ? 'Delivered Package Details'
@@ -3039,7 +3025,6 @@ export default function Shipments() {
           ? 'Ready for Pickup Package Details'
           : 'Draft Manifest Package Details';
 
-        const isArchived = isShipmentArchived(sh);
         const statusBadgeStyle = isArchived
           ? { background: '#f8fafc', color: '#475569', border: '1px solid #cbd5e1' }
           : isReceivedConfirmed
@@ -3060,6 +3045,125 @@ export default function Shipments() {
           ? 'PENDING PICKUP'
           : 'DRAFT';
 
+        const allSerials = extractShipmentSerials(sh);
+        const totalUnits = (sh?.items || []).length;
+        const totalBoxes = sh?.total_boxes || 1;
+        const dispatchDateDisplay =
+          sh?.pickup_date ||
+          sh?.shipment_date ||
+          (sh?.dispatched_at ? new Date(sh.dispatched_at).toLocaleDateString('en-US') : '');
+        const preparedByDisplay = sh?.prepared_by_name || sh?.saved_by_name || 'DC Warehouse Staff';
+        const riderDisplay =
+          getShipmentRiderName(viewPackageModalState.shipment, shipments) ||
+          sh?.pickup_by_name ||
+          sh?.courier_name ||
+          'Assigned Rider';
+        const supervisorDisplay = sh?.guard_on_duty || sh?.supervisor_verified_by || 'Verified';
+
+        const formattedReceiptTime = (() => {
+          const raw = sh?.received_at || sh?.received_date || sh?.updated_at;
+          if (!raw) return 'Confirmed upon receipt';
+          try {
+            if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+              const parts = raw.trim().split('-');
+              const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+              return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            }
+            const d = new Date(raw);
+            if (isNaN(d.getTime())) return String(raw);
+            return d.toLocaleString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              year: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+              hour12: true
+            });
+          } catch {
+            return String(raw);
+          }
+        })();
+
+        const stepStates = {
+          packed: isPendingPickup || isShipped || isReceivedConfirmed ? 'done' : 'active',
+          transit: isReceivedConfirmed ? 'done' : isShipped ? 'active' : 'pending',
+          received: isReceivedConfirmed ? 'done' : 'pending'
+        };
+
+        const renderStepDot = (state, num) => {
+          if (state === 'done') {
+            return (
+              <div
+                style={{
+                  width: '24px',
+                  height: '24px',
+                  borderRadius: '999px',
+                  background: '#10b981',
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  marginTop: '1px'
+                }}
+              >
+                <Check size={13} strokeWidth={3} />
+              </div>
+            );
+          }
+          if (state === 'active') {
+            return (
+              <div
+                style={{
+                  width: '24px',
+                  height: '24px',
+                  borderRadius: '999px',
+                  background: accentColor,
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  flexShrink: 0,
+                  marginTop: '1px',
+                  boxShadow: `0 0 0 4px ${iconBg}`
+                }}
+              >
+                {num}
+              </div>
+            );
+          }
+          return (
+            <div
+              style={{
+                width: '24px',
+                height: '24px',
+                borderRadius: '999px',
+                background: '#f1f5f9',
+                border: '1.5px solid #cbd5e1',
+                color: '#94a3b8',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                flexShrink: 0,
+                marginTop: '1px'
+              }}
+            >
+              {num}
+            </div>
+          );
+        };
+
+        const rawTS = sh?.transfer_slip_number || sh?.transfer_slip;
+        const cleanTS = rawTS ? String(rawTS).replace(/^TS[:#\s-]*/i, '').trim() : '';
+        const isTSCopied = Boolean(cleanTS && copiedTS === cleanTS);
+        const cleanWaybill = sh?.tracking_number ? String(sh.tracking_number).replace(/^#\s*/, '').trim() : '';
+        const isWaybillCopied = Boolean(cleanWaybill && copiedWaybill === cleanWaybill);
+        const isMetroManila = isShipmentMetroManila(sh, sites);
+
         return (
           <div
             className="modal-backdrop"
@@ -3068,48 +3172,36 @@ export default function Shipments() {
             }}
           >
             <div
-              className="modal-content"
-              style={{
-                maxWidth: '880px',
-                width: '95%',
-                maxHeight: '92vh',
-                display: 'flex',
-                flexDirection: 'column',
-                padding: 0,
-                overflow: 'hidden'
-              }}
+              className="modal-content pkg-modal-shell"
+              style={{ borderTop: `4px solid ${accentColor}` }}
             >
-              {/* Modal Header */}
-              <div
-                className="modal-header"
-                style={{
-                  background: headerGradient,
-                  borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-                  padding: '16px 20px'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              {/* Clean Modal Header */}
+              <div className="pkg-modal-header">
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', minWidth: 0 }}>
                   <div
                     style={{
-                      background: 'rgba(255, 255, 255, 0.15)',
-                      padding: '8px',
-                      borderRadius: '8px',
+                      width: '42px',
+                      height: '42px',
+                      borderRadius: '10px',
+                      background: iconBg,
+                      color: accentColor,
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'center'
+                      justifyContent: 'center',
+                      flexShrink: 0
                     }}
                   >
                     {isReceivedConfirmed ? (
-                      <PackageCheck size={24} color="#6ee7b7" />
+                      <PackageCheck size={22} />
                     ) : isShipped ? (
-                      <Truck size={24} color="#93c5fd" />
+                      <Truck size={22} />
                     ) : (
-                      <Clock size={24} color="#fde68a" />
+                      <Clock size={22} />
                     )}
                   </div>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <h3 style={{ color: '#ffffff', fontSize: '17px', margin: 0, fontWeight: 700 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <h3 style={{ color: '#0f172a', fontSize: '17.5px', margin: 0, fontWeight: 700, letterSpacing: '-0.01em' }}>
                         {modalTitle}
                       </h3>
                       <span
@@ -3117,8 +3209,9 @@ export default function Shipments() {
                           fontSize: '10.5px',
                           fontWeight: 700,
                           padding: '3px 10px',
-                          borderRadius: '12px',
+                          borderRadius: '999px',
                           textTransform: 'uppercase',
+                          letterSpacing: '0.03em',
                           whiteSpace: 'nowrap',
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -3128,1009 +3221,789 @@ export default function Shipments() {
                         {statusBadgeLabel}
                       </span>
                     </div>
-                    <p style={{ color: '#cbd5e1', fontSize: '12px', margin: '3px 0 0 0' }}>
-                      Manifest: <strong style={{ color: '#f8fafc' }}>{sh?.invoice_ref || sh?.shipment_number}</strong>
-                      {(() => {
-                        const rawTS = sh?.transfer_slip_number || sh?.transfer_slip;
-                        if (!rawTS) return null;
-                        const cleanTS = String(rawTS).replace(/^TS[:#\s-]*/i, '').trim();
-                        const isCopied = copiedTS === cleanTS;
-                        return (
-                          <span>
-                            {' '}•{' '}
-                            <span
-                              className="font-mono select-all"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleCopyTS(cleanTS);
-                              }}
-                              style={{
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                padding: '1px 5px',
-                                borderRadius: '4px',
-                                background: isCopied ? 'rgba(34, 197, 94, 0.25)' : 'rgba(255, 255, 255, 0.1)',
-                                transition: 'background-color 0.15s ease'
-                              }}
-                              title={isCopied ? "Copied to clipboard!" : "Click to copy TS number"}
-                            >
-                              <span style={{ color: '#cbd5e1' }}>TS:</span>
-                              <strong style={{ color: isCopied ? '#86efac' : '#93c5fd' }}>{cleanTS}</strong>
-                              {isCopied ? (
-                                <Check size={11} strokeWidth={2.5} color="#86efac" />
-                              ) : (
-                                <Copy size={10} color="#93c5fd" style={{ opacity: 0.7 }} />
-                              )}
-                            </span>
-                          </span>
-                        );
-                      })()}
-                      <span> • Destination: <strong style={{ color: '#f8fafc' }}>{site?.name || sh?.site_name}</strong></span>
-                    </p>
+
+                    {/* Reference Identifiers Row */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                      <span
+                        style={{
+                          fontSize: '12px',
+                          color: '#475569',
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                          padding: '2px 8px',
+                          borderRadius: '6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px'
+                        }}
+                      >
+                        <span style={{ color: '#64748b', fontWeight: 500 }}>Manifest</span>
+                        <strong style={{ color: '#0f172a' }}>{sh?.invoice_ref || sh?.shipment_number || 'N/A'}</strong>
+                      </span>
+
+                      {cleanTS && (
+                        <button
+                          type="button"
+                          className="pkg-copy-chip font-mono select-all"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCopyTS(cleanTS);
+                          }}
+                          style={{
+                            background: isTSCopied ? '#ecfdf5' : '#eff6ff',
+                            border: `1px solid ${isTSCopied ? '#86efac' : '#bfdbfe'}`,
+                            color: isTSCopied ? '#15803d' : '#0369a1',
+                            fontWeight: 600
+                          }}
+                          title={isTSCopied ? 'Copied to clipboard!' : 'Click to copy TS number'}
+                        >
+                          <span>TS #{cleanTS}</span>
+                          {isTSCopied ? (
+                            <>
+                              <Check size={12} strokeWidth={2.5} />
+                              <span style={{ fontSize: '11px' }}>Copied</span>
+                            </>
+                          ) : (
+                            <Copy size={11} style={{ opacity: 0.75 }} />
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
+
                 <button
                   type="button"
+                  className="pkg-modal-close"
                   onClick={() => setViewPackageModalState(null)}
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.1)',
-                    border: 'none',
-                    color: '#e2e8f0',
-                    cursor: 'pointer',
-                    borderRadius: '6px',
-                    padding: '6px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center'
-                  }}
                   title="Close"
+                  aria-label="Close modal"
                 >
-                  <X size={18} />
+                  <X size={17} />
                 </button>
               </div>
 
               {/* Modal Body */}
-              <div
-                className="modal-body"
-                style={{
-                  flex: 1,
-                  overflowY: 'auto',
-                  padding: '20px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '16px',
-                  background: '#ffffff'
-                }}
-              >
-                {/* Summary Cards Ribbon */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                    gap: '12px',
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '10px',
-                    padding: '14px 16px'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>
-                      Destination Site
+              <div className="pkg-modal-body">
+                {/* 1. Shipment Progress Stepper */}
+                <div className="pkg-modal-stepper">
+                  <div className="pkg-modal-step">
+                    {renderStepDot(stepStates.packed, 1)}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a' }}>Packed &amp; Ready</div>
+                      <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                        By {preparedByDisplay}
+                      </div>
                     </div>
-                    <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#0f172a', marginTop: '2px' }}>
+                  </div>
+
+                  <div className="pkg-modal-step">
+                    {renderStepDot(stepStates.transit, 2)}
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: '12.5px',
+                          fontWeight: 700,
+                          color: stepStates.transit === 'pending' ? '#64748b' : '#0f172a'
+                        }}
+                      >
+                        In Transit
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                        {dispatchDateDisplay
+                          ? `${dispatchDateDisplay} • ${getShipmentCourierDisplay(sh)}`
+                          : 'Awaiting courier pickup'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pkg-modal-step">
+                    {renderStepDot(stepStates.received, 3)}
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: '12.5px',
+                          fontWeight: 700,
+                          color: isReceivedConfirmed ? '#065f46' : '#64748b'
+                        }}
+                      >
+                        Branch Confirmed
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: isReceivedConfirmed ? '#059669' : '#94a3b8', marginTop: '2px' }}>
+                        {isReceivedConfirmed ? formattedReceiptTime : 'Awaiting site receipt'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Key Route & Logistics Summary Row */}
+                <div className="pkg-modal-metrics">
+                  {/* Destination Card */}
+                  <div className="pkg-metric-card">
+                    <div className="pkg-metric-label">
+                      <MapPin size={12} color="#64748b" />
+                      <span>Destination Site</span>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a', marginTop: '6px', lineHeight: 1.3 }}>
                       {site?.name || sh?.site_name}
                     </div>
-                    <div style={{ marginTop: '4px' }}>
+                    <div style={{ marginTop: '8px' }}>
                       <span
                         className="badge"
                         style={{
-                          fontSize: '10px',
-                          background: isShipmentMetroManila(sh, sites) ? '#e0f2fe' : '#f3e8ff',
-                          color: isShipmentMetroManila(sh, sites) ? '#0369a1' : '#6b21a8',
-                          border: `1px solid ${isShipmentMetroManila(sh, sites) ? '#bae6fd' : '#e9d5ff'}`,
-                          fontWeight: 600
+                          fontSize: '10.5px',
+                          background: isMetroManila ? '#e0f2fe' : '#f3e8ff',
+                          color: isMetroManila ? '#0369a1' : '#6b21a8',
+                          border: `1px solid ${isMetroManila ? '#bae6fd' : '#e9d5ff'}`,
+                          fontWeight: 600,
+                          padding: '2px 8px'
                         }}
                       >
-                        {isShipmentMetroManila(sh, sites) ? 'Metro Manila' : 'Province'}
+                        {isMetroManila ? 'Metro Manila' : 'Province'}
                       </span>
                     </div>
                   </div>
 
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>
-                      Courier &amp; Logistics
+                  {/* Courier & Waybill Card */}
+                  <div className="pkg-metric-card">
+                    <div className="pkg-metric-label">
+                      <Truck size={12} color="#64748b" />
+                      <span>Courier &amp; Waybill</span>
                     </div>
-                    <div style={{ fontWeight: 600, fontSize: '13px', color: '#0f172a', marginTop: '2px' }}>
+                    <div style={{ fontWeight: 600, fontSize: '13.5px', color: '#0f172a', marginTop: '6px' }}>
                       {getShipmentCourierDisplay(sh)}
                     </div>
                     {sh?.tracking_number ? (
-                      <div
-                        className="font-mono select-all"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCopyWaybill(sh.tracking_number);
-                        }}
-                        style={{
-                          marginTop: '3px',
-                          fontSize: '13.5px',
-                          fontWeight: 700,
-                          color: copiedWaybill === String(sh.tracking_number).replace(/^#\s*/, '').trim() ? '#15803d' : '#0f172a',
-                          whiteSpace: 'nowrap',
-                          letterSpacing: '0.02em',
-                          lineHeight: 1.3,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '2px 6px',
-                          marginLeft: '-6px',
-                          borderRadius: '4px',
-                          transition: 'background-color 0.15s ease'
-                        }}
-                        title={copiedWaybill === String(sh.tracking_number).replace(/^#\s*/, '').trim() ? "Copied to clipboard!" : "Click to copy Waybill number"}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.backgroundColor = '#f1f5f9';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.backgroundColor = 'transparent';
-                        }}
-                      >
-                        <span style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748b', marginRight: '4px', textTransform: 'uppercase' }}>
-                          Waybill
-                        </span>
-                        #{sh.tracking_number}
-                        {copiedWaybill === String(sh.tracking_number).replace(/^#\s*/, '').trim() ? (
-                          <span style={{ fontSize: '10.5px', color: '#16a34a', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '2px', marginLeft: '3px' }}>
-                            <Check size={12} strokeWidth={2.5} />
-                            Copied!
+                      <div style={{ marginTop: '6px' }}>
+                        <div
+                          className="font-mono select-all"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCopyWaybill(sh.tracking_number);
+                          }}
+                          style={{
+                            fontSize: '13.5px',
+                            fontWeight: 700,
+                            color: isWaybillCopied ? '#15803d' : '#0f172a',
+                            background: isWaybillCopied ? '#ecfdf5' : '#f8fafc',
+                            border: `1px solid ${isWaybillCopied ? '#86efac' : '#e2e8f0'}`,
+                            whiteSpace: 'nowrap',
+                            letterSpacing: '0.02em',
+                            lineHeight: 1.3,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '3px 8px',
+                            borderRadius: '6px',
+                            transition: 'background-color 0.15s ease, border-color 0.15s ease'
+                          }}
+                          title={isWaybillCopied ? 'Copied to clipboard!' : 'Click to copy Waybill number'}
+                        >
+                          <span style={{ fontSize: '10px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>
+                            Waybill
                           </span>
-                        ) : (
-                          <Copy size={11} color="#94a3b8" style={{ opacity: 0.7, flexShrink: 0, marginLeft: '2px' }} />
-                        )}
+                          <span>#{sh.tracking_number}</span>
+                          {isWaybillCopied ? (
+                            <span style={{ fontSize: '10.5px', color: '#16a34a', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                              <Check size={12} strokeWidth={2.5} />
+                              Copied!
+                            </span>
+                          ) : (
+                            <Copy size={11} color="#64748b" style={{ opacity: 0.75, flexShrink: 0 }} />
+                          )}
+                        </div>
                       </div>
                     ) : (
-                      <div style={{ fontSize: '11.5px', color: '#94a3b8', fontStyle: 'italic', marginTop: '2px' }}>
+                      <div style={{ fontSize: '12px', color: '#94a3b8', fontStyle: 'italic', marginTop: '6px' }}>
                         Direct Transfer / Hand Carry
                       </div>
                     )}
                   </div>
 
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>
-                      Package Volume
+                  {/* Package Volume Card */}
+                  <div className="pkg-metric-card">
+                    <div className="pkg-metric-label">
+                      <Layers size={12} color="#64748b" />
+                      <span>Package Volume</span>
                     </div>
-                    <div style={{ fontWeight: 700, fontSize: '14px', color: '#0284c7', marginTop: '2px' }}>
-                      {(sh?.items || []).length} Serialized Units
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '6px' }}>
+                      <span style={{ fontWeight: 800, fontSize: '22px', color: '#0284c7', lineHeight: 1 }}>
+                        {totalUnits}
+                      </span>
+                      <span style={{ fontWeight: 600, fontSize: '12.5px', color: '#334155' }}>
+                        Serialized {totalUnits === 1 ? 'Unit' : 'Units'}
+                      </span>
                     </div>
-                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                      {sh?.total_boxes || 1} Box{(sh?.total_boxes || 1) > 1 ? 'es' : ''}
+                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '6px' }}>
+                      Packed in <strong style={{ color: '#334155' }}>{totalBoxes}</strong> Box{totalBoxes > 1 ? 'es' : ''}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Balanced Two-Column Details: Dispatch & Handover + Branch Receipt */}
+                <div className="pkg-modal-two-col">
+                  {/* Left: Dispatch & Handover Information */}
+                  <div className="pkg-section-card">
+                    <div className="pkg-section-title">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                        <Truck size={15} color="#475569" />
+                        <strong style={{ fontSize: '12.5px', color: '#1e293b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                          Dispatch &amp; Handover Information
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="pkg-kv-grid">
+                      <div>
+                        <div className="pkg-kv-label">Pickup / Dispatch Date</div>
+                        <div className="pkg-kv-value">{dispatchDateDisplay || <span style={{ color: '#94a3b8', fontWeight: 500 }}>Pending</span>}</div>
+                      </div>
+                      <div>
+                        <div className="pkg-kv-label">Rider / Handover Name</div>
+                        <div className="pkg-kv-value">{riderDisplay}</div>
+                      </div>
+                      <div>
+                        <div className="pkg-kv-label">Prepared / Packed By</div>
+                        <div className="pkg-kv-value">{preparedByDisplay}</div>
+                      </div>
+                      <div>
+                        <div className="pkg-kv-label">Supervisor / Guard on Duty</div>
+                        <div className="pkg-kv-value">{supervisorDisplay}</div>
+                      </div>
+                      <div>
+                        <div className="pkg-kv-label">Rider Phone / Contact</div>
+                        <div className="pkg-kv-value" style={{ color: sh?.rider_phone ? '#0f172a' : '#94a3b8', fontWeight: sh?.rider_phone ? 600 : 500 }}>
+                          {sh?.rider_phone || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="pkg-kv-label">Vehicle Plate #</div>
+                        <div className="pkg-kv-value" style={{ color: sh?.vehicle_plate ? '#0f172a' : '#94a3b8', fontWeight: sh?.vehicle_plate ? 600 : 500 }}>
+                          {sh?.vehicle_plate || '—'}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>
-                      Reference Slip
+                  {/* Right: Branch Delivery & Receipt Confirmation */}
+                  <div
+                    className="pkg-section-card"
+                    style={{
+                      background: isReceivedConfirmed ? '#f0fdf4' : '#ffffff',
+                      borderColor: isReceivedConfirmed ? '#bbf7d0' : '#e2e8f0'
+                    }}
+                  >
+                    <div
+                      className="pkg-section-title"
+                      style={{ borderBottomColor: isReceivedConfirmed ? '#dcfce7' : '#f1f5f9' }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                        {isReceivedConfirmed ? (
+                          <PackageCheck size={15} color="#16a34a" />
+                        ) : (
+                          <Clock size={15} color="#0284c7" />
+                        )}
+                        <strong
+                          style={{
+                            fontSize: '12.5px',
+                            color: isReceivedConfirmed ? '#166534' : '#1e293b',
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em'
+                          }}
+                        >
+                          Branch Delivery &amp; Receipt Confirmation
+                        </strong>
+                      </div>
                     </div>
-                    <div style={{ fontWeight: 600, fontSize: '13px', color: '#0f172a', marginTop: '2px' }}>
-                      {sh?.transfer_slip_number || sh?.transfer_slip ? (() => {
-                        const cleanTS = String(sh.transfer_slip_number || sh.transfer_slip).replace(/^TS[:#\s-]*/i, '').trim();
-                        const isCopied = copiedTS === cleanTS;
-                        return (
+
+                    {isReceivedConfirmed ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
+                        <div className="pkg-kv-grid">
+                          <div>
+                            <div className="pkg-kv-label" style={{ color: '#15803d' }}>Received By</div>
+                            <div className="pkg-kv-value" style={{ color: '#14532d' }}>
+                              {sh?.received_by_name || sh?.receiving_signature || 'Authorized Branch Staff'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="pkg-kv-label" style={{ color: '#15803d' }}>Date &amp; Time</div>
+                            <div className="pkg-kv-value" style={{ color: '#14532d' }}>
+                              {formattedReceiptTime}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="pkg-kv-label" style={{ color: '#15803d' }}>Package &amp; Parts Condition</div>
+                          <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#14532d' }}>
+                            {sh?.receiving_condition || 'Good Condition (All parts intact & verified)'}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="pkg-kv-label" style={{ color: '#15803d' }}>Branch Remarks &amp; Notes</div>
                           <div
-                            className="font-mono select-all"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleCopyTS(cleanTS);
-                            }}
                             style={{
-                              color: isCopied ? '#15803d' : '#0284c7',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '2px 6px',
-                              marginLeft: '-6px',
-                              borderRadius: '4px',
-                              transition: 'background-color 0.15s ease'
+                              background: '#ffffff',
+                              border: '1px solid #bbf7d0',
+                              borderRadius: '8px',
+                              padding: '8px 10px',
+                              fontSize: '12px',
+                              color: '#166534',
+                              lineHeight: 1.45
                             }}
-                            title={isCopied ? "Copied to clipboard!" : "Click to copy TS number"}
-                            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e0f2fe'; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                           >
-                            <span>TS #{cleanTS}</span>
-                            {isCopied ? (
-                              <span style={{ fontSize: '10.5px', color: '#16a34a', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '2px', marginLeft: '2px' }}>
-                                <Check size={11} strokeWidth={2.5} />
-                                Copied!
-                              </span>
-                            ) : (
-                              <Copy size={11} color="#0284c7" style={{ opacity: 0.7, flexShrink: 0 }} />
+                            {sh?.receiving_notes || 'Confirmed physical receipt of package and parts at branch.'}
+                          </div>
+                        </div>
+
+                        {sh?.signed_pl_drive_link && (
+                          <div style={{ marginTop: '2px' }}>
+                            <a
+                              href={sh.signed_pl_drive_link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                background: '#ffffff',
+                                border: '1px solid #86efac',
+                                color: '#065f46',
+                                padding: '6px 11px',
+                                borderRadius: '7px',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                textDecoration: 'none'
+                              }}
+                              title="Open Signed Packing List in Google Drive"
+                            >
+                              <FolderCheck size={14} color="#059669" />
+                              <span>{sh.signed_pl_filename || 'Open Signed PL in Google Drive'}</span>
+                              <ExternalLink size={12} color="#059669" />
+                            </a>
+                            {sh.signed_pl_site_folder && (
+                              <div style={{ fontSize: '11px', color: '#047857', marginTop: '4px' }}>
+                                Folder: <strong>SIGNED-DC- MSPI- PACKING LIST / {sh.signed_pl_site_folder}</strong>
+                              </div>
                             )}
                           </div>
-                        );
-                      })() : (
-                        <span style={{ color: '#94a3b8' }}>None specified</span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                      Inv: {sh?.invoice_ref || sh?.shipment_number || 'N/A'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Delivery & Confirmation Details Section */}
-                <div
-                  style={{
-                    background: isReceivedConfirmed ? '#f0fdf4' : '#f8fafc',
-                    border: `1px solid ${isReceivedConfirmed ? '#86efac' : '#e2e8f0'}`,
-                    borderRadius: '10px',
-                    padding: '14px 16px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      {isReceivedConfirmed ? (
-                        <PackageCheck size={16} color="#16a34a" />
-                      ) : (
-                        <Clock size={16} color="#0284c7" />
-                      )}
-                      <strong
-                        style={{
-                          fontSize: '13px',
-                          color: isReceivedConfirmed ? '#166534' : '#0369a1',
-                          textTransform: 'uppercase',
-                          letterSpacing: '0.4px'
-                        }}
-                      >
-                        Branch Delivery &amp; Receipt Confirmation
-                      </strong>
-                    </div>
-                    {!isReceivedConfirmed && (
-                      <span
-                        className="badge"
-                        style={{
-                          fontSize: '10.5px',
-                          background: isShipped ? '#e0f2fe' : '#fef3c7',
-                          color: isShipped ? '#0369a1' : '#b45309',
-                          border: `1px solid ${isShipped ? '#bae6fd' : '#fde68a'}`,
-                          fontWeight: 600
-                        }}
-                      >
-                        {isShipped ? 'In Transit — Awaiting Site Receipt' : 'Awaiting Courier Handover'}
-                      </span>
-                    )}
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                      gap: '12px'
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: '11px', color: isReceivedConfirmed ? '#15803d' : '#64748b', fontWeight: 600 }}>
-                        Received By (Staff / Tech)
-                      </div>
-                      <div style={{ fontWeight: 700, fontSize: '13px', color: isReceivedConfirmed ? '#14532d' : '#64748b', marginTop: '2px' }}>
-                        {isReceivedConfirmed ? (
-                          sh?.received_by_name || sh?.receiving_signature || 'Authorized Branch Staff'
-                        ) : (
-                          <span style={{ fontStyle: 'italic', fontWeight: 500, color: '#94a3b8' }}>
-                            Awaiting Site Confirmation (Not yet received)
-                          </span>
                         )}
                       </div>
-                    </div>
-
-                    <div>
-                      <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>
-                        Pickup / Dispatch Date
-                      </div>
-                      <div style={{ fontWeight: 600, fontSize: '13px', color: '#0f172a', marginTop: '2px' }}>
-                        {sh?.pickup_date || sh?.shipment_date ? (
-                          <span>{sh.pickup_date || sh.shipment_date}</span>
-                        ) : (
-                          <span style={{ fontStyle: 'italic', fontWeight: 500, color: '#94a3b8' }}>
-                            Pending Dispatch
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div style={{ fontSize: '11px', color: isReceivedConfirmed ? '#15803d' : '#64748b', fontWeight: 600 }}>
-                        Date &amp; Time of Receipt
-                      </div>
-                      <div style={{ fontWeight: 600, fontSize: '13px', color: isReceivedConfirmed ? '#14532d' : '#64748b', marginTop: '2px' }}>
-                        {isReceivedConfirmed ? (
-                          (() => {
-                            const raw = sh?.received_at || sh?.received_date || sh?.updated_at;
-                            if (!raw) return 'Confirmed upon receipt';
-                            try {
-                              if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
-                                const parts = raw.trim().split('-');
-                                const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-                                return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-                              }
-                              const d = new Date(raw);
-                              if (isNaN(d.getTime())) return String(raw);
-                              return d.toLocaleString('en-US', {
-                                month: 'short',
-                                day: 'numeric',
-                                year: 'numeric',
-                                hour: 'numeric',
-                                minute: '2-digit',
-                                hour12: true
-                              });
-                            } catch {
-                              return String(raw);
-                            }
-                          })()
-                        ) : (
-                          <span style={{ fontStyle: 'italic', fontWeight: 500, color: '#94a3b8' }}>
-                            {isShipped ? 'Pending physical delivery to branch' : 'Awaiting dispatch & delivery'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div style={{ gridColumn: '1 / -1' }}>
-                      <div style={{ fontSize: '11px', color: isReceivedConfirmed ? '#15803d' : '#64748b', fontWeight: 600 }}>
-                        Package &amp; Parts Condition
-                      </div>
-                      <div style={{ fontWeight: 600, fontSize: '12.5px', color: isReceivedConfirmed ? '#14532d' : '#64748b', marginTop: '2px' }}>
-                        {isReceivedConfirmed ? (
-                          sh?.receiving_condition || 'Good Condition (All parts intact & verified)'
-                        ) : (
-                          <span style={{ fontStyle: 'italic', fontWeight: 500, color: '#94a3b8' }}>
-                            Pending physical inspection upon branch arrival
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div style={{ gridColumn: '1 / -1' }}>
-                      <div style={{ fontSize: '11px', color: isReceivedConfirmed ? '#15803d' : '#64748b', fontWeight: 600 }}>
-                        Branch Remarks &amp; Notes
-                      </div>
+                    ) : (
                       <div
                         style={{
-                          background: '#ffffff',
-                          border: `1px solid ${isReceivedConfirmed ? '#bbf7d0' : '#e2e8f0'}`,
-                          borderRadius: '6px',
-                          padding: '8px 12px',
-                          fontSize: '12px',
-                          color: isReceivedConfirmed ? '#166534' : '#64748b',
-                          marginTop: '4px',
-                          lineHeight: 1.4,
-                          fontStyle: isReceivedConfirmed ? 'normal' : 'italic'
+                          flex: 1,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'center',
+                          gap: '10px',
+                          background: '#f8fafc',
+                          border: '1px dashed #cbd5e1',
+                          borderRadius: '10px',
+                          padding: '16px'
                         }}
                       >
-                        {isReceivedConfirmed ? (
-                          sh?.receiving_notes || 'Confirmed physical receipt of package and parts at branch.'
-                        ) : (
-                          isShipped
-                            ? 'This package has been dispatched and is currently in transit with the courier. Receiving remarks and verification notes will only be recorded once the site user physically receives and confirms the shipment.'
-                            : 'Package is in preparation/pending courier pickup. Confirmation details will appear after delivery and branch verification.'
-                        )}
-                      </div>
-                    </div>
-
-                    {isReceivedConfirmed && sh?.signed_pl_drive_link && (
-                      <div style={{ gridColumn: '1 / -1' }}>
-                        <div style={{ fontSize: '11px', color: '#15803d', fontWeight: 600, marginBottom: '4px' }}>
-                          Signed Packing List (Google Drive Archive)
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <a
-                            href={sh.signed_pl_drive_link}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                        <div>
+                          <span
+                            className="badge"
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              background: '#ecfdf5',
-                              border: '1px solid #86efac',
-                              color: '#065f46',
-                              padding: '6px 14px',
-                              borderRadius: '6px',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              textDecoration: 'none',
-                              cursor: 'pointer'
+                              fontSize: '10.5px',
+                              background: isShipped ? '#e0f2fe' : '#fef3c7',
+                              color: isShipped ? '#0369a1' : '#b45309',
+                              border: `1px solid ${isShipped ? '#bae6fd' : '#fde68a'}`,
+                              fontWeight: 600,
+                              padding: '3px 9px'
                             }}
-                            title="Open Signed Packing List in Google Drive"
                           >
-                            <FolderCheck size={14} color="#059669" />
-                            <span>{sh.signed_pl_filename || 'Open Signed PL in Google Drive'}</span>
-                            <ExternalLink size={12} color="#059669" />
-                          </a>
-                          {sh.signed_pl_site_folder && (
-                            <span
-                              style={{
-                                fontSize: '11.5px',
-                                color: '#047857',
-                                padding: '4px 8px',
-                                borderRadius: '4px',
-                                background: '#f0fdf4'
-                              }}
-                            >
-                              Folder: <strong>SIGNED-DC- MSPI- PACKING LIST / {sh.signed_pl_site_folder}</strong>
-                            </span>
-                          )}
+                            {isShipped ? 'In Transit — Awaiting Site Receipt' : 'Awaiting Courier Handover'}
+                          </span>
                         </div>
+                        <div style={{ fontSize: '13px', fontWeight: 600, color: '#334155' }}>
+                          Awaiting Site Confirmation (Not yet received)
+                        </div>
+                        <p style={{ margin: 0, fontSize: '12px', color: '#64748b', lineHeight: 1.5 }}>
+                          {isShipped
+                            ? 'Receiver name, condition check, and branch remarks will appear here once the destination site confirms physical delivery.'
+                            : 'Confirmation details will appear after courier dispatch and branch verification.'}
+                        </p>
                       </div>
                     )}
                   </div>
                 </div>
 
-              {/* Dispatch & Courier Handover Details Section */}
-              <div
-                style={{
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
-                  borderRadius: '10px',
-                  padding: '14px 16px'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
-                  <Truck size={16} color="#475569" />
-                  <strong style={{ fontSize: '13px', color: '#334155', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                    Dispatch &amp; Handover Information
-                  </strong>
-                </div>
-
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                    gap: '12px'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Pickup / Dispatch Date</div>
-                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#0f172a', marginTop: '2px' }}>
-                      {viewPackageModalState.shipment?.pickup_date ||
-                        viewPackageModalState.shipment?.shipment_date ||
-                        (viewPackageModalState.shipment?.dispatched_at ? new Date(viewPackageModalState.shipment.dispatched_at).toLocaleDateString('en-US') : 'N/A')}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Rider / Handover Name</div>
-                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#0f172a', marginTop: '2px' }}>
-                      {getShipmentRiderName(viewPackageModalState.shipment, shipments) ||
-                        viewPackageModalState.shipment?.pickup_by_name ||
-                        viewPackageModalState.shipment?.courier_name ||
-                        'Assigned Rider'}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Rider Phone / Contact</div>
-                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#0f172a', marginTop: '2px' }}>
-                      {viewPackageModalState.shipment?.rider_phone || 'N/A'}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Vehicle Plate #</div>
-                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#0f172a', marginTop: '2px', fontFamily: 'var(--font-sans)' }}>
-                      {viewPackageModalState.shipment?.vehicle_plate || 'N/A'}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Prepared / Packed By</div>
-                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#0f172a', marginTop: '2px' }}>
-                      {viewPackageModalState.shipment?.prepared_by_name ||
-                        viewPackageModalState.shipment?.saved_by_name ||
-                        'DC Warehouse Staff'}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Supervisor / Guard on Duty</div>
-                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#0f172a', marginTop: '2px' }}>
-                      {viewPackageModalState.shipment?.guard_on_duty ||
-                        viewPackageModalState.shipment?.supervisor_verified_by ||
-                        'Verified'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* GSX / Fixably Plain Text Export Card (Consolidated) */}
-              <div
-                style={{
-                  background: '#f0fdf4',
-                  border: '1px solid #bbf7d0',
-                  borderRadius: '10px',
-                  padding: '14px 16px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <strong style={{ fontSize: '13.5px', color: '#14532d' }}>GSX / Fixably Plain Text Export</strong>
-                      <span className="badge" style={{ background: '#dcfce7', color: '#15803d', fontSize: '10px', border: '1px solid #86efac' }}>
-                        Ready to Paste
+                {/* 4. Included Parts & Serial Numbers + Integrated GSX/Fixably Export */}
+                <div className="pkg-parts-card">
+                  <div className="pkg-parts-header">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Hash size={15} color="#0284c7" />
+                      <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>
+                        Included Parts &amp; Serial Numbers
+                      </strong>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          background: '#f1f5f9',
+                          color: '#334155',
+                          padding: '2px 8px',
+                          borderRadius: '999px'
+                        }}
+                      >
+                        {totalUnits}
                       </span>
                     </div>
-                    <p style={{ fontSize: '11.5px', color: '#166534', margin: '2px 0 0 0' }}>
-                      Copies plain-text serials formatted for instant insertion into Apple GSX or Fixably Transfer tickets.
-                    </p>
-                  </div>
 
-                  {/* Copy All Button */}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => handleCopySerials(viewPackageModalState.shipment, serialsFormat)}
-                    style={{
-                      background: copiedPackageSerialToken === 'ALL' || copiedSerialToken === 'ALL' ? '#15803d' : '#16a34a',
-                      color: '#ffffff',
-                      borderColor: '#15803d',
-                      fontWeight: 700,
-                      fontSize: '12.5px',
-                      padding: '8px 16px',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '7px',
-                      boxShadow: '0 2px 5px rgba(22, 163, 74, 0.25)',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    {copiedPackageSerialToken === 'ALL' || copiedSerialToken === 'ALL' ? (
-                      <>
-                        <Check size={15} />
-                        <span>Copied {extractShipmentSerials(viewPackageModalState.shipment).length} Serials!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={15} />
-                        <span>Copy All Serials ({extractShipmentSerials(viewPackageModalState.shipment).length})</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Format Options & Plain Text Preview Toggle */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderTop: '1px solid #dcfce7', paddingTop: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#166534' }}>Format:</span>
-                    <button
-                      type="button"
-                      onClick={() => setSerialsFormat('lines')}
-                      style={{
-                        background: serialsFormat === 'lines' ? '#166534' : '#ffffff',
-                        color: serialsFormat === 'lines' ? '#ffffff' : '#166534',
-                        border: '1px solid #86efac',
-                        borderRadius: '6px',
-                        padding: '3px 9px',
-                        fontSize: '11px',
-                        fontWeight: serialsFormat === 'lines' ? 700 : 500,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      1 Per Line (GSX/Fixably Bulk)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSerialsFormat('csv')}
-                      style={{
-                        background: serialsFormat === 'csv' ? '#166534' : '#ffffff',
-                        color: serialsFormat === 'csv' ? '#ffffff' : '#166534',
-                        border: '1px solid #86efac',
-                        borderRadius: '6px',
-                        padding: '3px 9px',
-                        fontSize: '11px',
-                        fontWeight: serialsFormat === 'csv' ? 700 : 500,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      Comma Separated (CSV)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSerialsFormat('tsv')}
-                      style={{
-                        background: serialsFormat === 'tsv' ? '#166534' : '#ffffff',
-                        color: serialsFormat === 'tsv' ? '#ffffff' : '#166534',
-                        border: '1px solid #86efac',
-                        borderRadius: '6px',
-                        padding: '3px 9px',
-                        fontSize: '11px',
-                        fontWeight: serialsFormat === 'tsv' ? 700 : 500,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      TSV Table (Part No + Serials)
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowPlainTextArea(prev => !prev)}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      color: '#15803d',
-                      fontSize: '11.5px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      textDecoration: 'underline'
-                    }}
-                  >
-                    {showPlainTextArea ? 'Hide Plain-Text Area' : 'Show Plain-Text Area'}
-                  </button>
-                </div>
-
-                {/* Collapsible Plain Textarea Box */}
-                {showPlainTextArea && (
-                  <div style={{ marginTop: '12px' }}>
-                    <textarea
-                      readOnly
-                      rows={Math.min(8, Math.max(3, extractShipmentSerials(viewPackageModalState.shipment).length))}
-                      value={
-                        serialsFormat === 'lines'
-                          ? extractShipmentSerials(viewPackageModalState.shipment).join('\n')
-                          : serialsFormat === 'csv'
-                          ? extractShipmentSerials(viewPackageModalState.shipment).join(', ')
-                          : (viewPackageModalState.shipment?.items || []).map(it => healShipmentItem(it, serialDict, partsMapByPn)).map((it, idx) => `${idx + 1}\t${it.part_number || ''}\t${it.description || ''}\t${it.serial_number || it.serialNumber || ''}\t${it.box_number || 1}`).join('\n')
-                      }
-                      onFocus={(e) => e.target.select()}
-                      style={{
-                        width: '100%',
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: '11.5px',
-                        background: '#ffffff',
-                        border: '1px solid #86efac',
-                        borderRadius: '6px',
-                        padding: '8px 10px',
-                        color: '#0f172a'
-                      }}
-                    />
-                    <div style={{ fontSize: '10.5px', color: '#166534', marginTop: '2px', textAlign: 'right' }}>
-                      Click inside the box to select all text.
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Included Parts Table Section */}
-              <div style={{ marginTop: '4px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Hash size={16} color="#0284c7" />
-                    <strong style={{ fontSize: '13px', color: '#0f172a' }}>
-                      Included Parts &amp; Serial Numbers ({(viewPackageModalState.shipment?.items || []).length})
-                    </strong>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     {/* Search Input */}
                     <div style={{ position: 'relative' }}>
+                      <Search
+                        size={13}
+                        style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }}
+                      />
                       <input
                         type="text"
                         className="form-input form-input-sm"
                         placeholder="Search part or serial..."
                         value={packageModalSearch}
                         onChange={(e) => setPackageModalSearch(e.target.value)}
-                        style={{ fontSize: '12px', paddingLeft: '28px', width: '200px' }}
+                        style={{
+                          fontSize: '12px',
+                          paddingLeft: '28px',
+                          paddingRight: packageModalSearch ? '26px' : '10px',
+                          width: '220px',
+                          height: '32px',
+                          borderRadius: '8px'
+                        }}
                       />
-                      <Search
-                        size={13}
-                        style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }}
-                      />
+                      {packageModalSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setPackageModalSearch('')}
+                          style={{
+                            position: 'absolute',
+                            right: '7px',
+                            top: '50%',
+                            transform: 'translateY(-50%)',
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            color: '#94a3b8',
+                            padding: '2px',
+                            display: 'flex',
+                            alignItems: 'center'
+                          }}
+                          title="Clear search"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Parts Table */}
+                  <div style={{ maxHeight: '260px', overflowY: 'auto' }}>
+                    <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', position: 'sticky', top: 0, zIndex: 1 }}>
+                          <th style={{ padding: '9px 14px', color: '#64748b', fontWeight: 600, fontSize: '11px', textTransform: 'uppercase', width: '40px' }}>#</th>
+                          <th style={{ padding: '9px 14px', color: '#64748b', fontWeight: 600, fontSize: '11px', textTransform: 'uppercase' }}>Part Number</th>
+                          <th style={{ padding: '9px 14px', color: '#64748b', fontWeight: 600, fontSize: '11px', textTransform: 'uppercase' }}>Description</th>
+                          <th style={{ padding: '9px 14px', color: '#64748b', fontWeight: 600, fontSize: '11px', textTransform: 'uppercase' }}>Serial Number</th>
+                          <th style={{ padding: '9px 14px', color: '#64748b', fontWeight: 600, fontSize: '11px', textTransform: 'uppercase', width: '76px' }}>Box #</th>
+                          <th style={{ padding: '9px 14px', color: '#64748b', fontWeight: 600, fontSize: '11px', textTransform: 'uppercase', width: '115px', textAlign: 'center', whiteSpace: 'nowrap' }}>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(() => {
+                          const rawItems = sh?.items || [];
+                          const healedItems = rawItems.map(it => healShipmentItem(it, serialDict, partsMapByPn));
+                          const q = packageModalSearch.trim().toLowerCase();
+                          const filtered = healedItems.filter(it => {
+                            if (!q) return true;
+                            const pn = String(it.part_number || it.partNumber || '').toLowerCase();
+                            const desc = String(it.description || it.partDescription || '').toLowerCase();
+                            const sn = String(it.serial_number || it.serialNumber || it.serial || '').toLowerCase();
+                            const box = String(it.box_number || '').toLowerCase();
+                            return pn.includes(q) || desc.includes(q) || sn.includes(q) || box.includes(q);
+                          });
+
+                          if (filtered.length === 0) {
+                            return (
+                              <tr>
+                                <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: '#64748b' }}>
+                                  {q ? `No parts match filter "${packageModalSearch}"` : 'No parts listed in this manifest.'}
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return filtered.map((it, idx) => {
+                            const sn = String(it.serial_number || it.serialNumber || it.serial || '').trim().toUpperCase();
+                            const isCopied = copiedPackageSerialToken === sn;
+
+                            return (
+                              <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                <td style={{ padding: '10px 14px', color: '#94a3b8', fontWeight: 500 }}>{idx + 1}</td>
+                                <td style={{ padding: '10px 14px', fontWeight: 600, fontFamily: 'var(--font-sans)', color: '#0f172a', whiteSpace: 'nowrap' }}>
+                                  {it.part_number || it.partNumber || 'N/A'}
+                                </td>
+                                <td style={{ padding: '10px 14px', color: '#334155' }}>
+                                  {it.description || it.partDescription || '—'}
+                                </td>
+                                <td style={{ padding: '10px 14px' }}>
+                                  {sn ? (
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                      <span style={{ fontFamily: 'var(--font-sans)', fontWeight: 700, color: '#0369a1' }}>
+                                        {sn}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCopyPackageModalSingleSerial(sn)}
+                                        title={`Copy serial ${sn}`}
+                                        style={{
+                                          background: isCopied ? '#dcfce7' : '#f8fafc',
+                                          border: `1px solid ${isCopied ? '#86efac' : '#e2e8f0'}`,
+                                          borderRadius: '5px',
+                                          padding: '3px 5px',
+                                          cursor: 'pointer',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center'
+                                        }}
+                                      >
+                                        {isCopied ? <Check size={11} color="#15803d" /> : <Copy size={11} color="#64748b" />}
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>Non-serialized</span>
+                                  )}
+                                </td>
+                                <td style={{ padding: '10px 14px', color: '#475569', whiteSpace: 'nowrap' }}>
+                                  Box {it.box_number || 1}
+                                </td>
+                                <td style={{ padding: '10px 14px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                  <span
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      gap: '4px',
+                                      whiteSpace: 'nowrap',
+                                      fontSize: '11px',
+                                      fontWeight: 700,
+                                      lineHeight: 1,
+                                      background: isReceivedConfirmed ? '#ecfdf5' : isShipped ? '#e0f2fe' : isPendingPickup ? '#fef3c7' : '#f1f5f9',
+                                      color: isReceivedConfirmed ? '#047857' : isShipped ? '#0369a1' : isPendingPickup ? '#b45309' : '#64748b',
+                                      border: `1px solid ${isReceivedConfirmed ? '#a7f3d0' : isShipped ? '#bae6fd' : isPendingPickup ? '#fde68a' : '#cbd5e1'}`,
+                                      borderRadius: '999px',
+                                      padding: '4px 10px'
+                                    }}
+                                  >
+                                    {isReceivedConfirmed ? (
+                                      <>
+                                        <CheckCircle2 size={11} />
+                                        <span>Verified</span>
+                                      </>
+                                    ) : isShipped ? (
+                                      <>
+                                        <Truck size={11} />
+                                        <span>In Transit</span>
+                                      </>
+                                    ) : isPendingPickup ? (
+                                      <>
+                                        <Clock size={11} />
+                                        <span>Ready</span>
+                                      </>
+                                    ) : (
+                                      <span>Draft</span>
+                                    )}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Docked GSX / Fixably Plain Text Export Bar */}
+                  <div className="pkg-export-bar">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>
+                          GSX / Fixably Plain Text Export
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className={`pkg-format-pill ${serialsFormat === 'lines' ? 'is-active' : ''}`}
+                            onClick={() => setSerialsFormat('lines')}
+                          >
+                            1 Per Line (GSX/Fixably Bulk)
+                          </button>
+                          <button
+                            type="button"
+                            className={`pkg-format-pill ${serialsFormat === 'csv' ? 'is-active' : ''}`}
+                            onClick={() => setSerialsFormat('csv')}
+                          >
+                            Comma Separated (CSV)
+                          </button>
+                          <button
+                            type="button"
+                            className={`pkg-format-pill ${serialsFormat === 'tsv' ? 'is-active' : ''}`}
+                            onClick={() => setSerialsFormat('tsv')}
+                          >
+                            TSV Table (Part No + Serials)
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowPlainTextArea(prev => !prev)}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: '#0369a1',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '2px 4px'
+                        }}
+                      >
+                        {showPlainTextArea ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        <span>{showPlainTextArea ? 'Hide Plain-Text Area' : 'Show Plain-Text Area'}</span>
+                      </button>
                     </div>
 
-                    {/* Copy All Serials */}
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => handleCopyPackageModalAllSerials(viewPackageModalState.shipment)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        fontSize: '11.5px',
-                        fontWeight: 600,
-                        background: copiedPackageSerialToken === 'ALL' ? '#ecfdf5' : '#ffffff',
-                        color: copiedPackageSerialToken === 'ALL' ? '#059669' : '#334155',
-                        borderColor: copiedPackageSerialToken === 'ALL' ? '#a7f3d0' : '#cbd5e1'
-                      }}
-                      title="Copy all serial numbers in this package to clipboard"
-                    >
-                      {copiedPackageSerialToken === 'ALL' ? <Check size={13} color="#059669" /> : <Copy size={13} />}
-                      <span>{copiedPackageSerialToken === 'ALL' ? 'Copied All!' : 'Copy All Serials'}</span>
-                    </button>
+                    {showPlainTextArea && (
+                      <div>
+                        <textarea
+                          readOnly
+                          rows={Math.min(8, Math.max(3, allSerials.length))}
+                          value={
+                            serialsFormat === 'lines'
+                              ? allSerials.join('\n')
+                              : serialsFormat === 'csv'
+                              ? allSerials.join(', ')
+                              : (sh?.items || []).map(it => healShipmentItem(it, serialDict, partsMapByPn)).map((it, idx) => `${idx + 1}\t${it.part_number || ''}\t${it.description || ''}\t${it.serial_number || it.serialNumber || ''}\t${it.box_number || 1}`).join('\n')
+                          }
+                          onFocus={(e) => e.target.select()}
+                          style={{
+                            width: '100%',
+                            fontFamily: 'var(--font-sans)',
+                            fontSize: '12px',
+                            background: '#ffffff',
+                            border: '1px solid #cbd5e1',
+                            borderRadius: '8px',
+                            padding: '10px 12px',
+                            color: '#0f172a'
+                          }}
+                        />
+                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px', textAlign: 'right' }}>
+                          Click inside the box to select all text.
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
-
-                {/* Parts Table */}
-                <div
-                  style={{
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '8px',
-                    overflow: 'hidden',
-                    maxHeight: '260px',
-                    overflowY: 'auto'
-                  }}
-                >
-                  <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                    <thead>
-                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', position: 'sticky', top: 0, zIndex: 1 }}>
-                        <th style={{ padding: '8px 12px', color: '#475569', fontWeight: 600, width: '40px' }}>#</th>
-                        <th style={{ padding: '8px 12px', color: '#475569', fontWeight: 600 }}>Part Number</th>
-                        <th style={{ padding: '8px 12px', color: '#475569', fontWeight: 600 }}>Description</th>
-                        <th style={{ padding: '8px 12px', color: '#475569', fontWeight: 600 }}>Serial Number</th>
-                        <th style={{ padding: '8px 12px', color: '#475569', fontWeight: 600, width: '70px' }}>Box #</th>
-                        <th style={{ padding: '8px 12px', color: '#475569', fontWeight: 600, width: '115px', textAlign: 'center', whiteSpace: 'nowrap' }}>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(() => {
-                        const rawItems = viewPackageModalState.shipment?.items || [];
-                        const healedItems = rawItems.map(it => healShipmentItem(it, serialDict, partsMapByPn));
-                        const q = packageModalSearch.trim().toLowerCase();
-                        const filtered = healedItems.filter(it => {
-                          if (!q) return true;
-                          const pn = String(it.part_number || it.partNumber || '').toLowerCase();
-                          const desc = String(it.description || it.partDescription || '').toLowerCase();
-                          const sn = String(it.serial_number || it.serialNumber || it.serial || '').toLowerCase();
-                          const box = String(it.box_number || '').toLowerCase();
-                          return pn.includes(q) || desc.includes(q) || sn.includes(q) || box.includes(q);
-                        });
-
-                        if (filtered.length === 0) {
-                          return (
-                            <tr>
-                              <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: '#64748b' }}>
-                                {q ? `No parts match filter "${packageModalSearch}"` : 'No parts listed in this manifest.'}
-                              </td>
-                            </tr>
-                          );
-                        }
-
-                        return filtered.map((it, idx) => {
-                          const sn = String(it.serial_number || it.serialNumber || it.serial || '').trim().toUpperCase();
-                          const isCopied = copiedPackageSerialToken === sn;
-
-                          return (
-                            <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                              <td style={{ padding: '8px 12px', color: '#64748b' }}>{idx + 1}</td>
-                              <td style={{ padding: '8px 12px', fontWeight: 600, fontFamily: 'var(--font-sans)', color: '#0f172a' }}>
-                                {it.part_number || it.partNumber || 'N/A'}
-                              </td>
-                              <td style={{ padding: '8px 12px', color: '#334155' }}>
-                                {it.description || it.partDescription || '—'}
-                              </td>
-                              <td style={{ padding: '8px 12px' }}>
-                                {sn ? (
-                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                    <span style={{ fontFamily: 'var(--font-sans)', fontWeight: 700, color: '#0369a1' }}>
-                                      {sn}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleCopyPackageModalSingleSerial(sn)}
-                                      title={`Copy serial ${sn}`}
-                                      style={{
-                                        background: isCopied ? '#dcfce7' : '#f1f5f9',
-                                        border: `1px solid ${isCopied ? '#86efac' : '#cbd5e1'}`,
-                                        borderRadius: '4px',
-                                        padding: '2px 5px',
-                                        cursor: 'pointer',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center'
-                                      }}
-                                    >
-                                      {isCopied ? <Check size={11} color="#15803d" /> : <Copy size={11} color="#64748b" />}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>Non-serialized</span>
-                                )}
-                              </td>
-                              <td style={{ padding: '8px 12px', color: '#475569' }}>
-                                Box {it.box_number || 1}
-                              </td>
-                              <td style={{ padding: '8px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                <span
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '4px',
-                                    whiteSpace: 'nowrap',
-                                    fontSize: '11px',
-                                    fontWeight: 700,
-                                    lineHeight: 1,
-                                    background: isReceivedConfirmed ? '#ecfdf5' : isShipped ? '#e0f2fe' : isPendingPickup ? '#fef3c7' : '#f1f5f9',
-                                    color: isReceivedConfirmed ? '#047857' : isShipped ? '#0369a1' : isPendingPickup ? '#b45309' : '#64748b',
-                                    border: `1px solid ${isReceivedConfirmed ? '#a7f3d0' : isShipped ? '#bae6fd' : isPendingPickup ? '#fde68a' : '#cbd5e1'}`,
-                                    borderRadius: '12px',
-                                    padding: '3px 9px'
-                                  }}
-                                >
-                                  {isReceivedConfirmed ? (
-                                    <>
-                                      <CheckCircle2 size={11} />
-                                      <span>Verified</span>
-                                    </>
-                                  ) : isShipped ? (
-                                    <>
-                                      <Truck size={11} />
-                                      <span>In Transit</span>
-                                    </>
-                                  ) : isPendingPickup ? (
-                                    <>
-                                      <Clock size={11} />
-                                      <span>Ready</span>
-                                    </>
-                                  ) : (
-                                    <span>Draft</span>
-                                  )}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        });
-                      })()}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div
-              className="modal-footer"
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '12px 20px',
-                background: '#f8fafc',
-                borderTop: '1px solid #e2e8f0'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => {
-                    handleDownloadXLSX(
-                      viewPackageModalState.shipment,
-                      viewPackageModalState.shipment?.items || [],
-                      viewPackageModalState.site
-                    );
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    padding: '7px 14px',
-                    borderRadius: '6px',
-                    background: '#f0fdf4',
-                    color: '#15803d',
-                    borderColor: '#86efac',
-                    cursor: 'pointer'
-                  }}
-                  title="Download Excel Backup (.xlsx)"
-                >
-                  <FileSpreadsheet size={14} color="#16a34a" />
-                  <span>Download XLSX</span>
-                </button>
-
-                {isSuperadmin && viewPackageModalState.shipment?.google_drive_link && (
-                  <a
-                    href={viewPackageModalState.shipment.google_drive_link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-secondary"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      fontSize: '13px',
-                      fontWeight: 600,
-                      padding: '7px 14px',
-                      borderRadius: '6px',
-                      background: '#eff6ff',
-                      color: '#1d4ed8',
-                      borderColor: '#bfdbfe',
-                      textDecoration: 'none',
-                      cursor: 'pointer'
-                    }}
-                    title="Open in Company Google Drive"
-                  >
-                    <Cloud size={14} color="#2563eb" />
-                    <span>View in Drive</span>
-                  </a>
-                )}
-
-                {viewPackageModalState.shipment?.signed_pl_drive_link && (
-                  <a
-                    href={viewPackageModalState.shipment.signed_pl_drive_link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-secondary"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      fontSize: '13px',
-                      fontWeight: 600,
-                      padding: '7px 14px',
-                      borderRadius: '6px',
-                      background: '#ecfdf5',
-                      color: '#065f46',
-                      borderColor: '#a7f3d0',
-                      textDecoration: 'none',
-                      cursor: 'pointer'
-                    }}
-                    title={`Open Signed PL in Google Drive (${viewPackageModalState.shipment?.signed_pl_site_folder || 'Site'} Folder)`}
-                  >
-                    <FolderCheck size={14} color="#059669" />
-                    <span>Open Signed PL in Drive</span>
-                    <ExternalLink size={13} color="#059669" />
-                  </a>
-                )}
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setViewPackageModalState(null)}
-                  style={{ minWidth: '80px', fontSize: '13px', padding: '7px 16px', borderRadius: '6px', cursor: 'pointer' }}
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => handleCopySerials(viewPackageModalState.shipment, serialsFormat)}
-                  style={{
-                    background: '#16a34a',
-                    borderColor: '#15803d',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontWeight: 600,
-                    fontSize: '13px',
-                    padding: '7px 16px',
-                    borderRadius: '6px',
-                    cursor: 'pointer'
-                  }}
-                  title="Copy plain-text serials formatted for GSX / Fixably"
-                >
-                  {copiedPackageSerialToken === 'ALL' || copiedSerialToken === 'ALL' ? (
-                    <>
-                      <Check size={14} />
-                      <span>Copied All Serials!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy size={14} />
-                      <span>Copy Plain Text Serials</span>
-                    </>
+              {/* Clean Modal Footer */}
+              <div className="pkg-modal-footer">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="pkg-footer-btn"
+                    onClick={() => {
+                      handleDownloadXLSX(
+                        viewPackageModalState.shipment,
+                        viewPackageModalState.shipment?.items || [],
+                        viewPackageModalState.site
+                      );
+                    }}
+                    title="Download Excel Backup (.xlsx)"
+                  >
+                    <FileSpreadsheet size={14} color="#16a34a" />
+                    <span>Download XLSX</span>
+                  </button>
+
+                  {isSuperadmin && sh?.google_drive_link && (
+                    <a
+                      href={sh.google_drive_link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pkg-footer-btn"
+                      title="Open in Company Google Drive"
+                    >
+                      <Cloud size={14} color="#2563eb" />
+                      <span>View in Drive</span>
+                    </a>
                   )}
-                </button>
+
+                  {sh?.signed_pl_drive_link && (
+                    <a
+                      href={sh.signed_pl_drive_link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pkg-footer-btn"
+                      title={`Open Signed PL in Google Drive (${sh?.signed_pl_site_folder || 'Site'} Folder)`}
+                    >
+                      <FolderCheck size={14} color="#059669" />
+                      <span>Open Signed PL in Drive</span>
+                      <ExternalLink size={12} color="#64748b" />
+                    </a>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="pkg-footer-btn"
+                    onClick={() => setViewPackageModalState(null)}
+                    style={{ minWidth: '80px', justifyContent: 'center' }}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => handleCopySerials(viewPackageModalState.shipment, serialsFormat)}
+                    style={{
+                      background: copiedPackageSerialToken === 'ALL' || copiedSerialToken === 'ALL' ? '#15803d' : '#16a34a',
+                      borderColor: '#15803d',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontWeight: 600,
+                      fontSize: '12.5px',
+                      padding: '7px 16px',
+                      borderRadius: '8px',
+                      cursor: 'pointer'
+                    }}
+                    title="Copy plain-text serials formatted for GSX / Fixably"
+                  >
+                    {copiedPackageSerialToken === 'ALL' || copiedSerialToken === 'ALL' ? (
+                      <>
+                        <Check size={14} />
+                        <span>Copied {allSerials.length} Serials!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={14} />
+                        <span>Copy Plain Text Serials ({allSerials.length})</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
         );
       })()}
 

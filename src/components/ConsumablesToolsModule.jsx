@@ -141,6 +141,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
   );
   const lockedSiteCode = isPmgOrSupervisor && assignedSiteCode ? assignedSiteCode : null;
   const userCanEdit = isDcAdmin || isPmgOrSupervisor || (typeof canEdit === 'function' ? canEdit() : Boolean(canEdit));
+  const canChangeOwnershipTag = isDcAdmin;
 
   // Check if Scan-In routed a consumable/tool PN here via localStorage handoff
   useEffect(() => {
@@ -1056,7 +1057,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
     if (!updateToolMetadata) return;
     const res = updateToolMetadata({
       assetId: asset.id,
-      ownershipTag: editAdminTag || 'Apple-Owned',
+      ...(canChangeOwnershipTag ? { ownershipTag: editAdminTag || 'Apple-Owned' } : {}),
       assignedTo: editAssignedTo
     });
     if (res?.ok) {
@@ -2179,7 +2180,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                         )}
                       </td>
                       <td style={{ minWidth: '175px' }}>
-                        {isEditingRow ? (
+                        {isEditingRow && canChangeOwnershipTag ? (
                           <select
                             className="form-select"
                             value={editAdminTag || 'Apple-Owned'}
@@ -2196,8 +2197,8 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                           return (
                             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '3px' }}>
                               <span
-                                onClick={() => userCanEdit && startEditAsset(asset)}
-                                title={userCanEdit ? 'Click to update Ownership Tag or Assigned Person' : ownershipLabel}
+                                onClick={() => canChangeOwnershipTag && startEditAsset(asset)}
+                                title={canChangeOwnershipTag ? 'Click to update Ownership Tag or Assigned Person' : `${ownershipLabel} (Only DC / Superadmin can change)`}
                                 style={{
                                   display: 'inline-flex',
                                   alignItems: 'center',
@@ -2209,12 +2210,12 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                                   background: tagMeta.bg,
                                   color: tagMeta.color,
                                   border: `1px solid ${tagMeta.border}`,
-                                  cursor: userCanEdit ? 'pointer' : 'default',
+                                  cursor: canChangeOwnershipTag ? 'pointer' : 'default',
                                   whiteSpace: 'nowrap'
                                 }}
                               >
                                 <span>{ownershipLabel}</span>
-                                {userCanEdit && <Pencil size={10} style={{ opacity: 0.7 }} />}
+                                {canChangeOwnershipTag && <Pencil size={10} style={{ opacity: 0.7 }} />}
                               </span>
                               {asset.ownership_tag_id && (
                                 <span

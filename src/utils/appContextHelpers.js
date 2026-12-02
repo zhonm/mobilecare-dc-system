@@ -3,7 +3,7 @@ export const isUUID = (str) => typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]
 export const safeUUID = (str) => isUUID(str) ? str : null;
 
 // Universal site resolver: matches ID (UUID), site code (e.g. 'APP NPM', 'DC-MDC'), or partial slug
-export function resolveSite(siteIdOrCode, sitesList = []) {
+export function resolveSite(siteIdOrCode, sitesList = [], fallbackCodeOrName = '') {
   const list = Array.isArray(sitesList) && sitesList.length > 0
     ? sitesList
     : (() => {
@@ -54,6 +54,12 @@ export function resolveSite(siteIdOrCode, sitesList = []) {
   // 4. Name partial match
   found = list.find(s => s.name && s.name.toLowerCase().includes(rawLower.replace(/^site-/, '')));
   if (found) return found;
+
+  // 4b. If siteIdOrCode was an unhydrated UUID, retry using explicit fallback site code/name before falling back to list[0]
+  const fb = String(fallbackCodeOrName || '').trim();
+  if (fb && fb.toLowerCase() !== rawLower) {
+    return resolveSite(fb, list);
+  }
 
   // 5. Fallback if list is populated
   if (list.length > 0) return list[0];

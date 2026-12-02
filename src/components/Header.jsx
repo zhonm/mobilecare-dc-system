@@ -41,6 +41,8 @@ export default function Header() {
 
   const tabConfig = {
     dashboard: { title: 'DC Overview & Analytics', section: 'Core', showCategories: true },
+    'pmg-dashboard': { title: 'PMG Operations Dashboard', section: 'Branch Operations', showCategories: false },
+    'supervisor-dashboard': { title: 'Site Supervisor Command Center', section: 'Branch Operations', showCategories: false },
     import: { title: 'Fixably & GSX Data Import', section: 'Planning', showCategories: false },
     forecast: { title: 'Demand Forecasting & POs', section: 'Planning', showCategories: true },
     orders: { title: 'Purchase Orders', section: 'Planning', showCategories: false },

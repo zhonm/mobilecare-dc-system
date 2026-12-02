@@ -385,7 +385,7 @@ export function useUserManagement({
       try {
         let effectiveSiteUUID = (resolvedSiteId && isUUID(resolvedSiteId)) ? resolvedSiteId : null;
         if (!effectiveSiteUUID && resolvedSiteId) {
-          const resolved = resolveSite(resolvedSiteId);
+          const resolved = resolveSite(resolvedSiteId, Array.isArray(sites) ? sites : undefined);
           if (resolved?.id && isUUID(resolved.id)) {
             effectiveSiteUUID = resolved.id;
           }
@@ -882,13 +882,22 @@ export function useUserManagement({
       }
     }
 
+    const nextSiteIdValue = isTargetBranchRole ? (siteId || target.siteId) : (siteId || target.siteId || 'site-dc');
+    const didSiteChange = Boolean(
+      target.siteId &&
+      nextSiteIdValue &&
+      !isSameBranchSite(target.siteId, nextSiteIdValue)
+    );
+
     const updatedUser = {
       ...target,
       fullName: fullName.trim(),
       email: cleanEmail,
       role: resolvedRole,
       rolePosition: resolvedPosition,
-      siteId: isTargetBranchRole ? (siteId || target.siteId) : (siteId || target.siteId || 'site-dc'),
+      siteId: nextSiteIdValue,
+      siteCode: didSiteChange ? undefined : target.siteCode,
+      siteName: didSiteChange ? undefined : target.siteName,
       needsSiteAssignment: false,
       revokedDefaultModules: resolvedRole === 'admin'
         ? DEFAULT_GRANTED_ADMIN_MODULES.filter(m => !(finalPermittedPages || []).includes(m))
@@ -1072,8 +1081,12 @@ export function useUserManagement({
           }
         }
 
-        // Non-blocking background registry mirror so the edit modal closes immediately
-        syncMasterUsersRegistry(nextList).catch(() => {});
+        // Ensure master_users_registry is updated immediately when site assignment changes so stale site data never reverts
+        if (didSiteChange) {
+          await syncMasterUsersRegistry(nextList).catch(() => {});
+        } else {
+          syncMasterUsersRegistry(nextList).catch(() => {});
+        }
 
         if (updatedInDb) {
           if (setCloudSyncStatus) setCloudSyncStatus({ isSaving: false, lastSaved: new Date(), isOnline: true });
@@ -1081,7 +1094,17 @@ export function useUserManagement({
           throw new Error(`Profile was not saved to the database: ${lastDbError.message || lastDbError}`);
         }
 
-        if (broadcastCloudEvent) broadcastCloudEvent('USER_REGISTRY_UPDATED', { userId: effectiveProfId, email: cleanEmail, siteId: effectiveSiteId, table: 'saved_records' });
+        if (broadcastCloudEvent) {
+          broadcastCloudEvent('USER_REGISTRY_UPDATED', { userId: effectiveProfId, email: cleanEmail, siteId: effectiveSiteId, table: 'saved_records' });
+          if (isTargetBranchRole && didSiteChange) {
+            broadcastCloudEvent('FORCE_LOGOUT_USER', {
+              userId: effectiveProfId,
+              email: cleanEmail,
+              siteChanged: true,
+              reason: 'Assigned branch site was changed by an administrator. Please sign in again to load your new branch.'
+            });
+          }
+        }
       } catch (dbErr) {
         console.error('Supabase profile update error:', dbErr.message);
         showToast(`Changes saved on this device only — shared database update failed (${dbErr.message}).`, 'error');

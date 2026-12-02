@@ -79,6 +79,9 @@ export default function ConfirmReceiveModal({
 
   const cleanReceiver = String(receivedByName || '').trim();
   const cleanBranch = String(receivingBranch || '').trim();
+  const cleanDate = String(receivedDate || '').trim();
+  const cleanCondition = String(receivedCondition || '').trim();
+  const isStep1Complete = Boolean(cleanBranch && cleanReceiver && cleanDate && cleanCondition);
   const computedSignature = cleanReceiver 
     ? (cleanBranch && !cleanReceiver.toLowerCase().includes(cleanBranch.toLowerCase()) ? `${cleanReceiver} (${cleanBranch})` : cleanReceiver)
     : cleanBranch;
@@ -97,6 +100,10 @@ export default function ConfirmReceiveModal({
   };
 
   const handleDownloadPL = () => {
+    if (!isStep1Complete) {
+      showToast?.('Please complete all required fields in Step 1 (Receiving Branch & Signatory Details) before downloading the Packing List PDF.', 'warning');
+      return;
+    }
     try {
       const targetShipment = (shipments || []).find(s => s.id === shipment?.id) || shipment;
       const rawItems = (targetShipment?.items?.length ? targetShipment.items : shipment?.items) || [];
@@ -321,7 +328,7 @@ export default function ConfirmReceiveModal({
               <div className="modal-form-grid-2" style={{ marginBottom: '10px' }}>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label font-bold" style={{ fontSize: '12px' }}>
-                    Receiving Branch (ASP, ABR, etc.)
+                    Receiving Branch (ASP, ABR, etc.) <span style={{ color: '#dc2626' }}>*</span>
                   </label>
                   <input
                     type="text"
@@ -329,6 +336,7 @@ export default function ConfirmReceiveModal({
                     placeholder="e.g. APP ASP ABR"
                     value={receivingBranch}
                     onChange={(e) => setReceivingBranch(e.target.value)}
+                    required
                     style={{ fontSize: '12.5px', height: '36px', fontFamily: 'var(--font-sans)' }}
                   />
                 </div>
@@ -406,25 +414,47 @@ export default function ConfirmReceiveModal({
             </div>
 
             {/* STEP 2: Download Official Packing List */}
-            <div style={{ background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: '8px', padding: '12px 16px', marginBottom: '16px' }}>
+            <div style={{
+              background: isStep1Complete ? '#f8fafc' : '#f8fafc',
+              border: `1.5px solid ${isStep1Complete ? '#e2e8f0' : '#fde68a'}`,
+              borderRadius: '8px',
+              padding: '12px 16px',
+              marginBottom: '16px'
+            }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '13px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ background: '#0284c7', color: '#fff', width: '20px', height: '20px', borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', fontWeight: 800 }}>2</span>
+                    <span style={{ background: isStep1Complete ? '#0284c7' : '#94a3b8', color: '#fff', width: '20px', height: '20px', borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', fontWeight: 800 }}>2</span>
                     <span>Download Packing List (PL)</span>
                   </div>
-                  <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                    Generates the official PDF displaying your name as the receiving signatory.
+                  <div style={{ fontSize: '12px', color: isStep1Complete ? '#64748b' : '#b45309', marginTop: '2px', fontWeight: isStep1Complete ? 400 : 600 }}>
+                    {isStep1Complete
+                      ? 'Generates the official PDF displaying your name as the receiving signatory.'
+                      : 'Complete all required fields in Step 1 above to unlock PDF download.'}
                   </div>
                 </div>
                 <button
                   type="button"
                   className="btn"
                   onClick={handleDownloadPL}
+                  disabled={!isStep1Complete || isSubmitting}
+                  title={isStep1Complete ? 'Download official Packing List PDF' : 'Complete all required fields in Step 1 first'}
                   style={{
-                    background: hasDownloadedPL ? '#f0fdf4' : '#0284c7',
-                    color: hasDownloadedPL ? '#15803d' : '#ffffff',
-                    border: hasDownloadedPL ? '1.5px solid #86efac' : 'none',
+                    background: !isStep1Complete
+                      ? '#e2e8f0'
+                      : hasDownloadedPL
+                      ? '#f0fdf4'
+                      : '#0284c7',
+                    color: !isStep1Complete
+                      ? '#94a3b8'
+                      : hasDownloadedPL
+                      ? '#15803d'
+                      : '#ffffff',
+                    border: !isStep1Complete
+                      ? '1px solid #cbd5e1'
+                      : hasDownloadedPL
+                      ? '1.5px solid #86efac'
+                      : 'none',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
@@ -432,11 +462,12 @@ export default function ConfirmReceiveModal({
                     fontSize: '12.5px',
                     padding: '7px 14px',
                     borderRadius: '6px',
-                    cursor: 'pointer'
+                    cursor: !isStep1Complete || isSubmitting ? 'not-allowed' : 'pointer',
+                    opacity: !isStep1Complete ? 0.85 : 1
                   }}
                 >
-                  {hasDownloadedPL ? <CheckCircle2 size={15} color="#16a34a" /> : <Download size={15} />}
-                  <span>{hasDownloadedPL ? 'PL Downloaded' : 'Download PL (PDF)'}</span>
+                  {hasDownloadedPL && isStep1Complete ? <CheckCircle2 size={15} color="#16a34a" /> : <Download size={15} />}
+                  <span>{hasDownloadedPL && isStep1Complete ? 'PL Downloaded' : 'Download PL (PDF)'}</span>
                 </button>
               </div>
             </div>

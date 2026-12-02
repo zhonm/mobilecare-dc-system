@@ -18,6 +18,8 @@ const lazy = (importer) => reactLazy(() => lazyWithRetry(importer));
 
 // Route-based code splitting: Lazy load heavy modules to optimize initial bundle size & load speed
 const Dashboard = lazy(() => import('./components/Dashboard'));
+const PmgDashboard = lazy(() => import('./components/PmgDashboard'));
+const SupervisorDashboard = lazy(() => import('./components/SupervisorDashboard'));
 const DataImport = lazy(() => import('./components/DataImport'));
 const Forecasting = lazy(() => import('./components/Forecasting'));
 const PurchaseOrders = lazy(() => import('./components/PurchaseOrders'));
@@ -61,6 +63,7 @@ function MainApp() {
     isInitialSyncing,
     pendingFirstTimeUser,
     activeTab,
+    setActiveTab,
     pmgSubTab,
     canAccess,
     toast,
@@ -68,11 +71,37 @@ function MainApp() {
     setIsCommandPaletteOpen
   } = useApp();
 
-  // Preload core operational route chunks in a staggered background queue after authentication
-  // so tab transitions stay fast without saturating the main thread right after a page refresh.
+  // Auto-redirect branch portal roles from the Central DC 'dashboard' tab to their own role dashboard
+  useEffect(() => {
+    if (!currentUser?.id || isInitialSyncing) return;
+    if (activeTab === 'dashboard') {
+      if (currentUser.role === 'site_supervisor') {
+        setActiveTab('supervisor-dashboard');
+      } else if (currentUser.role === 'parts_management') {
+        setActiveTab('pmg-dashboard');
+      }
+    }
+  }, [currentUser?.id, currentUser?.role, isInitialSyncing, activeTab, setActiveTab]);
+
+  // Preload core operational route chunks after authentication so tab transitions stay instant.
+  // Branch portal roles (PMG / Site Supervisor) immediately preload ScanInReceiving & RequestParts first.
   useEffect(() => {
     if (!currentUser?.id || isInitialSyncing) return;
     let cancelled = false;
+    const isBranchRole = currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor';
+
+    if (isBranchRole) {
+      const quickTimer = setTimeout(() => {
+        if (cancelled) return;
+        import('./components/ScanInReceiving').catch(() => {});
+        import('./components/RequestParts').catch(() => {});
+      }, 250);
+      return () => {
+        cancelled = true;
+        clearTimeout(quickTimer);
+      };
+    }
+
     const loaders = [
       () => import('./components/ScanInReceiving').catch(() => {}),
       () => import('./components/ScanOutPacking').catch(() => {}),
@@ -110,7 +139,7 @@ function MainApp() {
         window.cancelIdleCallback(idleId);
       }
     };
-  }, [currentUser?.id, isInitialSyncing]);
+  }, [currentUser?.id, currentUser?.role, isInitialSyncing]);
 
   // 1. Auth Guard: Show CreatePassword or Login if not authenticated or password not set
   if (!currentUser || currentUser.hasSetPassword === false || !currentUser.hasSetPassword) {
@@ -134,6 +163,10 @@ function MainApp() {
     switch (activeTab) {
       case 'dashboard':
         return <Dashboard />;
+      case 'pmg-dashboard':
+        return <PmgDashboard />;
+      case 'supervisor-dashboard':
+        return <SupervisorDashboard />;
       case 'import':
         return <DataImport />;
       case 'forecast':
