@@ -709,9 +709,13 @@ export function useCloudSync({
           )
         );
 
-        const hasValidLocalCache = Array.isArray(cachedUnits) && cachedUnits.length > 0 && hasAnyLocalDcUnit;
+        // PMG/Site Supervisor users are intentionally blocked from DC units by RLS, so
+        // requiring hasAnyLocalDcUnit would permanently disable their local cache & delta sync.
+        const hasValidLocalCache = Array.isArray(cachedUnits) && cachedUnits.length > 0 && (isPmgUser || hasAnyLocalDcUnit);
 
-        const pageSize = supabase?.isNeon ? 1000 : 500;
+        // Use 1000-row pages on both Supabase (PostgREST max-rows=1000) and Neon to halve
+        // round-trips during cold hydration; adaptive backoff below steps down if needed.
+        const pageSize = 1000;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
         // Run fast (<1ms) index-only updated_at probe with estimated count (NEVER count:'exact',
@@ -1665,7 +1669,7 @@ export function useCloudSync({
         ) : Promise.resolve({ data: null }),
         // In-Stock Inventory Units: PMG branch users have network-wide ASP branch visibility (Central DC excluded by RLS & UI)
         shouldFetch('inventory_units') ? (
-          withTimeout(fetchAllInventoryUnits(), 30000, 'fetchAllInventoryUnits').catch((invErr) => {
+          withTimeout(fetchAllInventoryUnits(), 90000, 'fetchAllInventoryUnits').catch((invErr) => {
             console.warn('[CloudSync] inventory_units fetch slow/skipped, preserving other tables:', invErr?.message);
             return { data: null, error: invErr };
           })
