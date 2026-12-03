@@ -3718,7 +3718,9 @@ export function useCloudSync({
                 seenOverlaySerials.set(s, 1);
               }
 
-              if (s && (!deletedSerialsSet.has(s) || isDcItem)) {
+              // Respect deletedSerialsSet for BOTH branch and DC units so manually deleted DC parts
+              // are never resurrected by an older master_fixably_inventory_snapshot on cloud sync.
+              if (s && !deletedSerialsSet.has(s)) {
                 activeFixablySerials.add(s);
                 const partObj = (cleanPn ? partsByPnMap.get(cleanPn) : null) || null;
                 const siteJoined = isDcItem

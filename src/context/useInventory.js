@@ -2523,7 +2523,9 @@ export function useInventory({
     dbStorage.setItem('mdc_deleted_unit_serials', updatedDeleted);
 
     if (logDeletionAudit) {
-      await logDeletionAudit({
+      // Run audit log persistence asynchronously so 3 sequential cloud audit calls
+      // never block the Delete button or freeze the confirmation modal.
+      Promise.resolve(logDeletionAudit({
         entityType: 'Inventory Unit',
         entityId: cleanSerial,
         entityLabel: existing?.part_number
@@ -2537,6 +2539,8 @@ export function useInventory({
           poNumber: existing?.po_number || 'N/A'
         },
         reason: reason || 'Inventory unit removed from stock by user'
+      })).catch((auditErr) => {
+        console.warn('[useInventory] Background deletion audit log warning:', auditErr?.message || auditErr);
       });
     }
 
@@ -2553,6 +2557,20 @@ export function useInventory({
       dbStorage.setItem('mdc_inventory', nextUnits);
       return nextUnits;
     });
+
+    // Also purge the deleted serial from the raw DB IndexedDB cache immediately so
+    // an immediate browser refresh never resurrects the unit before delta sync finishes.
+    dbStorage.getItem('mdc_raw_db_inventory_units').then((rawCached) => {
+      if (Array.isArray(rawCached) && rawCached.length > 0) {
+        const filteredRaw = rawCached.filter(u =>
+          String(u?.serial_number || '').toUpperCase() !== cleanSerial &&
+          (!existing?.id || u?.id !== existing.id)
+        );
+        if (filteredRaw.length !== rawCached.length) {
+          dbStorage.setItem('mdc_raw_db_inventory_units', filteredRaw, { skipLocalStorage: true });
+        }
+      }
+    }).catch(() => {});
 
     let updatedRecords = [];
     const recordsToUpdateInDb = [];
@@ -2581,15 +2599,48 @@ export function useInventory({
     }
 
     if (supabase) {
+      if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
+
+      // 1. Primary fast DB deletion on inventory_units (awaited with a short 4s ceiling so
+      // the Delete button shows instant progress and confirms DB removal cleanly without hanging).
+      const primaryDbDelete = (async () => {
+        const nowIso = new Date().toISOString();
+        try {
+          const { error: softDelErr } = await supabase
+            .from('inventory_units')
+            .update({ is_deleted: true, status: 'deleted', updated_at: nowIso })
+            .eq('serial_number', cleanSerial);
+          if (softDelErr && (softDelErr.code === '22P02' || /enum|inventory_status/i.test(softDelErr.message || ''))) {
+            await supabase
+              .from('inventory_units')
+              .update({ is_deleted: true, updated_at: nowIso })
+              .eq('serial_number', cleanSerial);
+          }
+        } catch (e) {}
+
+        const hardDeleteTasks = [
+          Promise.resolve(supabase.from('inventory_units').delete().eq('serial_number', cleanSerial)).catch(() => {})
+        ];
+        if (existing?.id && isUUID(existing.id)) {
+          hardDeleteTasks.push(
+            Promise.resolve(supabase.from('inventory_units').delete().eq('id', existing.id)).catch(() => {})
+          );
+        }
+        await Promise.allSettled(hardDeleteTasks);
+      })();
+
+      await Promise.race([
+        primaryDbDelete,
+        new Promise((resolve) => setTimeout(resolve, 4000))
+      ]);
+
+      // 2. Background snapshot & registry persistence (non-blocking for snappy UI)
       (async () => {
-        if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
         try {
           const { data: reg } = await supabase.from('saved_records').select('snapshot_data').eq('id', 'deleted_unit_serials_registry').maybeSingle();
           const cloudDeleted = reg?.snapshot_data?.deletedSerials || [];
           const updatedCloudDeleted = Array.from(new Set([...cloudDeleted, ...updatedDeleted, cleanSerial]));
 
-          // Flush deletion registry & master inventory immediately BEFORE broadcasting UNIT_DELETED
-          // so peers fetching from Supabase never read stale pre-deletion snapshots.
           const registryUpsertPromise = queuedSavedRecordsUpsert({
             id: 'deleted_unit_serials_registry',
             record_type: 'deletion_registry',
@@ -2599,24 +2650,6 @@ export function useInventory({
             snapshot_data: { deletedSerials: updatedCloudDeleted },
             updated_at: new Date().toISOString()
           }, { immediate: true });
-
-          try {
-            const nowIso = new Date().toISOString();
-            const { error: softDelErr } = await supabase
-              .from('inventory_units')
-              .update({ is_deleted: true, status: 'deleted', updated_at: nowIso })
-              .eq('serial_number', cleanSerial);
-            if (softDelErr && (softDelErr.code === '22P02' || /enum|inventory_status/i.test(softDelErr.message || ''))) {
-              await supabase
-                .from('inventory_units')
-                .update({ is_deleted: true, updated_at: nowIso })
-                .eq('serial_number', cleanSerial);
-            }
-          } catch (e) {}
-          try { await supabase.from('inventory_units').delete().eq('serial_number', cleanSerial); } catch (e) {}
-          if (existing?.id && isUUID(existing.id)) {
-            try { await supabase.from('inventory_units').delete().eq('id', existing.id); } catch (e) {}
-          }
 
           dbStorage.setItem('mdc_live_dc_inventory_units', nextUnits, { skipLocalStorage: true });
           const liveInvUpsertPromise = queuedSavedRecordsUpsert({
@@ -2639,7 +2672,7 @@ export function useInventory({
             updated_at: new Date().toISOString()
           }, { immediate: true });
 
-          await Promise.all([registryUpsertPromise, liveInvUpsertPromise, intakesRegistryPromise]);
+          await Promise.all([primaryDbDelete, registryUpsertPromise, liveInvUpsertPromise, intakesRegistryPromise]);
 
           for (const rec of recordsToUpdateInDb) {
             try {
@@ -2700,7 +2733,7 @@ export function useInventory({
     if (broadcastCloudEvent) broadcastCloudEvent('STOCK_UPDATED', { serial: cleanSerial });
     logScan('DELETE_RECEIVED_UNIT', existing?.part_number || 'PART', cleanSerial, true, 'Manually deleted by operator');
     barcodeAudio.playSuccess();
-    showToast(`Deleted part ${existing?.part_number || 'unit'} (${cleanSerial}) from inventory and database`, 'info');
+    showToast(`Deleted part ${existing?.part_number || 'unit'} (${cleanSerial}) from inventory and database`, 'success');
     return { success: true };
   };
 

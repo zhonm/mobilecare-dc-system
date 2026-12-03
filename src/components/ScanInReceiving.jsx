@@ -295,6 +295,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   const [scanResult, setScanResult] = useState(null); // { type: 'success' | 'error', message: '' }
   const [isSaveIntakeModalOpen, setIsSaveIntakeModalOpen] = useState(false);
   const [unitToDelete, setUnitToDelete] = useState(null);
+  const [isDeletingUnit, setIsDeletingUnit] = useState(false);
   const [deletionReason, setDeletionReason] = useState('Wrong Serial Scanned');
   const [customDeletionReason, setCustomDeletionReason] = useState('');
   const [showPnDropdown, setShowPnDropdown] = useState(false);
@@ -1726,19 +1727,27 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   }, [pmgSiteSummaryRows, safeStationPage, stationPageSize]);
 
   const handleConfirmDeletePart = async () => {
-    if (!unitToDelete) return;
-    const serial = unitToDelete.serial_number;
+    if (!unitToDelete || isDeletingUnit) return;
+    const targetUnit = unitToDelete;
+    const serial = targetUnit.serial_number;
     const finalReason = deletionReason === 'OTHER'
       ? (customDeletionReason.trim() || 'Inventory unit removed from stock by user')
       : (deletionReason || 'Inventory unit removed from stock by user');
-    await deleteScanInUnit(unitToDelete, finalReason);
-    setSessionScans(prev => prev.filter(u => String(u.serial_number).toUpperCase() !== String(serial).toUpperCase()));
-    if (serial) {
-      sessionSerialsSetRef.current.delete(String(serial).trim().toUpperCase());
+    setIsDeletingUnit(true);
+    try {
+      const result = await deleteScanInUnit(targetUnit, finalReason);
+      if (result?.success !== false) {
+        setSessionScans(prev => prev.filter(u => String(u.serial_number).toUpperCase() !== String(serial).toUpperCase()));
+        if (serial) {
+          sessionSerialsSetRef.current.delete(String(serial).trim().toUpperCase());
+        }
+        setUnitToDelete(null);
+        setDeletionReason('Wrong Serial Scanned');
+        setCustomDeletionReason('');
+      }
+    } finally {
+      setIsDeletingUnit(false);
     }
-    setUnitToDelete(null);
-    setDeletionReason('Wrong Serial Scanned');
-    setCustomDeletionReason('');
   };
 
   const handleExportPmgPartsXLSX = async () => {
@@ -4346,7 +4355,12 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
       {/* Delete Single Unit Confirmation Dialog */}
       {unitToDelete && (
-        <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setUnitToDelete(null); }}>
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isDeletingUnit) setUnitToDelete(null);
+          }}
+        >
           <div className="modal-content" style={{ maxWidth: '450px' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -4354,8 +4368,15 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 <h3 style={{ color: '#fff', fontSize: '17px', margin: 0 }}>Delete Unit from DC Stock?</h3>
               </div>
               <button
-                onClick={() => setUnitToDelete(null)}
-                style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                onClick={() => { if (!isDeletingUnit) setUnitToDelete(null); }}
+                disabled={isDeletingUnit}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#94a3b8',
+                  cursor: isDeletingUnit ? 'not-allowed' : 'pointer',
+                  opacity: isDeletingUnit ? 0.5 : 1
+                }}
               >
                 <X size={18} />
               </button>
@@ -4375,6 +4396,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   className="form-select"
                   value={deletionReason}
                   onChange={(e) => setDeletionReason(e.target.value)}
+                  disabled={isDeletingUnit}
                   style={{ width: '100%', fontSize: '12.5px', marginBottom: '8px' }}
                 >
                   <option value="Wrong Serial Scanned">Wrong Serial Scanned</option>
@@ -4391,15 +4413,61 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                     placeholder="Enter reason for deletion..."
                     value={customDeletionReason}
                     onChange={(e) => setCustomDeletionReason(e.target.value)}
+                    disabled={isDeletingUnit}
                     style={{ width: '100%', fontSize: '12px' }}
                     autoFocus
                   />
                 )}
               </div>
+              {isDeletingUnit && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    marginTop: '12px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    background: 'rgba(239, 68, 68, 0.08)',
+                    border: '1px solid rgba(239, 68, 68, 0.28)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '12.5px',
+                    color: '#dc2626',
+                    fontWeight: 600
+                  }}
+                >
+                  <RefreshCw size={15} className="spin" />
+                  <span>Deleting unit from inventory and syncing with database...</span>
+                </div>
+              )}
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setUnitToDelete(null)}>Cancel</button>
-              <button className="btn btn-danger" onClick={handleConfirmDeletePart}>Delete Unit</button>
+              <button
+                className="btn btn-secondary"
+                onClick={() => setUnitToDelete(null)}
+                disabled={isDeletingUnit}
+              >
+                Cancel
+              </button>
+              <button
+                className="btn btn-danger"
+                onClick={handleConfirmDeletePart}
+                disabled={isDeletingUnit}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: '120px', justifyContent: 'center' }}
+              >
+                {isDeletingUnit ? (
+                  <>
+                    <RefreshCw size={14} className="spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} />
+                    <span>Delete Unit</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>
