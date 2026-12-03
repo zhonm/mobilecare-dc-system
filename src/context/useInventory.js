@@ -2600,7 +2600,19 @@ export function useInventory({
             updated_at: new Date().toISOString()
           }, { immediate: true });
 
-          try { await supabase.from('inventory_units').update({ is_deleted: true, status: 'deleted' }).eq('serial_number', cleanSerial); } catch (e) {}
+          try {
+            const nowIso = new Date().toISOString();
+            const { error: softDelErr } = await supabase
+              .from('inventory_units')
+              .update({ is_deleted: true, status: 'deleted', updated_at: nowIso })
+              .eq('serial_number', cleanSerial);
+            if (softDelErr && (softDelErr.code === '22P02' || /enum|inventory_status/i.test(softDelErr.message || ''))) {
+              await supabase
+                .from('inventory_units')
+                .update({ is_deleted: true, updated_at: nowIso })
+                .eq('serial_number', cleanSerial);
+            }
+          } catch (e) {}
           try { await supabase.from('inventory_units').delete().eq('serial_number', cleanSerial); } catch (e) {}
           if (existing?.id && isUUID(existing.id)) {
             try { await supabase.from('inventory_units').delete().eq('id', existing.id); } catch (e) {}
