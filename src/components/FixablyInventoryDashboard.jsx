@@ -52,6 +52,11 @@ import {
   isFixablyDcSite,
   AGING_BRACKETS
 } from '../utils/fixablyInventoryEngine.js';
+import {
+  analyzeSerialAnomaly,
+  summarizeSerialAnomalies,
+  exportSerialAnomaliesToExcel
+} from '../utils/serialAnomalyDetector.js';
 
 export default function FixablyInventoryDashboard({
   currentUser = null,
@@ -276,6 +281,7 @@ export default function FixablyInventoryDashboard({
   const [agingFilter, setAgingFilter] = useState('ALL');
   const [classificationFilter, setClassificationFilter] = useState('ALL');
   const [investigationFilter, setInvestigationFilter] = useState('ALL'); // 'ALL' | 'INVESTIGATION_ONLY' | 'CLEAN_ONLY'
+  const [serialAnomalyFilter, setSerialAnomalyFilter] = useState('ALL'); // 'ALL' | 'ANOMALY_ONLY' | 'VALID_ONLY'
   const [transferFilter, setTransferFilter] = useState('ALL'); // 'ALL' | 'TRANSFERRED_ONLY' | 'SITE_TO_SITE_ONLY' | 'DC_TRANSFERS_ONLY'
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(50);
@@ -317,6 +323,23 @@ export default function FixablyInventoryDashboard({
   });
   const [segmentedTab, setSegmentedTab] = useState('dead_stock'); // 'dead_stock' | 'non_moving' | 'slow_moving' | 'active_stock' | 'investigation' | 'part_aggregations' | 'all_stock'
   const [expandedPartPn, setExpandedPartPn] = useState(null);
+
+  // Allow external navigation (e.g. DC Overview alert banner) to jump straight to flagged serial discrepancies
+  useEffect(() => {
+    try {
+      const pending = sessionStorage.getItem('mdc_open_serial_anomalies_filter');
+      if (pending) {
+        sessionStorage.removeItem('mdc_open_serial_anomalies_filter');
+        if (isSuperadmin) {
+          setViewMode('all_stocks');
+          setSerialAnomalyFilter('ANOMALY_ONLY');
+        } else {
+          setViewMode('multi_site');
+          setSegmentedTab('serial_anomalies');
+        }
+      }
+    } catch {}
+  }, [isSuperadmin]);
 
   // 5. Cross-Site Part Number & Serial Number Search & Autocomplete State
   const [partSearchInput, setPartSearchInput] = useState('');
@@ -911,6 +934,19 @@ export default function FixablyInventoryDashboard({
     () => branchItems.filter(it => it.isInvestigation),
     [branchItems]
   );
+  const serialAnomalySummary = useMemo(
+    () => summarizeSerialAnomalies(
+      branchItems.filter(it => !it.synthesizedFromTransfer && !it.wasSynthesizedFromTransfer)
+    ),
+    [branchItems]
+  );
+  const serialAnomalyByItemId = useMemo(() => {
+    const map = new Map();
+    for (const entry of serialAnomalySummary.flaggedItems) {
+      if (entry.item?.id) map.set(entry.item.id, entry.anomaly);
+    }
+    return map;
+  }, [serialAnomalySummary]);
 
   // Filtered Master Items for All Stocks Page (Branch sites only — Central DC excluded)
   const filteredMasterItems = useMemo(() => {
@@ -940,6 +976,14 @@ export default function FixablyInventoryDashboard({
       }
       if (investigationFilter === 'CLEAN_ONLY' && item.isInvestigation) {
         return false;
+      }
+
+      // 4b. Serial Integrity / Discrepancy Filter (strictly based on Inventory Value records)
+      if (serialAnomalyFilter !== 'ALL') {
+        const isFromInventoryValue = !item.synthesizedFromTransfer && !item.wasSynthesizedFromTransfer;
+        const hasAnomaly = isFromInventoryValue && (serialAnomalyByItemId.has(item.id) || analyzeSerialAnomaly(item.serialNumber).isAnomaly);
+        if (serialAnomalyFilter === 'ANOMALY_ONLY' && !hasAnomaly) return false;
+        if (serialAnomalyFilter === 'VALID_ONLY' && hasAnomaly) return false;
       }
 
       // 5. Stock Transfer / Movement Filter
@@ -1058,7 +1102,7 @@ export default function FixablyInventoryDashboard({
     }
 
     return activeMatches;
-  }, [branchItems, snapshot, siteFilter, agingFilter, classificationFilter, investigationFilter, transferFilter, masterSearch, formatConsumedOrderLabel]);
+  }, [branchItems, snapshot, siteFilter, agingFilter, classificationFilter, investigationFilter, serialAnomalyFilter, serialAnomalyByItemId, transferFilter, masterSearch, formatConsumedOrderLabel]);
 
   // Pagination for Master Table
   const paginatedMasterItems = useMemo(() => {
@@ -1140,6 +1184,9 @@ export default function FixablyInventoryDashboard({
           uniqueParts: userSiteData.uniquePartsCount || userSiteData.metrics?.partAggregations?.length || 0,
           sitesCount: 1,
           investigationCount: userSiteData.investigationCount || 0,
+          serialAnomalyCount: summarizeSerialAnomalies(
+            (userSiteData.items || []).filter(it => !it.synthesizedFromTransfer && !it.wasSynthesizedFromTransfer)
+          ).totalFlagged,
           agingCounts: {
             [AGING_BRACKETS.DEAD_STOCK]: m.dead || 0,
             [AGING_BRACKETS.NON_MOVING]: m.nonMoving || 0,
@@ -1161,6 +1208,7 @@ export default function FixablyInventoryDashboard({
         uniqueParts: 0,
         sitesCount: 1,
         investigationCount: 0,
+        serialAnomalyCount: 0,
         agingCounts: {
           [AGING_BRACKETS.DEAD_STOCK]: 0,
           [AGING_BRACKETS.NON_MOVING]: 0,
@@ -1191,6 +1239,7 @@ export default function FixablyInventoryDashboard({
       uniqueParts: uniquePartsSet.size,
       sitesCount: branchSites.length,
       investigationCount: branchInvestigationItems.length,
+      serialAnomalyCount: serialAnomalySummary.totalFlagged,
       agingCounts: {
         [AGING_BRACKETS.DEAD_STOCK]: deadCount,
         [AGING_BRACKETS.NON_MOVING]: nonMovingCount,
@@ -1202,12 +1251,12 @@ export default function FixablyInventoryDashboard({
       slowMovingPercent: pct(slowMovingCount),
       inStockPercent: pct(inStockCount)
     };
-  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, branchItems, branchSites, branchInvestigationItems]);
+  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, branchItems, branchSites, branchInvestigationItems, serialAnomalySummary]);
 
   // Auto-switch to part aggregations or all stock if a PMG user views another site
   useEffect(() => {
     if (!isSuperadmin && isPmgUser && !isCurrentSiteAssignedToUser) {
-      if (['dead_stock', 'non_moving', 'slow_moving', 'active_stock', 'investigation'].includes(segmentedTab)) {
+      if (['dead_stock', 'non_moving', 'slow_moving', 'active_stock', 'investigation', 'serial_anomalies'].includes(segmentedTab)) {
         setSegmentedTab('part_aggregations');
       }
     }
@@ -1616,7 +1665,7 @@ export default function FixablyInventoryDashboard({
   }, [showToast, partStockBySite?.searchedPartNumber, partSearchQuery, partSearchInput]);
   useEffect(() => {
     setCurrentPage(1);
-  }, [masterSearch, siteFilter, agingFilter, classificationFilter, investigationFilter, rowsPerPage]);
+  }, [masterSearch, siteFilter, agingFilter, classificationFilter, investigationFilter, serialAnomalyFilter, rowsPerPage]);
 
   if (isLoading) {
     return (
@@ -1876,6 +1925,7 @@ export default function FixablyInventoryDashboard({
                 setViewMode('all_stocks');
                 setAgingFilter('ALL');
                 setInvestigationFilter('ALL');
+                setSerialAnomalyFilter('ALL');
                 setTransferFilter('ALL');
               } else {
                 if (userSiteCodeClean) setSelectedSiteCode(userSiteCodeClean);
@@ -1885,7 +1935,7 @@ export default function FixablyInventoryDashboard({
             style={{
               padding: '18px 20px',
               background: '#ffffff',
-              border: (viewMode === 'all_stocks' && agingFilter === 'ALL' && investigationFilter === 'ALL' && transferFilter === 'ALL') ? '2px solid #0284c7' : '1px solid #e2e8f0',
+              border: (viewMode === 'all_stocks' && agingFilter === 'ALL' && investigationFilter === 'ALL' && serialAnomalyFilter === 'ALL' && transferFilter === 'ALL') ? '2px solid #0284c7' : '1px solid #e2e8f0',
               borderTop: '3px solid #10b981',
               borderRadius: '12px',
               cursor: 'pointer',
@@ -2210,6 +2260,76 @@ export default function FixablyInventoryDashboard({
             </div>
           )}
 
+          {/* Card 9: Serial Discrepancies / Integrity Security Check (shown to Superadmin, or to PMG/Supervisor only if their site has discrepancies) */}
+          {(isSuperadmin || displayMetrics.serialAnomalyCount > 0) && (
+          <div
+            className="card"
+            onClick={() => {
+              if (isSuperadmin) {
+                setViewMode('all_stocks');
+                setSerialAnomalyFilter(prev => prev === 'ANOMALY_ONLY' ? 'ALL' : 'ANOMALY_ONLY');
+              } else {
+                if (userSiteCodeClean) setSelectedSiteCode(userSiteCodeClean);
+                setSegmentedTab('serial_anomalies');
+              }
+            }}
+            style={{
+              padding: '18px 20px',
+              background: serialAnomalyFilter === 'ANOMALY_ONLY'
+                ? '#fef2f2'
+                : (displayMetrics.serialAnomalyCount > 0 ? '#fffbeb' : '#ffffff'),
+              border: serialAnomalyFilter === 'ANOMALY_ONLY'
+                ? '2px solid #dc2626'
+                : (displayMetrics.serialAnomalyCount > 0 ? '1.5px solid #f59e0b' : '1px solid #e2e8f0'),
+              borderTop: displayMetrics.serialAnomalyCount > 0 ? '3px solid #dc2626' : '3px solid #16a34a',
+              borderRadius: '12px',
+              cursor: 'pointer',
+              boxShadow: displayMetrics.serialAnomalyCount > 0
+                ? '0 2px 8px rgba(220, 38, 38, 0.08)'
+                : '0 1px 3px rgba(15, 23, 42, 0.04)',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: '8px',
+              transition: 'all 0.15s ease'
+            }}
+            title="Click to filter unusual, malformed, or accidentally scanned serial numbers (e.g. shipping box URLs, placeholders)"
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <span style={{ fontSize: '11px', fontWeight: 700, color: displayMetrics.serialAnomalyCount > 0 ? '#b91c1c' : '#15803d', textTransform: 'uppercase', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>
+                Serial Discrepancies
+              </span>
+              <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: displayMetrics.serialAnomalyCount > 0 ? '#fee2e2' : '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <ShieldAlert size={16} color={displayMetrics.serialAnomalyCount > 0 ? '#dc2626' : '#16a34a'} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
+              <div style={{ fontSize: '23px', fontWeight: 800, color: displayMetrics.serialAnomalyCount > 0 ? '#b91c1c' : '#15803d', letterSpacing: '-0.02em', lineHeight: 1.15 }}>
+                {(displayMetrics.serialAnomalyCount || 0).toLocaleString()}
+              </div>
+              <span style={{
+                fontSize: '10.5px',
+                fontWeight: 800,
+                color: displayMetrics.serialAnomalyCount > 0 ? '#991b1b' : '#166534',
+                background: displayMetrics.serialAnomalyCount > 0 ? '#fecaca' : '#dcfce7',
+                padding: '2px 7px',
+                borderRadius: '999px'
+              }}>
+                {displayMetrics.serialAnomalyCount > 0 ? 'ACTION REQUIRED' : 'VERIFIED'}
+              </span>
+            </div>
+            <div style={{ fontSize: '11.5px', fontWeight: 600, color: serialAnomalyFilter === 'ANOMALY_ONLY' ? '#b91c1c' : (displayMetrics.serialAnomalyCount > 0 ? '#92400e' : '#64748b') }}>
+              {serialAnomalyFilter === 'ANOMALY_ONLY'
+                ? 'Filter active • Click to reset'
+                : displayMetrics.serialAnomalyCount > 0
+                  ? (displayMetrics.isScopedToBranch
+                      ? `Unusual serials at ${displayMetrics.branchCode} • Click to review`
+                      : `${serialAnomalySummary.affectedSitesCount} site${serialAnomalySummary.affectedSitesCount === 1 ? '' : 's'} flagged • Click to review`)
+                  : 'All serial formats valid'}
+            </div>
+          </div>
+          )}
+
         </div>
       )}
 
@@ -2396,7 +2516,7 @@ export default function FixablyInventoryDashboard({
                   Showing <strong style={{ color: '#0f172a', fontWeight: 800 }}>{filteredMasterItems.length.toLocaleString()}</strong> of {branchItems.length.toLocaleString()} units
                 </div>
 
-                {(masterSearch || siteFilter !== 'ALL' || agingFilter !== 'ALL' || classificationFilter !== 'ALL' || investigationFilter !== 'ALL' || transferFilter !== 'ALL') && (
+                {(masterSearch || siteFilter !== 'ALL' || agingFilter !== 'ALL' || classificationFilter !== 'ALL' || investigationFilter !== 'ALL' || serialAnomalyFilter !== 'ALL' || transferFilter !== 'ALL') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2405,6 +2525,7 @@ export default function FixablyInventoryDashboard({
                       setAgingFilter('ALL');
                       setClassificationFilter('ALL');
                       setInvestigationFilter('ALL');
+                      setSerialAnomalyFilter('ALL');
                       setTransferFilter('ALL');
                     }}
                     style={{
@@ -2555,6 +2676,33 @@ export default function FixablyInventoryDashboard({
                 </select>
               </div>
 
+              {/* Serial Integrity Filter */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                <label style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Serial Integrity
+                </label>
+                <select
+                  className="form-select"
+                  style={{
+                    width: '100%',
+                    fontSize: '12.5px',
+                    padding: '0 10px',
+                    height: '38px',
+                    borderRadius: '8px',
+                    border: serialAnomalyFilter === 'ANOMALY_ONLY' ? '1.5px solid #dc2626' : '1px solid #cbd5e1',
+                    background: serialAnomalyFilter === 'ANOMALY_ONLY' ? '#fef2f2' : '#ffffff',
+                    color: serialAnomalyFilter === 'ANOMALY_ONLY' ? '#b91c1c' : '#0f172a',
+                    fontWeight: 600
+                  }}
+                  value={serialAnomalyFilter}
+                  onChange={(e) => setSerialAnomalyFilter(e.target.value)}
+                >
+                  <option value="ALL">All Serials</option>
+                  <option value="ANOMALY_ONLY">Flagged Discrepancies ({serialAnomalySummary.totalFlagged})</option>
+                  <option value="VALID_ONLY">Valid Serials Only</option>
+                </select>
+              </div>
+
               {/* Rows Per Page */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                 <label style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -2607,22 +2755,37 @@ export default function FixablyInventoryDashboard({
                     const isCopied = copiedSerial === item.serialNumber;
                     const isEven = idx % 2 === 1;
                     const isSiteTransferred = Boolean(item.siteToSiteCount > 0 || item.relocatedByTransfer || item.synthesizedFromTransfer);
+                    const isFromInventoryValue = !item.synthesizedFromTransfer && !item.wasSynthesizedFromTransfer && !item.isHistoricalTransferRecord;
+                    const serialAnomaly = isFromInventoryValue
+                      ? (serialAnomalyByItemId.get(item.id) || analyzeSerialAnomaly(item.serialNumber))
+                      : null;
+                    const hasSerialAnomaly = Boolean(serialAnomaly?.isAnomaly);
                     const movementTrailText = item.movementTrail || (item.isDcTransfer ? `DC → ${item.cleanSiteCode || item.siteCode}` : `${item.cleanSiteCode || item.siteCode}`);
                     const currentOwnerText = item.currentOwner || `${item.cleanSiteCode || item.siteCode}_MSPI-OWNED`;
+                    const defaultRowBg = hasSerialAnomaly
+                      ? (serialAnomaly.severity === 'critical' ? '#fef2f2' : '#fffbeb')
+                      : item.isInvestigation
+                        ? '#fff5f5'
+                        : isSiteTransferred
+                          ? '#faf5ff'
+                          : isEven
+                            ? '#f8fafc'
+                            : '#ffffff';
 
                     return (
                       <tr
                         key={item.id}
                         style={{
                           borderBottom: '1px solid #e2e8f0',
-                          background: item.isInvestigation ? '#fff5f5' : isSiteTransferred ? '#faf5ff' : isEven ? '#f8fafc' : '#ffffff',
+                          borderLeft: hasSerialAnomaly ? `4px solid ${serialAnomaly.severity === 'critical' ? '#dc2626' : '#f59e0b'}` : undefined,
+                          background: defaultRowBg,
                           transition: 'background-color 0.1s ease'
                         }}
                         onMouseEnter={(e) => {
                           e.currentTarget.style.backgroundColor = '#e0f2fe';
                         }}
                         onMouseLeave={(e) => {
-                          e.currentTarget.style.backgroundColor = item.isInvestigation ? '#fff5f5' : isSiteTransferred ? '#faf5ff' : isEven ? '#f8fafc' : '#ffffff';
+                          e.currentTarget.style.backgroundColor = defaultRowBg;
                         }}
                       >
                         <td style={{ textAlign: 'center', color: '#64748b', fontSize: '12px', fontWeight: 700, verticalAlign: 'middle', padding: '12px 10px', whiteSpace: 'nowrap' }}>
@@ -2707,42 +2870,80 @@ export default function FixablyInventoryDashboard({
 
                         <td style={{ verticalAlign: 'middle', padding: '12px 14px', whiteSpace: 'nowrap' }}>
                           {item.serialNumber ? (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                              <span
-                                onClick={() => {
-                                  const details = resolveSerialFullDetails(item.serialNumber, {
-                                    inventoryUnits: effectiveInventoryUnits,
-                                    fixablyItems: snapshot?.items || [],
-                                    fixablyTransfers: snapshot?.transfers || [],
-                                    sites,
-                                    parts
-                                  });
-                                  if (details) setInspectedSerialDetails(details);
-                                }}
-                                style={{
-                                  fontSize: '12px',
-                                  color: '#0f172a',
-                                  background: '#f8fafc',
-                                  border: '1px solid #cbd5e1',
-                                  padding: '3px 8px',
-                                  borderRadius: '5px',
-                                  fontWeight: 700,
-                                  fontFamily: 'var(--font-sans)',
-                                  letterSpacing: '0.02em',
-                                  cursor: 'pointer'
-                                }}
-                                title="Click to inspect full Serial Dossier & Ownership History"
-                              >
-                                {item.serialNumber}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopy(item.serialNumber, 'Serial')}
-                                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: isCopied ? '#16a34a' : '#94a3b8', padding: '2px', display: 'inline-flex', alignItems: 'center' }}
-                                title="Copy Serial Number"
-                              >
-                                {isCopied ? <Check size={12} color="#16a34a" /> : <Copy size={12} />}
-                              </button>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                <span
+                                  onClick={() => {
+                                    const details = resolveSerialFullDetails(item.serialNumber, {
+                                      inventoryUnits: effectiveInventoryUnits,
+                                      fixablyItems: snapshot?.items || [],
+                                      fixablyTransfers: snapshot?.transfers || [],
+                                      sites,
+                                      parts
+                                    });
+                                    if (details) setInspectedSerialDetails(details);
+                                  }}
+                                  style={{
+                                    fontSize: '12px',
+                                    color: hasSerialAnomaly
+                                      ? (serialAnomaly.severity === 'critical' ? '#991b1b' : '#92400e')
+                                      : '#0f172a',
+                                    background: hasSerialAnomaly
+                                      ? (serialAnomaly.severity === 'critical' ? '#fee2e2' : '#fef3c7')
+                                      : '#f8fafc',
+                                    border: hasSerialAnomaly
+                                      ? `1.5px solid ${serialAnomaly.severity === 'critical' ? '#f87171' : '#f59e0b'}`
+                                      : '1px solid #cbd5e1',
+                                    padding: '3px 8px',
+                                    borderRadius: '5px',
+                                    fontWeight: hasSerialAnomaly ? 800 : 700,
+                                    fontFamily: 'var(--font-sans)',
+                                    letterSpacing: '0.02em',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px'
+                                  }}
+                                  title={
+                                    hasSerialAnomaly
+                                      ? `SERIAL DISCREPANCY (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
+                                      : 'Click to inspect full Serial Dossier & Ownership History'
+                                  }
+                                >
+                                  {hasSerialAnomaly && (
+                                    <AlertTriangle size={12} color={serialAnomaly.severity === 'critical' ? '#dc2626' : '#d97706'} />
+                                  )}
+                                  <span>{item.serialNumber}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(item.serialNumber, 'Serial')}
+                                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: isCopied ? '#16a34a' : '#94a3b8', padding: '2px', display: 'inline-flex', alignItems: 'center' }}
+                                  title="Copy Serial Number"
+                                >
+                                  {isCopied ? <Check size={12} color="#16a34a" /> : <Copy size={12} />}
+                                </button>
+                              </div>
+                              {hasSerialAnomaly && (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '2px 7px',
+                                    borderRadius: '999px',
+                                    fontSize: '10px',
+                                    fontWeight: 800,
+                                    background: serialAnomaly.severity === 'critical' ? '#dc2626' : '#d97706',
+                                    color: '#ffffff',
+                                    letterSpacing: '0.02em'
+                                  }}
+                                  title={`${serialAnomaly.reason} ${serialAnomaly.recommendation}`}
+                                >
+                                  <ShieldAlert size={10} />
+                                  <span>{serialAnomaly.label}</span>
+                                </span>
+                              )}
                             </div>
                           ) : (
                             <span style={{ color: '#94a3b8', fontSize: '11.5px', fontStyle: 'italic' }}>Non-serialized (Qty: {item.quantity})</span>
@@ -4710,6 +4911,30 @@ export default function FixablyInventoryDashboard({
                           {invCount}
                         </span>
                       )}
+                      {(() => {
+                        const cleanSiteKey = String(site.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
+                        const siteAnomCount = serialAnomalySummary.bySite[cleanSiteKey]?.count || 0;
+                        if (siteAnomCount <= 0 || (!isSuperadmin && !isSiteMatchingUser(site))) return null;
+                        return (
+                          <span
+                            style={{
+                              background: '#dc2626',
+                              color: '#ffffff',
+                              borderRadius: '999px',
+                              padding: '1px 6px',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px'
+                            }}
+                            title={`${siteAnomCount} unusual serial discrepancy${siteAnomCount === 1 ? '' : 'ies'} detected at ${site.siteCode}`}
+                          >
+                            <AlertTriangle size={9} />
+                            {siteAnomCount}
+                          </span>
+                        );
+                      })()}
                     </button>
                   );
                 })}
@@ -4771,6 +4996,34 @@ export default function FixablyInventoryDashboard({
                         {currentSiteData.investigationCount} Closed Repair Matches
                       </span>
                     )}
+                    {(() => {
+                      const cleanKey = String(currentSiteData.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
+                      const siteAnomCount = serialAnomalySummary.bySite[cleanKey]?.count || 0;
+                      if (siteAnomCount <= 0 || (!isSuperadmin && !isCurrentSiteAssignedToUser)) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setSegmentedTab('serial_anomalies')}
+                          style={{
+                            fontSize: '11.5px',
+                            background: '#fef2f2',
+                            color: '#b91c1c',
+                            border: '1.5px solid #fca5a5',
+                            borderRadius: '999px',
+                            padding: '2px 10px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px'
+                          }}
+                          title="Click to inspect unusual serial numbers flagged at this branch"
+                        >
+                          <ShieldAlert size={12} color="#dc2626" />
+                          <span>{siteAnomCount} Serial Discrepanc{siteAnomCount === 1 ? 'y' : 'ies'}</span>
+                        </button>
+                      );
+                    })()}
                     {isPmgUser && (
                       canViewCurrentSiteSerials ? (
                         <span className="badge" style={{ fontSize: '11.5px', background: '#ecfdf5', color: '#065f46', border: '1.5px solid #a7f3d0', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
@@ -5313,6 +5566,47 @@ export default function FixablyInventoryDashboard({
                           {currentSiteData.metrics.segmentedLists.investigation.length}
                         </span>
                       </button>
+
+                      {/* Tab 5b: Serial Discrepancies */}
+                      {(() => {
+                        const cleanKey = String(currentSiteData.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
+                        const siteAnomCount = serialAnomalySummary.bySite[cleanKey]?.count || 0;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setSegmentedTab('serial_anomalies')}
+                            style={{
+                              padding: '8px 14px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              fontSize: '12px',
+                              fontWeight: segmentedTab === 'serial_anomalies' ? 800 : 600,
+                              background: segmentedTab === 'serial_anomalies' ? '#fef2f2' : 'transparent',
+                              color: segmentedTab === 'serial_anomalies' ? '#b91c1c' : '#64748b',
+                              borderBottom: segmentedTab === 'serial_anomalies' ? '2px solid #dc2626' : '2px solid transparent',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px'
+                            }}
+                          >
+                            <AlertTriangle size={13} color={segmentedTab === 'serial_anomalies' || siteAnomCount > 0 ? '#dc2626' : '#94a3b8'} />
+                            <span>Serial Discrepancies</span>
+                            <span
+                              style={{
+                                background: siteAnomCount > 0 ? '#dc2626' : '#e2e8f0',
+                                color: siteAnomCount > 0 ? '#ffffff' : '#475569',
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                fontSize: '10px',
+                                fontWeight: 800
+                              }}
+                            >
+                              {siteAnomCount}
+                            </span>
+                          </button>
+                        );
+                      })()}
                     </>
                   )}
 
@@ -5826,6 +6120,119 @@ export default function FixablyInventoryDashboard({
                             ))}
                           </tbody>
                         </table>
+                      </div>
+                    );
+                  })()
+                ) : segmentedTab === 'serial_anomalies' ? (
+                  /* 5.2b Serial Discrepancies Audit View for Selected Branch */
+                  (() => {
+                    const cleanKey = String(currentSiteData.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '');
+                    const siteFlagged = serialAnomalySummary.bySite[cleanKey]?.items || [];
+                    const q = String(branchFilterQuery || '').trim().toLowerCase();
+                    const filteredFlagged = q
+                      ? siteFlagged.filter(({ item, anomaly }) =>
+                          String(item.partNumber || '').toLowerCase().includes(q) ||
+                          String(item.description || '').toLowerCase().includes(q) ||
+                          String(item.serialNumber || '').toLowerCase().includes(q) ||
+                          String(anomaly.label || '').toLowerCase().includes(q)
+                        )
+                      : siteFlagged;
+
+                    if (filteredFlagged.length === 0) {
+                      return (
+                        <div style={{ padding: '44px 20px', textAlign: 'center', color: '#64748b' }}>
+                          <CheckCircle2 size={36} color="#16a34a" style={{ marginBottom: '8px' }} />
+                          <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>No Serial Number Discrepancies</div>
+                          <div style={{ fontSize: '12.5px', marginTop: '4px' }}>
+                            All serialized inventory units at {currentSiteData.siteCode} pass Apple serial format validation.
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div>
+                        <div style={{ padding: '12px 16px', background: '#fef2f2', borderBottom: '1px solid #fecaca', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                          <div style={{ fontSize: '12.5px', color: '#991b1b', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <ShieldAlert size={16} color="#dc2626" />
+                            <span>
+                              {filteredFlagged.length} unusual serial number{filteredFlagged.length === 1 ? '' : 's'} flagged at {currentSiteData.siteCode} — verify physical part labels and correct in Apple GSX / Fixably.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportSerialAnomaliesToExcel(filteredFlagged);
+                              showToast?.(`Exported ${filteredFlagged.length} serial discrepancies for ${currentSiteData.siteCode}`, 'success');
+                            }}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '7px',
+                              border: '1px solid #fca5a5',
+                              background: '#ffffff',
+                              color: '#991b1b',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px'
+                            }}
+                          >
+                            <FileSpreadsheet size={13} />
+                            <span>Export Branch Discrepancies (.xlsx)</span>
+                          </button>
+                        </div>
+                        <div className="table-container" style={{ overflowX: 'auto', maxHeight: '550px' }}>
+                          <table className="data-table" style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
+                            <thead>
+                              <tr style={{ borderBottom: '2px solid #dc2626' }}>
+                                <th style={{ width: '48px', textAlign: 'center', padding: '11px 10px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', position: 'sticky', top: 0, zIndex: 10 }}>#</th>
+                                <th style={{ minWidth: '130px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Part Number</th>
+                                <th style={{ minWidth: '200px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Description</th>
+                                <th style={{ minWidth: '220px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Flagged Serial</th>
+                                <th style={{ minWidth: '180px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Discrepancy Type</th>
+                                <th style={{ minWidth: '260px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Issue &amp; Recommended Action</th>
+                                <th style={{ width: '120px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Last Received</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {filteredFlagged.map(({ item: unit, anomaly }, uIdx) => (
+                                <tr key={unit.id || uIdx} style={{ borderBottom: '1px solid #fecaca', background: anomaly.severity === 'critical' ? '#fef2f2' : '#fffbeb' }}>
+                                  <td style={{ textAlign: 'center', color: '#64748b', fontSize: '12px', fontWeight: 700, padding: '11px 10px' }}>{uIdx + 1}</td>
+                                  <td style={{ padding: '11px 12px', fontWeight: 800, color: '#0284c7' }}>{unit.partNumber}</td>
+                                  <td style={{ padding: '11px 12px', fontWeight: 600, color: '#0f172a' }}>{unit.description}</td>
+                                  <td style={{ padding: '11px 12px' }}>
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                      <code style={{ fontSize: '12px', color: '#991b1b', background: '#fee2e2', border: '1.5px solid #f87171', padding: '3px 8px', borderRadius: '5px', fontWeight: 800 }}>
+                                        {unit.serialNumber}
+                                      </code>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCopy(unit.serialNumber, 'Serial')}
+                                        style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#94a3b8', padding: '2px' }}
+                                        title="Copy Flagged Serial"
+                                      >
+                                        <Copy size={12} />
+                                      </button>
+                                    </div>
+                                  </td>
+                                  <td style={{ padding: '11px 12px' }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: 800, background: anomaly.severity === 'critical' ? '#dc2626' : '#d97706', color: '#ffffff' }}>
+                                      <ShieldAlert size={11} />
+                                      <span>{anomaly.label}</span>
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: '11px 12px', fontSize: '12px', color: '#334155', lineHeight: 1.45 }}>
+                                    <div style={{ fontWeight: 600, color: '#7f1d1d' }}>{anomaly.reason}</div>
+                                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>{anomaly.recommendation}</div>
+                                  </td>
+                                  <td style={{ padding: '11px 12px', fontSize: '12px', color: '#475569', fontWeight: 600 }}>{unit.lastReceivedDate || '—'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
                     );
                   })()

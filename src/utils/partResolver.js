@@ -140,6 +140,15 @@ export function validateAppleSerialNumber(rawSerial, currentPn = '', partsCatalo
     };
   }
 
+  // 3b. Security Check: Reject Shipping Box / Apple Regulatory QR URLs (e.g., HTTP://REGULATORYINFO.APPLE.COM/SHIPPINGBOX)
+  if (/(https?:\/\/|www\.|\.com\b|regulatoryinfo|shippingbox|:\/\/)/i.test(cleanSerial)) {
+    return {
+      isValid: false,
+      error: `Shipping Box QR URL Detected ("${cleanSerial}"). Please scan the component's unique hardware Serial Number barcode, not the shipping box regulatory URL.`,
+      cleanSerial
+    };
+  }
+
   // 4. Security Check: Alphanumeric format check (Apple serials contain only letters and digits, no hyphens, spaces, or symbols)
   if (/[^A-Z0-9]/i.test(cleanSerial)) {
     return {

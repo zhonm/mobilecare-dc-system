@@ -1527,6 +1527,11 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
                             Branches: {slots.site_stock.validationDetails.branchUnitsCount.toLocaleString()} units ({slots.site_stock.validationDetails.branchSitesCount || 0} sites)
                           </span>
                         )}
+                        {slots.site_stock.validationDetails.serialAnomalyCount > 0 && (
+                          <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '999px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5' }}>
+                            ⚠ {slots.site_stock.validationDetails.serialAnomalyCount.toLocaleString()} Unusual Serial{slots.site_stock.validationDetails.serialAnomalyCount === 1 ? '' : 's'} Flagged
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>

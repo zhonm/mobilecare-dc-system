@@ -11,8 +11,10 @@ import {
 } from '../utils/shipmentHelpers';
 import ConfirmReceiveModal from './ConfirmReceiveModal';
 import StatusChangeLoadingModal from './StatusChangeLoadingModal';
+import { summarizeSerialAnomalies } from '../utils/serialAnomalyDetector';
 import {
   ShieldCheck,
+  ShieldAlert,
   Truck,
   DollarSign,
   AlertOctagon,
@@ -75,7 +77,8 @@ export default function SupervisorDashboard() {
     supervisorSettings,
     showToast,
     setActiveTab,
-    setPmgSubTab
+    setPmgSubTab,
+    fixablySnapshot
   } = useApp();
 
   const [copiedWaybill, setCopiedWaybill] = useState(null);
@@ -101,6 +104,30 @@ export default function SupervisorDashboard() {
     }
     return { totalInStock: 0, partsSummary: [], units: [] };
   }, [getStockOnHandForSite, userSite.id]);
+
+  // Serial Discrepancies strictly based on Fixably Inventory Value records for this site
+  const branchSerialAnomalies = useMemo(() => {
+    if (!Array.isArray(fixablySnapshot?.items) || fixablySnapshot.items.length === 0) {
+      return summarizeSerialAnomalies([]);
+    }
+    const targetClean = String(userSite.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/^(ASP|APP)\s+/, '');
+    if (!targetClean) return summarizeSerialAnomalies([]);
+
+    const siteInvItems = fixablySnapshot.items.filter(it => {
+      if (!it || it.synthesizedFromTransfer || it.wasSynthesizedFromTransfer) return false;
+      const itemClean = String(it.cleanSiteCode || it.siteCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/^(ASP|APP)\s+/, '');
+      if (itemClean === targetClean) return true;
+      if ((itemClean === 'ANX' || itemClean === 'THE ANNEX') && (targetClean === 'ANX' || targetClean === 'THE ANNEX')) return true;
+      return false;
+    });
+    return summarizeSerialAnomalies(siteInvItems);
+  }, [fixablySnapshot, userSite.code]);
 
   const agingAnalytics = useMemo(() => {
     const rawUnits = Array.isArray(siteStockData?.units) ? siteStockData.units : [];
@@ -603,6 +630,41 @@ export default function SupervisorDashboard() {
             Assigned to {userSite.code || 'branch'} station
           </div>
         </div>
+
+        {branchSerialAnomalies.totalFlagged > 0 && (
+          <div
+            className="sup-kpi-card"
+            onClick={() => {
+              try {
+                sessionStorage.setItem('mdc_open_branch_serial_anomalies', '1');
+              } catch {}
+              goTo('scan-in', 'stock_on_hand');
+            }}
+            role="button"
+            tabIndex={0}
+            style={{
+              background: '#fef2f2',
+              border: '1.5px solid #fca5a5',
+              borderTop: '3px solid #dc2626'
+            }}
+          >
+            <div className="sup-kpi-head">
+              <span style={{ color: '#b91c1c' }}>Serial Discrepancies</span>
+              <div className="sup-kpi-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
+                <ShieldAlert size={16} />
+              </div>
+            </div>
+            <div className="sup-kpi-val" style={{ color: '#b91c1c' }}>
+              {branchSerialAnomalies.totalFlagged.toLocaleString()}
+              <span className="sup-kpi-pct" style={{ background: '#fecaca', color: '#991b1b' }}>
+                ACTION REQUIRED
+              </span>
+            </div>
+            <div className="sup-kpi-sub" style={{ color: '#991b1b', fontWeight: 600 }}>
+              Unusual serials at {userSite.code || 'branch'} • Click to review
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 4. Two-Column Governance & Analytics Grid */}

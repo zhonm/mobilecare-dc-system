@@ -8,6 +8,7 @@ import {
 import { normalizeSite, normalizeDate } from './siteTransfersReconciler.js';
 import { getPartCategory } from './categoryFilter.js';
 import { resolveCanonicalIPhoneModel } from './partResolver.js';
+import { analyzeSerialAnomaly } from './serialAnomalyDetector.js';
 
 export { normalizeSite, normalizeDate };
 
@@ -372,6 +373,7 @@ export async function validateFixablyFile(fileOrContent, expectedType = null) {
       let dcUnitsCount = 0;
       let branchUnitsCount = 0;
       let unserializedUnitsCount = 0;
+      let serialAnomalyCount = 0;
 
       for (let i = headerIdx + 1; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -393,6 +395,9 @@ export async function validateFixablyFile(fileOrContent, expectedType = null) {
         const sn = idxSerial !== -1 ? String(cols[idxSerial] || '').replace(/^"|"$/g, '').trim().toUpperCase() : '';
         const pn = idxPart !== -1 ? String(cols[idxPart] || '').replace(/^"|"$/g, '').trim() : '';
         if (!pn) missingFieldsCount++;
+        if (sn && analyzeSerialAnomaly(sn).isAnomaly) {
+          serialAnomalyCount++;
+        }
         if (sn && !['NOT VISIBLE', 'N/A', 'N//A', 'NONE', 'UNKNOWN', 'FOR DELETE'].includes(sn)) {
           if (seenSerials.has(sn)) duplicateSerialsCount++;
           else seenSerials.add(sn);
@@ -410,7 +415,9 @@ export async function validateFixablyFile(fileOrContent, expectedType = null) {
         uniqueSerials: seenSerials.size,
         duplicateCount: duplicateSerialsCount,
         missingFieldsCount,
+        serialAnomalyCount,
         warnings: [
+          ...(serialAnomalyCount > 0 ? [`${serialAnomalyCount} unusual/invalid serial number(s) flagged for DC review.`] : []),
           ...(duplicateSerialsCount > 0 ? [`${duplicateSerialsCount} duplicate serial(s) detected in Site Stock.`] : []),
           ...(missingFieldsCount > 0 ? [`${missingFieldsCount} row(s) missing part numbers.`] : [])
         ]

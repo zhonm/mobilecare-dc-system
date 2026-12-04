@@ -18,6 +18,7 @@ import { searchSerialsWithFullDetails } from '../utils/serialTracker';
 import { formatSiteOwner, normalizeSiteCode, resolvePartOwnershipDetails } from '../services/transferHistoryService';
 import dbStorage from '../utils/dbStorage';
 import { executeKgbConsumptionSync } from '../utils/kgbConsumptionEngine';
+import { summarizeSerialAnomalies } from '../utils/serialAnomalyDetector';
 import {
   Inbox,
   Send,
@@ -31,6 +32,7 @@ import {
   AlertTriangle,
   Flame,
   ShieldCheck,
+  ShieldAlert,
   Building2,
   Package,
   Boxes,
@@ -548,8 +550,22 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
   const [serializedAgingFilter, setSerializedAgingFilter] = useState('ALL'); // 'ALL' | 'ACTIVE' | 'SLOW' | 'NON_MOVING' | 'DEAD'
   const [serializedClassificationFilter, setSerializedClassificationFilter] = useState('ALL'); // 'ALL' | 'DC_STOCK' | 'MSPI_OWNED' | 'RELOCATED'
   const [serializedTransferFilter, setSerializedTransferFilter] = useState('ALL'); // 'ALL' | 'TRANSFERRED_ONLY' | 'NO_TRANSFERS'
+  const [serializedAnomalyFilter, setSerializedAnomalyFilter] = useState('ALL'); // 'ALL' | 'ANOMALY_ONLY' | 'VALID_ONLY'
   const [serializedPage, setSerializedPage] = useState(1);
   const [serializedPageSize, setSerializedPageSize] = useState(50);
+
+  // Allow PMG / Site Supervisor Dashboard KPI card to jump straight to flagged branch serial discrepancies
+  useEffect(() => {
+    try {
+      const pending = sessionStorage.getItem('mdc_open_branch_serial_anomalies');
+      if (pending) {
+        sessionStorage.removeItem('mdc_open_branch_serial_anomalies');
+        setStockSubTab('serialized');
+        setSerializedAnomalyFilter('ANOMALY_ONLY');
+        setSerializedPage(1);
+      }
+    } catch {}
+  }, [activeTab]);
   const [copiedPartNumber, setCopiedPartNumber] = useState(null);
 
   // Parts Requests Sub-Tab Navigation, Batch Actions, & Detail Drawer State
@@ -1017,6 +1033,39 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     };
   }, [siteStockData]);
 
+  // Serial Discrepancies strictly based on Fixably Inventory Value records for the active branch site
+  const branchSerialAnomalySummary = useMemo(() => {
+    if (!Array.isArray(fixablySnapshot?.items) || fixablySnapshot.items.length === 0) {
+      return summarizeSerialAnomalies([]);
+    }
+    const targetClean = String(activeSiteObj?.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/^(ASP|APP)\s+/, '');
+    if (!targetClean || targetClean === 'ALL') return summarizeSerialAnomalies([]);
+
+    const siteInvItems = fixablySnapshot.items.filter(it => {
+      if (!it || it.synthesizedFromTransfer || it.wasSynthesizedFromTransfer) return false;
+      const itemClean = String(it.cleanSiteCode || it.siteCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/^(ASP|APP)\s+/, '');
+      if (itemClean === targetClean) return true;
+      if ((itemClean === 'ANX' || itemClean === 'THE ANNEX') && (targetClean === 'ANX' || targetClean === 'THE ANNEX')) return true;
+      return false;
+    });
+    return summarizeSerialAnomalies(siteInvItems);
+  }, [fixablySnapshot, activeSiteObj?.code]);
+
+  const branchAnomalySerialMap = useMemo(() => {
+    const map = new Map();
+    for (const entry of branchSerialAnomalySummary.flaggedItems) {
+      const sn = String(entry.item?.serialNumber || '').trim().toUpperCase();
+      if (sn) map.set(sn, entry.anomaly);
+    }
+    return map;
+  }, [branchSerialAnomalySummary]);
+
   // Serialized Physical Units filtering and pagination for Branch Stock
   const filteredSerializedUnits = useMemo(() => {
     const list = siteStockData.units || [];
@@ -1025,7 +1074,8 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       !serializedSearchQuery.trim() &&
       serializedAgingFilter === 'ALL' &&
       serializedClassificationFilter === 'ALL' &&
-      serializedTransferFilter === 'ALL'
+      serializedTransferFilter === 'ALL' &&
+      serializedAnomalyFilter === 'ALL'
     ) {
       return list;
     }
@@ -1067,9 +1117,17 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
         if (serializedTransferFilter === 'NO_TRANSFERS' && hasHistory) return false;
       }
 
+      // 5. Serial Integrity / Discrepancy Filter (Inventory Value only)
+      if (serializedAnomalyFilter !== 'ALL') {
+        const cleanSn = String(u.serial_number || u.serialNumber || '').trim().toUpperCase();
+        const isFlagged = Boolean(cleanSn && branchAnomalySerialMap.has(cleanSn));
+        if (serializedAnomalyFilter === 'ANOMALY_ONLY' && !isFlagged) return false;
+        if (serializedAnomalyFilter === 'VALID_ONLY' && isFlagged) return false;
+      }
+
       return true;
     });
-  }, [stockSubTab, siteStockData.units, serializedSearchQuery, serializedAgingFilter, serializedClassificationFilter, serializedTransferFilter]);
+  }, [stockSubTab, siteStockData.units, serializedSearchQuery, serializedAgingFilter, serializedClassificationFilter, serializedTransferFilter, serializedAnomalyFilter, branchAnomalySerialMap]);
 
   const totalSerializedPages = Math.max(1, Math.ceil(filteredSerializedUnits.length / serializedPageSize));
   const safeSerializedPage = Math.min(Math.max(1, serializedPage), totalSerializedPages);
@@ -2701,7 +2759,31 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
             iconBg: '#ede9fe',
             iconColor: '#7c3aed',
             onClick: () => handleTabChange('usage_history')
-          }
+          },
+          ...(branchSerialAnomalySummary.totalFlagged > 0 ? [{
+            id: 'stock-serial-discrepancies',
+            label: 'Serial Discrepancies',
+            value: branchSerialAnomalySummary.totalFlagged.toLocaleString(),
+            badge: 'ACTION REQUIRED',
+            badgeBg: '#fecaca',
+            badgeColor: '#991b1b',
+            subtext: serializedAnomalyFilter === 'ANOMALY_ONLY' && stockSubTab === 'serialized'
+              ? 'Filter active • Click to reset'
+              : 'Unusual serials • Click to review',
+            icon: ShieldAlert,
+            accent: '#dc2626',
+            iconBg: '#fee2e2',
+            iconColor: '#dc2626',
+            onClick: () => {
+              if (stockSubTab === 'serialized' && serializedAnomalyFilter === 'ANOMALY_ONLY') {
+                setSerializedAnomalyFilter('ALL');
+              } else {
+                setStockSubTab('serialized');
+                setSerializedAnomalyFilter('ANOMALY_ONLY');
+                setSerializedPage(1);
+              }
+            }
+          }] : [])
         ];
       case 'all_stocks':
         return [
@@ -2875,6 +2957,9 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     provincialSites.length,
     isSuperadmin,
     branchStockAgingMetrics,
+    branchSerialAnomalySummary,
+    serializedAnomalyFilter,
+    stockSubTab,
     activeSiteObj.name,
     handleTabChange,
     usedLogCategoryFilter
@@ -5978,6 +6063,36 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                     </select>
                   </div>
 
+                  {/* Serial Integrity Dropdown (shown when branch has discrepancies) */}
+                  {branchSerialAnomalySummary.totalFlagged > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '12px', color: serializedAnomalyFilter === 'ANOMALY_ONLY' ? '#b91c1c' : '#64748b', fontWeight: 700 }}>Serial Integrity:</span>
+                      <select
+                        className="form-select"
+                        value={serializedAnomalyFilter}
+                        onChange={(e) => {
+                          setSerializedAnomalyFilter(e.target.value);
+                          setSerializedPage(1);
+                        }}
+                        style={{
+                          fontSize: '12px',
+                          padding: '4px 10px',
+                          height: '34px',
+                          borderRadius: '6px',
+                          border: serializedAnomalyFilter === 'ANOMALY_ONLY' ? '1.5px solid #dc2626' : '1px solid #cbd5e1',
+                          fontWeight: 700,
+                          color: serializedAnomalyFilter === 'ANOMALY_ONLY' ? '#b91c1c' : '#1e293b',
+                          background: serializedAnomalyFilter === 'ANOMALY_ONLY' ? '#fef2f2' : '#ffffff',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <option value="ALL">All Serials</option>
+                        <option value="ANOMALY_ONLY">Flagged Discrepancies ({branchSerialAnomalySummary.totalFlagged})</option>
+                        <option value="VALID_ONLY">Valid Serials Only</option>
+                      </select>
+                    </div>
+                  )}
+
                   {/* Page Size Selector */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>Page Size:</span>
@@ -6002,7 +6117,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                     Showing <strong style={{ color: '#0f172a' }}>{paginatedSerializedUnits.length}</strong> of <strong style={{ color: '#0f172a' }}>{filteredSerializedUnits.length}</strong> units
                   </div>
 
-                  {(serializedSearchQuery || serializedAgingFilter !== 'ALL' || serializedClassificationFilter !== 'ALL' || serializedTransferFilter !== 'ALL') && (
+                  {(serializedSearchQuery || serializedAgingFilter !== 'ALL' || serializedClassificationFilter !== 'ALL' || serializedTransferFilter !== 'ALL' || serializedAnomalyFilter !== 'ALL') && (
                     <button
                       type="button"
                       onClick={() => {
@@ -6010,6 +6125,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                         setSerializedAgingFilter('ALL');
                         setSerializedClassificationFilter('ALL');
                         setSerializedTransferFilter('ALL');
+                        setSerializedAnomalyFilter('ALL');
                         setSerializedPage(1);
                       }}
                       style={{
@@ -6104,6 +6220,12 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                       const cl = String(u.stockType || u.classification || '').toUpperCase();
                       const isDcStock = cl.includes('DC');
                       const isRelocated = cl.includes('RELOCAT');
+                      const cleanSnUpper = String(serialNumber || '').trim().toUpperCase();
+                      const serialAnomaly = cleanSnUpper ? (branchAnomalySerialMap.get(cleanSnUpper) || null) : null;
+                      const hasSerialAnomaly = Boolean(serialAnomaly?.isAnomaly);
+                      const rowDefaultBg = hasSerialAnomaly
+                        ? (serialAnomaly.severity === 'critical' ? '#fef2f2' : '#fffbeb')
+                        : '#ffffff';
 
                       // Serial details object for dossier modal
                       const serialDetails = {
@@ -6129,9 +6251,14 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                       return (
                         <tr
                           key={`ser-unit-${serialNumber}-${idx}`}
-                          style={{ borderBottom: '1px solid #f1f5f9', backgroundColor: '#ffffff', transition: 'background-color 0.12s ease' }}
+                          style={{
+                            borderBottom: '1px solid #f1f5f9',
+                            borderLeft: hasSerialAnomaly ? `4px solid ${serialAnomaly.severity === 'critical' ? '#dc2626' : '#f59e0b'}` : undefined,
+                            backgroundColor: rowDefaultBg,
+                            transition: 'background-color 0.12s ease'
+                          }}
                           onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = rowDefaultBg; }}
                         >
                           {/* Row # */}
                           <td style={{ padding: '12px 14px', textAlign: 'center', fontSize: '11px', color: '#94a3b8', fontWeight: 600 }}>
@@ -6242,32 +6369,70 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
                           {/* Serial Number */}
                           <td style={{ padding: '12px 14px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <span
-                                onClick={() => setInspectedSerialDetails(serialDetails)}
-                                style={{
-                                  fontFamily: 'var(--font-sans)',
-                                  fontWeight: 700,
-                                  fontSize: '12px',
-                                  color: '#0f172a',
-                                  background: '#f8fafc',
-                                  padding: '2px 6px',
-                                  borderRadius: '4px',
-                                  border: '1px solid #e2e8f0',
-                                  cursor: 'pointer'
-                                }}
-                                title="Click to view Serial Number Intelligence Dossier"
-                              >
-                                {serialNumber}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopySerial(serialNumber)}
-                                style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: isCopiedSn ? '#15803d' : '#94a3b8' }}
-                                title="Copy serial number"
-                              >
-                                {isCopiedSn ? <Check size={12} color="#15803d" /> : <Copy size={11} />}
-                              </button>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span
+                                  onClick={() => setInspectedSerialDetails(serialDetails)}
+                                  style={{
+                                    fontFamily: 'var(--font-sans)',
+                                    fontWeight: hasSerialAnomaly ? 800 : 700,
+                                    fontSize: '12px',
+                                    color: hasSerialAnomaly
+                                      ? (serialAnomaly.severity === 'critical' ? '#991b1b' : '#92400e')
+                                      : '#0f172a',
+                                    background: hasSerialAnomaly
+                                      ? (serialAnomaly.severity === 'critical' ? '#fee2e2' : '#fef3c7')
+                                      : '#f8fafc',
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    border: hasSerialAnomaly
+                                      ? `1.5px solid ${serialAnomaly.severity === 'critical' ? '#f87171' : '#f59e0b'}`
+                                      : '1px solid #e2e8f0',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px'
+                                  }}
+                                  title={
+                                    hasSerialAnomaly
+                                      ? `SERIAL DISCREPANCY (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
+                                      : 'Click to view Serial Number Intelligence Dossier'
+                                  }
+                                >
+                                  {hasSerialAnomaly && (
+                                    <AlertTriangle size={12} color={serialAnomaly.severity === 'critical' ? '#dc2626' : '#d97706'} />
+                                  )}
+                                  <span>{serialNumber}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopySerial(serialNumber)}
+                                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: isCopiedSn ? '#15803d' : '#94a3b8' }}
+                                  title="Copy serial number"
+                                >
+                                  {isCopiedSn ? <Check size={12} color="#15803d" /> : <Copy size={11} />}
+                                </button>
+                              </div>
+                              {hasSerialAnomaly && (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '2px 7px',
+                                    borderRadius: '999px',
+                                    fontSize: '10px',
+                                    fontWeight: 800,
+                                    background: serialAnomaly.severity === 'critical' ? '#dc2626' : '#d97706',
+                                    color: '#ffffff',
+                                    letterSpacing: '0.02em'
+                                  }}
+                                  title={`${serialAnomaly.reason} ${serialAnomaly.recommendation}`}
+                                >
+                                  <ShieldAlert size={10} />
+                                  <span>{serialAnomaly.label}</span>
+                                </span>
+                              )}
                             </div>
                           </td>
 

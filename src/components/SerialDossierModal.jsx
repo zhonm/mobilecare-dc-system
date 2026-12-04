@@ -11,10 +11,13 @@ import {
   CheckCircle2,
   Clock,
   ShieldCheck,
+  ShieldAlert,
+  AlertTriangle,
   Barcode,
   History
 } from 'lucide-react';
 import MovementHistoryModal from './MovementHistoryModal.jsx';
+import { analyzeSerialAnomaly } from '../utils/serialAnomalyDetector.js';
 
 export default function SerialDossierModal({
   serialDetails,
@@ -48,6 +51,7 @@ export default function SerialDossierModal({
   };
 
   const currentBadgeStyle = badgeStyles[serialDetails.statusBadgeType] || badgeStyles.dc;
+  const serialAnomaly = analyzeSerialAnomaly(serialDetails.serialNumber);
 
   return (
     <div
@@ -83,14 +87,21 @@ export default function SerialDossierModal({
               <div style={{ padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', ...currentBadgeStyle }}>
                 {serialDetails.statusBadgeLabel}
               </div>
-              <span className="badge" style={{ fontSize: '11px', background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' }}>
-                <ShieldCheck size={12} style={{ display: 'inline', marginRight: '3px', verticalAlign: 'text-bottom' }} color="#0284c7" />
-                Apple Genuine Part
-              </span>
+              {serialAnomaly.isAnomaly ? (
+                <span className="badge" style={{ fontSize: '11px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5', fontWeight: 800 }}>
+                  <ShieldAlert size={12} style={{ display: 'inline', marginRight: '3px', verticalAlign: 'text-bottom' }} color="#dc2626" />
+                  Serial Discrepancy: {serialAnomaly.label}
+                </span>
+              ) : (
+                <span className="badge" style={{ fontSize: '11px', background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' }}>
+                  <ShieldCheck size={12} style={{ display: 'inline', marginRight: '3px', verticalAlign: 'text-bottom' }} color="#0284c7" />
+                  Apple Genuine Part
+                </span>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)' }}>
+              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: serialAnomaly.isAnomaly ? '#991b1b' : '#0f172a', fontFamily: 'var(--font-sans)', wordBreak: 'break-all' }}>
                 {serialDetails.serialNumber}
               </h2>
               <button
@@ -139,6 +150,38 @@ export default function SerialDossierModal({
             <X size={18} />
           </button>
         </div>
+
+        {/* Serial Number Integrity Discrepancy Alert */}
+        {serialAnomaly.isAnomaly && (
+          <div
+            style={{
+              background: serialAnomaly.severity === 'critical' ? '#fef2f2' : '#fffbeb',
+              border: `1.5px solid ${serialAnomaly.severity === 'critical' ? '#fca5a5' : '#fcd34d'}`,
+              borderLeft: `5px solid ${serialAnomaly.severity === 'critical' ? '#dc2626' : '#d97706'}`,
+              borderRadius: '10px',
+              padding: '14px 16px',
+              marginBottom: '18px',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '12px'
+            }}
+          >
+            <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: serialAnomaly.severity === 'critical' ? '#fee2e2' : '#fef3c7', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+              <AlertTriangle size={17} color={serialAnomaly.severity === 'critical' ? '#dc2626' : '#d97706'} />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 800, color: serialAnomaly.severity === 'critical' ? '#991b1b' : '#92400e', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                Serial Integrity Alert — {serialAnomaly.label}
+              </div>
+              <div style={{ fontSize: '12.5px', color: serialAnomaly.severity === 'critical' ? '#7f1d1d' : '#78350f', lineHeight: 1.45 }}>
+                {serialAnomaly.reason}
+              </div>
+              <div style={{ fontSize: '12px', color: '#475569', fontWeight: 600, marginTop: '2px' }}>
+                Recommended Action: {serialAnomaly.recommendation}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Stock Ownership & Movement History Card */}
         <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', padding: '14px', marginBottom: '18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
