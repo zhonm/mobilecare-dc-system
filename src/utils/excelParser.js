@@ -5547,15 +5547,15 @@ export async function exportSiteTransfersFifoAuditToExcel({
     { width: 14 }, { width: 18 }, { width: 28 }, { width: 26 }, { width: 18 }, { width: 16 }
   ];
 
-  // ── Sheet 5: Cross-Site Usage Discrepancies ─────────────────────────────────
+  // ── Sheet 5: Cross-Site Usage Mismatches ───────────────────────────────────
   const crossSiteList = records.filter(r => r.is_cross_site_discrepancy);
-  const ws5 = workbook.addWorksheet('Cross-Site Discrepancies', {
+  const ws5 = workbook.addWorksheet('Cross-Site Mismatches', {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
   });
 
   ws5.mergeCells('A1:H1');
   const t5 = ws5.getCell('A1');
-  t5.value = `MOBILE CARE SERVICES PHILS. INC. — Cross-Site Consumption Discrepancies (${crossSiteList.length.toLocaleString()} Records)`;
+  t5.value = `MOBILE CARE SERVICES PHILS. INC. — Cross-Site Consumption Mismatches (${crossSiteList.length.toLocaleString()} Records)`;
   t5.font = { name: 'Arial', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
   t5.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7C3AED' } };
   t5.alignment = { horizontal: 'center', vertical: 'middle' };

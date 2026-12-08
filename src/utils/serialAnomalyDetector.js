@@ -343,13 +343,13 @@ export function summarizeSerialAnomalies(items = []) {
 }
 
 /**
- * Generates rows for CSV / Excel export of flagged serial discrepancies.
+ * Generates rows for CSV / Excel export of flagged unusual serials.
  */
-function buildDiscrepancyExportRows(flaggedItems = []) {
+function buildAnomalyExportRows(flaggedItems = []) {
   return flaggedItems.map(({ item, anomaly }, idx) => ({
     '#': idx + 1,
     'Severity': anomaly.severity === 'critical' ? 'CRITICAL' : 'WARNING',
-    'Discrepancy Type': anomaly.label || anomaly.code || 'Unusual Serial',
+    'Alert Type': anomaly.label || anomaly.code || 'Unusual Serial',
     'Site Code': item.cleanSiteCode || item.siteCode || item.site_code || 'UNKNOWN',
     'Site Name': item.siteName || item.site_name || '',
     'Part Number': item.partNumber || item.part_number || '',
@@ -364,10 +364,10 @@ function buildDiscrepancyExportRows(flaggedItems = []) {
 }
 
 /**
- * Exports flagged serial discrepancies to a downloadable CSV file.
+ * Exports flagged unusual serials to a downloadable CSV file.
  */
 export function exportSerialAnomaliesToCsv(flaggedItems = []) {
-  const rows = buildDiscrepancyExportRows(flaggedItems);
+  const rows = buildAnomalyExportRows(flaggedItems);
   if (rows.length === 0) return false;
 
   const headers = Object.keys(rows[0]);
@@ -389,7 +389,7 @@ export function exportSerialAnomaliesToCsv(flaggedItems = []) {
   const a = document.createElement('a');
   const dateStamp = new Date().toISOString().split('T')[0];
   a.href = url;
-  a.download = `DC_Serial_Discrepancy_Audit_${dateStamp}.csv`;
+  a.download = `DC_Unusual_Serials_Audit_${dateStamp}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -398,10 +398,10 @@ export function exportSerialAnomaliesToCsv(flaggedItems = []) {
 }
 
 /**
- * Exports flagged serial discrepancies to a formatted Excel (.xlsx) workbook.
+ * Exports flagged unusual serials to a formatted Excel (.xlsx) workbook.
  */
 export function exportSerialAnomaliesToExcel(flaggedItems = []) {
-  const rows = buildDiscrepancyExportRows(flaggedItems);
+  const rows = buildAnomalyExportRows(flaggedItems);
   if (rows.length === 0) return false;
 
   const wb = XLSX.utils.book_new();
@@ -421,9 +421,9 @@ export function exportSerialAnomaliesToExcel(flaggedItems = []) {
     { wch: 52 },
     { wch: 52 }
   ];
-  XLSX.utils.book_append_sheet(wb, ws, 'Serial Discrepancies');
+  XLSX.utils.book_append_sheet(wb, ws, 'Unusual Serials');
 
   const dateStamp = new Date().toISOString().split('T')[0];
-  XLSX.writeFile(wb, `DC_Serial_Discrepancy_Audit_${dateStamp}.xlsx`);
+  XLSX.writeFile(wb, `DC_Unusual_Serials_Audit_${dateStamp}.xlsx`);
   return true;
 }

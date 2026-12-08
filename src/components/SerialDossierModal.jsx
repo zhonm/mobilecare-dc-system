@@ -90,7 +90,7 @@ export default function SerialDossierModal({
               {serialAnomaly.isAnomaly ? (
                 <span className="badge" style={{ fontSize: '11px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5', fontWeight: 800 }}>
                   <ShieldAlert size={12} style={{ display: 'inline', marginRight: '3px', verticalAlign: 'text-bottom' }} color="#dc2626" />
-                  Serial Discrepancy: {serialAnomaly.label}
+                  Unusual Serial: {serialAnomaly.label}
                 </span>
               ) : (
                 <span className="badge" style={{ fontSize: '11px', background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' }}>

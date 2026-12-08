@@ -2909,7 +2909,7 @@ export default function SiteTransfersFifoReport() {
             <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#7c3aed' }}>
-                  Cross-Site Consumption Discrepancies (&quot;Transferred to ...&quot;)
+                  Cross-Site Consumption Mismatches (&quot;Transferred to ...&quot;)
                 </h3>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: '#64748b' }}>
                   Replicates <code>&apos;KGB Used Serials&apos;!D2</code> formula: <code>IF((cc &lt;&gt; &quot;&quot;) * ISERROR(SEARCH(standard_j, cc)), &quot;Transferred to &quot; &amp; cc, cc)</code>.
@@ -2946,7 +2946,7 @@ export default function SiteTransfersFifoReport() {
                     <tr>
                       <td colSpan={8} style={{ textAlign: 'center', padding: '40px', color: '#15803d' }}>
                         <CheckCircle2 size={28} color="#15803d" style={{ margin: '0 auto 8px' }} />
-                        <div style={{ fontWeight: 700 }}>Zero Cross-Site Discrepancies Found</div>
+                        <div style={{ fontWeight: 700 }}>Zero Cross-Site Mismatches Found</div>
                       </td>
                     </tr>
                   ) : (

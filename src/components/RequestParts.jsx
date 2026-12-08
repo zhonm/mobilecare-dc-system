@@ -2761,8 +2761,8 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
             onClick: () => handleTabChange('usage_history')
           },
           ...(branchSerialAnomalySummary.totalFlagged > 0 ? [{
-            id: 'stock-serial-discrepancies',
-            label: 'Serial Discrepancies',
+            id: 'stock-unusual-serials',
+            label: 'Unusual Serials',
             value: branchSerialAnomalySummary.totalFlagged.toLocaleString(),
             badge: 'ACTION REQUIRED',
             badgeBg: '#fecaca',
@@ -6087,7 +6087,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                         }}
                       >
                         <option value="ALL">All Serials</option>
-                        <option value="ANOMALY_ONLY">Flagged Discrepancies ({branchSerialAnomalySummary.totalFlagged})</option>
+                        <option value="ANOMALY_ONLY">Unusual Serials ({branchSerialAnomalySummary.totalFlagged})</option>
                         <option value="VALID_ONLY">Valid Serials Only</option>
                       </select>
                     </div>
@@ -6395,7 +6395,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                                   }}
                                   title={
                                     hasSerialAnomaly
-                                      ? `SERIAL DISCREPANCY (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
+                                      ? `UNUSUAL SERIAL (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
                                       : 'Click to view Serial Number Intelligence Dossier'
                                   }
                                 >

@@ -2297,7 +2297,7 @@ export default function FixablyInventoryDashboard({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '11px', fontWeight: 700, color: displayMetrics.serialAnomalyCount > 0 ? '#b91c1c' : '#15803d', textTransform: 'uppercase', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>
-                Serial Discrepancies
+                Unusual Serials
               </span>
               <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: displayMetrics.serialAnomalyCount > 0 ? '#fee2e2' : '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                 <ShieldAlert size={16} color={displayMetrics.serialAnomalyCount > 0 ? '#dc2626' : '#16a34a'} />
@@ -2698,7 +2698,7 @@ export default function FixablyInventoryDashboard({
                   onChange={(e) => setSerialAnomalyFilter(e.target.value)}
                 >
                   <option value="ALL">All Serials</option>
-                  <option value="ANOMALY_ONLY">Flagged Discrepancies ({serialAnomalySummary.totalFlagged})</option>
+                  <option value="ANOMALY_ONLY">Unusual Serials ({serialAnomalySummary.totalFlagged})</option>
                   <option value="VALID_ONLY">Valid Serials Only</option>
                 </select>
               </div>
@@ -2906,7 +2906,7 @@ export default function FixablyInventoryDashboard({
                                   }}
                                   title={
                                     hasSerialAnomaly
-                                      ? `SERIAL DISCREPANCY (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
+                                      ? `UNUSUAL SERIAL (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
                                       : 'Click to inspect full Serial Dossier & Ownership History'
                                   }
                                 >
@@ -4928,7 +4928,7 @@ export default function FixablyInventoryDashboard({
                               alignItems: 'center',
                               gap: '3px'
                             }}
-                            title={`${siteAnomCount} unusual serial discrepancy${siteAnomCount === 1 ? '' : 'ies'} detected at ${site.siteCode}`}
+                            title={`${siteAnomCount} unusual serial${siteAnomCount === 1 ? '' : 's'} detected at ${site.siteCode}`}
                           >
                             <AlertTriangle size={9} />
                             {siteAnomCount}
@@ -5020,7 +5020,7 @@ export default function FixablyInventoryDashboard({
                           title="Click to inspect unusual serial numbers flagged at this branch"
                         >
                           <ShieldAlert size={12} color="#dc2626" />
-                          <span>{siteAnomCount} Serial Discrepanc{siteAnomCount === 1 ? 'y' : 'ies'}</span>
+                          <span>{siteAnomCount} Unusual Serial{siteAnomCount === 1 ? '' : 's'}</span>
                         </button>
                       );
                     })()}
@@ -5591,7 +5591,7 @@ export default function FixablyInventoryDashboard({
                             }}
                           >
                             <AlertTriangle size={13} color={segmentedTab === 'serial_anomalies' || siteAnomCount > 0 ? '#dc2626' : '#94a3b8'} />
-                            <span>Serial Discrepancies</span>
+                            <span>Unusual Serials</span>
                             <span
                               style={{
                                 background: siteAnomCount > 0 ? '#dc2626' : '#e2e8f0',
@@ -6142,7 +6142,7 @@ export default function FixablyInventoryDashboard({
                       return (
                         <div style={{ padding: '44px 20px', textAlign: 'center', color: '#64748b' }}>
                           <CheckCircle2 size={36} color="#16a34a" style={{ marginBottom: '8px' }} />
-                          <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>No Serial Number Discrepancies</div>
+                          <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>No Unusual Serial Numbers</div>
                           <div style={{ fontSize: '12.5px', marginTop: '4px' }}>
                             All serialized inventory units at {currentSiteData.siteCode} pass Apple serial format validation.
                           </div>
@@ -6163,7 +6163,7 @@ export default function FixablyInventoryDashboard({
                             type="button"
                             onClick={() => {
                               exportSerialAnomaliesToExcel(filteredFlagged);
-                              showToast?.(`Exported ${filteredFlagged.length} serial discrepancies for ${currentSiteData.siteCode}`, 'success');
+                              showToast?.(`Exported ${filteredFlagged.length} unusual serials for ${currentSiteData.siteCode}`, 'success');
                             }}
                             style={{
                               padding: '6px 12px',
@@ -6180,7 +6180,7 @@ export default function FixablyInventoryDashboard({
                             }}
                           >
                             <FileSpreadsheet size={13} />
-                            <span>Export Branch Discrepancies (.xlsx)</span>
+                            <span>Export Unusual Serials (.xlsx)</span>
                           </button>
                         </div>
                         <div className="table-container" style={{ overflowX: 'auto', maxHeight: '550px' }}>
@@ -6191,7 +6191,7 @@ export default function FixablyInventoryDashboard({
                                 <th style={{ minWidth: '130px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Part Number</th>
                                 <th style={{ minWidth: '200px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Description</th>
                                 <th style={{ minWidth: '220px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Flagged Serial</th>
-                                <th style={{ minWidth: '180px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Discrepancy Type</th>
+                                <th style={{ minWidth: '180px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Alert Type</th>
                                 <th style={{ minWidth: '260px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Issue &amp; Recommended Action</th>
                                 <th style={{ width: '120px', padding: '11px 12px', fontSize: '11px', fontWeight: 800, background: '#0f172a', color: '#ffffff', textTransform: 'uppercase', position: 'sticky', top: 0, zIndex: 10 }}>Last Received</th>
                               </tr>

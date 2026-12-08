@@ -2387,7 +2387,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                 <div className="ct-panel-header">
                   <div>
                     <h3 className="ct-panel-title">Consumables Stock ({consumableRows.length})</h3>
-                    <p className="ct-panel-desc">Track pack &amp; individual piece quantities — deduct usage per piece/pack or adjust stock discrepancies</p>
+                    <p className="ct-panel-desc">Track pack &amp; individual piece quantities — deduct usage per piece/pack or adjust stock variances</p>
                   </div>
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                     {!lockedSiteCode && (
@@ -2694,7 +2694,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                   <div className="ct-empty-state" style={{ margin: '16px' }}>
                     <ClipboardList size={26} color="#94a3b8" />
                     <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#334155' }}>No usage or adjustment logs yet</div>
-                    <div style={{ fontSize: '12px' }}>All consumable deductions and discrepancy adjustments will be logged here automatically.</div>
+                    <div style={{ fontSize: '12px' }}>All consumable deductions and variance adjustments will be logged here automatically.</div>
                   </div>
                 ) : (
                   <div className="table-container" style={{ overflowX: 'auto', maxHeight: '420px', overflowY: 'auto' }}>
@@ -4599,7 +4599,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                     <option value="Physical Cycle Count">Physical Cycle Count</option>
                     <option value="Damaged / Expired Stock">Damaged / Expired Stock</option>
                     <option value="Initial Pack-to-Piece Conversion">Initial Pack-to-Piece Conversion</option>
-                    <option value="Transfer / Receiving Discrepancy">Transfer / Receiving Discrepancy</option>
+                    <option value="Transfer / Receiving Variance">Transfer / Receiving Variance</option>
                     <option value="Other">Other</option>
                   </select>
                 </div>

@@ -647,7 +647,7 @@ export default function PmgDashboard() {
             }}
           >
             <div className="pmg-kpi-top">
-              <span className="pmg-kpi-label" style={{ color: '#b91c1c' }}>Serial Discrepancies</span>
+              <span className="pmg-kpi-label" style={{ color: '#b91c1c' }}>Unusual Serials</span>
               <div className="pmg-kpi-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
                 <ShieldAlert size={16} />
               </div>

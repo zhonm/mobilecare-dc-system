@@ -649,7 +649,7 @@ export default function SupervisorDashboard() {
             }}
           >
             <div className="sup-kpi-head">
-              <span style={{ color: '#b91c1c' }}>Serial Discrepancies</span>
+              <span style={{ color: '#b91c1c' }}>Unusual Serials</span>
               <div className="sup-kpi-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
                 <ShieldAlert size={16} />
               </div>

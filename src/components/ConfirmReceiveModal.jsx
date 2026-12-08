@@ -384,7 +384,7 @@ export default function ConfirmReceiveModal({
                   >
                     <option value="Good Condition (All parts intact & verified)">Good Condition (All parts intact &amp; verified)</option>
                     <option value="Minor box wear, all parts complete">Minor box wear, all parts complete</option>
-                    <option value="Discrepancy / damage noted for inspection">Discrepancy / damage noted for inspection</option>
+                    <option value="Variance / damage noted for inspection">Variance / damage noted for inspection</option>
                   </select>
                 </div>
               </div>
