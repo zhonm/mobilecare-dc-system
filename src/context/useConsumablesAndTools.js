@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '../supabase/client.js';
 import dbStorage from '../utils/dbStorage.js';
+import { getDefaultRolePosition } from '../constants/roles.js';
 import {
   importPriorityPartsFromCsv,
   mergePriorityCatalogAndOrders
@@ -86,7 +87,8 @@ export function useConsumablesAndTools({
     return {
       id: activeUser?.id || null,
       name: activeUser?.fullName || activeUser?.email || 'Warehouse Specialist',
-      email: activeUser?.email || null
+      email: activeUser?.email || null,
+      rolePosition: activeUser?.rolePosition || (activeUser?.role ? getDefaultRolePosition(activeUser.role) : '')
     };
   }, [currentUser, getCurrentUser]);
 
@@ -1289,7 +1291,8 @@ export function useConsumablesAndTools({
       existingShipments: ctShipments,
       ...params,
       actorName: actor.name,
-      actorId: actor.id
+      actorId: actor.id,
+      actorRolePosition: actor.rolePosition
     });
     if (!res.ok) {
       showToast?.(res.message, 'error');

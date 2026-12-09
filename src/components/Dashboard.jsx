@@ -100,6 +100,7 @@ export default function Dashboard() {
     sites = [],
     categories = [],
     currentUser,
+    usersList = [],
     activePeriod,
     setActivePeriod,
     setActiveTab,
@@ -170,6 +171,8 @@ export default function Dashboard() {
       pickupByName: resolvedRider,
       allShipments: shipments,
       parts: parts,
+      usersList: usersList,
+      currentUser: currentUser,
       ...customOptions,
       includeDeclarationForm: includeDeclaration
     };

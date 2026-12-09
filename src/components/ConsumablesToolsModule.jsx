@@ -70,6 +70,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
     ctPdfImports = [],
     sites = [],
     currentUser,
+    usersList = [],
     canEdit,
     showToast,
     addCtOrder,
@@ -1412,7 +1413,9 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
         (async () => {
           try {
             const pdfBytes = await generateConsumablesToolsPackingListPdfBytes(res.shipment, {
-              toAddress: getSiteAddressForPdf(res.shipment.to_site_code)
+              toAddress: getSiteAddressForPdf(res.shipment.to_site_code),
+              usersList,
+              currentUser
             });
             if (pdfBytes) {
               const driveRes = await uploadCtPackingListToDrive({
@@ -3957,7 +3960,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        onClick={() => printConsumablesToolsPackingListDirect(shp, { toAddress: getSiteAddressForPdf(shp.to_site_code) })}
+                        onClick={() => printConsumablesToolsPackingListDirect(shp, { toAddress: getSiteAddressForPdf(shp.to_site_code), usersList, currentUser })}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                       >
                         <Printer size={13} />
@@ -4272,7 +4275,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
-                                  onClick={() => printConsumablesToolsPackingListDirect(shp, { toAddress: getSiteAddressForPdf(shp.to_site_code) })}
+                                  onClick={() => printConsumablesToolsPackingListDirect(shp, { toAddress: getSiteAddressForPdf(shp.to_site_code), usersList, currentUser })}
                                   style={{ padding: '3px 8px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                 >
                                   <Printer size={12} />
@@ -5073,7 +5076,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => printConsumablesToolsPackingListDirect(detailsShipment, { toAddress: getSiteAddressForPdf(detailsShipment.to_site_code) })}
+                  onClick={() => printConsumablesToolsPackingListDirect(detailsShipment, { toAddress: getSiteAddressForPdf(detailsShipment.to_site_code), usersList, currentUser })}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                 >
                   <Printer size={13} />
@@ -5108,7 +5111,9 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                 onClick={() => {
                   generateConsumablesToolsPackingListPDF(downloadChoiceShipment, {
                     toAddress: getSiteAddressForPdf(downloadChoiceShipment.to_site_code),
-                    includeDeclarationForm: false
+                    includeDeclarationForm: false,
+                    usersList,
+                    currentUser
                   });
                   setDownloadChoiceShipment(null);
                 }}
@@ -5136,7 +5141,9 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                 onClick={() => {
                   generateConsumablesToolsPackingListPDF(downloadChoiceShipment, {
                     toAddress: getSiteAddressForPdf(downloadChoiceShipment.to_site_code),
-                    includeDeclarationForm: true
+                    includeDeclarationForm: true,
+                    usersList,
+                    currentUser
                   });
                   setDownloadChoiceShipment(null);
                 }}

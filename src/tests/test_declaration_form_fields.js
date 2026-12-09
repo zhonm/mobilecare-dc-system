@@ -1,6 +1,6 @@
 import assert from 'assert';
 import * as jspdfModule from 'jspdf';
-import { generatePackingListPDF } from '../utils/pdfGenerator.js';
+import { generatePackingListPDF, formatDeclarationRoleLabel, resolveDeclarationRoleLabel, resolveDeclarationCreatorName } from '../utils/pdfGenerator.js';
 
 console.log('====================================================');
 console.log('TEST SUITE: Declaration Form Field Verification (No N/A, Blank Pickup Date)');
@@ -89,6 +89,65 @@ try {
   assert.strictEqual(guardEntry.y, 214, 'Guard on duty name must be positioned at y=214 (bottomY + 16)');
   assert.strictEqual(supEntry.y, guardEntry.y, 'MDC Supervisor name and Guard on Duty name must be vertically aligned');
   console.log('  ✓ PASS: MDC Supervisor name is aligned with Guard on Duty in the top section (y=214)');
+
+  // Test 4: Dynamic creator role designation on Page 2 Declaration Form
+  assert.strictEqual(
+    formatDeclarationRoleLabel('Parts Management Specialist'),
+    'MDC - PARTS MANAGEMENT SPECIALIST'
+  );
+  assert.strictEqual(
+    formatDeclarationRoleLabel('MDC - Inventory Planner'),
+    'MDC - INVENTORY PLANNER'
+  );
+  assert.strictEqual(
+    resolveDeclarationRoleLabel({ prepared_by_name: 'Zhon Manaois' }),
+    'MDC - PARTS MANAGEMENT SPECIALIST'
+  );
+  assert.strictEqual(
+    resolveDeclarationRoleLabel({ prepared_by_name: 'Joshua Juvida' }),
+    'MDC - INVENTORY PLANNER'
+  );
+  assert.strictEqual(
+    resolveDeclarationRoleLabel(
+      { prepared_by_name: 'Maria Santos' },
+      { usersList: [{ id: 'u-custom', fullName: 'Maria Santos', rolePosition: 'Distribution Operations Lead' }] }
+    ),
+    'MDC - DISTRIBUTION OPERATIONS LEAD'
+  );
+  assert.strictEqual(
+    resolveDeclarationRoleLabel({}),
+    'MDC - SUPERVISOR'
+  );
+
+  capturedTexts = [];
+  generatePackingListPDF(
+    {
+      ...mockShipmentWithTracking,
+      prepared_by_name: 'Zhon Manaois',
+      prepared_by_role_position: 'Parts Management Specialist'
+    },
+    mockItems,
+    mockSite
+  );
+  const pmsTexts = capturedTexts.map(t => t.text);
+  assert(
+    pmsTexts.includes('MDC - PARTS MANAGEMENT SPECIALIST'),
+    'Declaration Form must dynamically render MDC - PARTS MANAGEMENT SPECIALIST for Parts Management Specialist creator'
+  );
+  assert(
+    !pmsTexts.includes('MDC - SUPERVISOR'),
+    'Declaration Form must not render static MDC - SUPERVISOR when creator role is resolved'
+  );
+  const pmsPage2BottomTexts = capturedTexts.filter(t => t.y >= 198).map(t => t.text);
+  assert(
+    pmsPage2BottomTexts.includes('Zhon Manaois'),
+    'Declaration Form must dynamically render shipment creator name (Zhon Manaois) under their role designation'
+  );
+  assert.strictEqual(
+    resolveDeclarationCreatorName({ prepared_by_name: 'Zhon Manaois', verified_by_name: 'Anjo Alcazar' }),
+    'Zhon Manaois'
+  );
+  console.log('  ✓ PASS: Declaration Form dynamically displays shipment creator role and name (MDC - PARTS MANAGEMENT SPECIALIST / Zhon Manaois)');
 
 
 } finally {

@@ -7,6 +7,7 @@ import { queuedSavedRecordsUpsert } from '../utils/savedRecordsQueue';
 import { isShipmentArchived, fetchArchivedShipmentsFromCloud } from '../utils/archiveManager';
 import { getTodayDateString, isShipmentReceived, detectRecommendedShippingMode, formatCourierWithMode } from '../utils/shipmentHelpers';
 import { formatSiteOwner, normalizeSiteCode, recordBatchTransfers } from '../services/transferHistoryService';
+import { getDefaultRolePosition } from '../constants/roles';
 
 export function useShipments({
   currentUser,
@@ -675,6 +676,11 @@ export function useShipments({
     const resolvedPreparedBy = (shipmentData.prepared_by_name && shipmentData.prepared_by_name !== 'Warehouse Staff')
       ? shipmentData.prepared_by_name
       : (currentUser?.fullName || currentUser?.name || 'Zhon Manaois');
+    const existingShipment = isUpdate ? (shipments || []).find(s => s.id === shipmentData.id) : null;
+    const resolvedPreparedByRolePosition =
+      shipmentData.prepared_by_role_position ||
+      existingShipment?.prepared_by_role_position ||
+      (!isUpdate ? (currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : '')) : '');
 
     const cleanShipmentDate = (shipmentData.status === 'pending_pickup' || shipmentData.status === 'draft')
       ? (shipmentData.shipment_date || '')
@@ -694,6 +700,7 @@ export function useShipments({
       invoice_ref: shipmentData.invoice_ref || generateNextInvoiceRef(shipments),
       status: shipmentData.status || 'pending_pickup',
       prepared_by_name: resolvedPreparedBy,
+      prepared_by_role_position: resolvedPreparedByRolePosition,
       saved_by_name: resolvedPreparedBy,
       pickup_by_name: shipmentData.pickup_by_name || shipmentData.courier_name || '',
       courier_name: shipmentData.courier_name || shipmentData.pickup_by_name || '',

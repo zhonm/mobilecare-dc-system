@@ -44,6 +44,7 @@ import { cleanSerialNumberInput, extractSerialNumber } from '../utils/serialTrac
 import { barcodeAudio } from '../utils/barcodeAudio';
 import mdcDcLogoNoBg from '../assets/mdc logo-noBG.png';
 import StatusChangeLoadingModal from './StatusChangeLoadingModal';
+import { getDefaultRolePosition } from '../constants/roles';
 import {
   hasBatteryItem,
   detectRecommendedShippingMode,
@@ -96,6 +97,7 @@ export default function ScanOutPacking() {
     batchAddScanOutUnits,
     clearShipmentDraftItems,
     currentUser,
+    usersList = [],
     showToast,
     autoRefreshData,
     isAutoRefreshing,
@@ -1684,6 +1686,7 @@ export default function ScanOutPacking() {
         declared_value: totalDeclaredValuePHP,
         status: 'pending_pickup',
         prepared_by_name: activeUserName,
+        prepared_by_role_position: currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : ''),
         saved_by_name: activeUserName,
         shipment_date: currentShipment.shipment_date || '',
         created_at: currentShipment.created_at || new Date().toISOString(),
@@ -1703,7 +1706,9 @@ export default function ScanOutPacking() {
           pickupDate: finalized.pickup_date || finalized.shipment_date,
           pickupByName: resolvedFinalizedRider,
           allShipments: shipments,
-          parts: parts
+          parts: parts,
+          usersList: usersList,
+          currentUser: currentUser
         });
         showToast(`Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) to Database with PDF downloaded!`, 'success');
       } catch (pdfErr) {
@@ -1720,7 +1725,9 @@ export default function ScanOutPacking() {
           pickupDate: finalized.pickup_date || finalized.shipment_date,
           pickupByName: resolvedFinalizedRider,
           allShipments: shipments,
-          parts: parts
+          parts: parts,
+          usersList: usersList,
+          currentUser: currentUser
         }).then(async (driveRes) => {
           if (driveRes?.success && driveRes?.webViewLink) {
             await saveShipment({
@@ -1786,7 +1793,9 @@ export default function ScanOutPacking() {
       pickupDate: targetShipment.pickup_date || targetShipment.shipment_date || shipmentObj.pickup_date || shipmentObj.shipment_date,
       pickupByName: resolvedRider,
       allShipments: shipments,
-      parts: parts
+      parts: parts,
+      usersList: usersList,
+      currentUser: currentUser
     };
 
     generatePackingListPDF(targetShipment, items || targetShipment.items || [], siteObj || {}, pdfOptions);
@@ -1897,7 +1906,9 @@ export default function ScanOutPacking() {
         pickupDate: updatedShipment.pickup_date,
         pickupByName: resolvedRider,
         allShipments: shipments,
-        parts: parts
+        parts: parts,
+        usersList: usersList,
+        currentUser: currentUser
       };
 
       generatePackingListPDF(updatedShipment, trackingModalState.items, trackingModalState.site, pdfOptions);

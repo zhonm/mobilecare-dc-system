@@ -7,8 +7,157 @@ import { formatAuditEntityDisplay } from './appContextHelpers.js';
 import { getShipmentCourierDisplay, getShipmentRiderName, healShipmentItem, resolveSiteBranchCode, calculateDeclaredValuePHP, getPackingListFileName, resolvePackingListSiteCode } from './shipmentHelpers.js';
 import { appendChartsSectionToPdf } from './pdfChartCapture.js';
 import { USD_TO_PHP_RATE } from '../constants/config.js';
+import { INITIAL_USERS, getDefaultRolePosition } from '../constants/roles.js';
 
 export { getPackingListFileName, resolvePackingListSiteCode };
+
+/**
+ * Formats a user's assigned role/position into the official Declaration Form header label.
+ * Example: "Parts Management Specialist" -> "MDC - PARTS MANAGEMENT SPECIALIST"
+ */
+export function formatDeclarationRoleLabel(rolePosition) {
+  const raw = String(rolePosition || '').trim().replace(/\s+/g, ' ');
+  if (!raw) return 'MDC - SUPERVISOR';
+  const stripped = raw.replace(/^MDC\s*-\s*/i, '').trim();
+  if (!stripped) return 'MDC - SUPERVISOR';
+  return `MDC - ${stripped.toUpperCase()}`;
+}
+
+/**
+ * Dynamically resolves the Declaration Form bottom-left role designation label
+ * based on the shipment creator's assigned role/position in the system.
+ */
+export function resolveDeclarationRoleLabel(shipment = {}, options = {}) {
+  const explicitRole =
+    options?.creatorRolePosition ||
+    options?.preparedByRolePosition ||
+    options?.creatorRole ||
+    '';
+  if (String(explicitRole).trim()) {
+    return formatDeclarationRoleLabel(explicitRole);
+  }
+
+  const storedRole =
+    shipment?.prepared_by_role_position ||
+    shipment?.prepared_by_role ||
+    shipment?.created_by_role_position ||
+    shipment?.created_by_role ||
+    '';
+  if (String(storedRole).trim()) {
+    return formatDeclarationRoleLabel(storedRole);
+  }
+
+  const candidateUsers = [
+    ...(Array.isArray(options?.usersList) ? options.usersList : []),
+    ...INITIAL_USERS
+  ];
+
+  const creatorId = String(
+    shipment?.prepared_by_id ||
+    shipment?.prepared_by ||
+    shipment?.created_by_id ||
+    shipment?.created_by ||
+    ''
+  ).trim().toLowerCase();
+
+  const creatorName = String(
+    shipment?.prepared_by_name ||
+    shipment?.saved_by_name ||
+    shipment?.created_by_name ||
+    ''
+  ).trim().toLowerCase();
+
+  if (creatorId || creatorName) {
+    const matchedUser = candidateUsers.find((u) => {
+      if (!u) return false;
+      const uId = String(u.id || '').trim().toLowerCase();
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      const uName = String(u.fullName || u.full_name || u.name || '').trim().toLowerCase();
+      if (creatorId && (uId === creatorId || uEmail === creatorId)) return true;
+      if (creatorName && (uName === creatorName || uEmail === creatorName)) return true;
+      return false;
+    });
+
+    if (matchedUser) {
+      const pos = matchedUser.rolePosition || matchedUser.role_position || (matchedUser.role ? getDefaultRolePosition(matchedUser.role) : '');
+      if (String(pos).trim()) {
+        return formatDeclarationRoleLabel(pos);
+      }
+    }
+  }
+
+  if (options?.currentUser) {
+    const cu = options.currentUser;
+    const cuId = String(cu.id || '').trim().toLowerCase();
+    const cuName = String(cu.fullName || cu.full_name || cu.name || '').trim().toLowerCase();
+    const cuEmail = String(cu.email || '').trim().toLowerCase();
+    const matchesCurrentUser =
+      (!creatorId && !creatorName) ||
+      (creatorId && (cuId === creatorId || cuEmail === creatorId)) ||
+      (creatorName && (cuName === creatorName || cuEmail === creatorName));
+
+    if (matchesCurrentUser) {
+      const pos = cu.rolePosition || cu.role_position || (cu.role ? getDefaultRolePosition(cu.role) : '');
+      if (String(pos).trim()) {
+        return formatDeclarationRoleLabel(pos);
+      }
+    }
+  }
+
+  return 'MDC - SUPERVISOR';
+}
+
+/**
+ * Dynamically resolves the Declaration Form bottom-left signatory name
+ * based on the shipment creator, falling back to supervisor/verified_by when absent.
+ */
+export function resolveDeclarationCreatorName(shipment = {}, options = {}) {
+  const explicitName = String(options?.creatorName || options?.preparedByName || '').trim();
+  if (explicitName && explicitName.toLowerCase() !== 'warehouse staff') {
+    return explicitName;
+  }
+
+  const storedCreatorName = String(
+    shipment?.prepared_by_name ||
+    shipment?.saved_by_name ||
+    shipment?.created_by_name ||
+    ''
+  ).trim();
+  if (storedCreatorName && storedCreatorName.toLowerCase() !== 'warehouse staff') {
+    return storedCreatorName;
+  }
+
+  const creatorId = String(
+    shipment?.prepared_by_id ||
+    shipment?.prepared_by ||
+    shipment?.created_by_id ||
+    shipment?.created_by ||
+    ''
+  ).trim().toLowerCase();
+
+  if (creatorId) {
+    const candidateUsers = [
+      ...(Array.isArray(options?.usersList) ? options.usersList : []),
+      ...INITIAL_USERS
+    ];
+    const matchedUser = candidateUsers.find((u) => {
+      if (!u) return false;
+      const uId = String(u.id || '').trim().toLowerCase();
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      return uId === creatorId || uEmail === creatorId;
+    });
+    const matchedName = String(matchedUser?.fullName || matchedUser?.full_name || matchedUser?.name || '').trim();
+    if (matchedName) return matchedName;
+  }
+
+  return String(
+    options?.supervisorName ||
+    shipment?.verified_by_name ||
+    options?.currentUser?.fullName ||
+    options?.currentUser?.name ||
+    'Anjo Alcazar'
+  ).trim();
+}
 
 const getPdfDoc = (options = {}) => {
   const Constructor = typeof jsPDF === 'function' ? jsPDF : (jsPDF.jsPDF || jsPDF.default);
@@ -563,18 +712,20 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
   // Bottom Section: Supervisor Signature & Verification (Evenly balanced at bottom)
   const bottomY = 198;
 
-  // 1. Left: MDC - SUPERVISOR
+  // 1. Left: Dynamic Shipment Creator Role Designation & Name (e.g. MDC - PARTS MANAGEMENT SPECIALIST / Zhon Manaois)
+  const declarationRoleLabel = resolveDeclarationRoleLabel(shipment, options);
+  const declarationCreatorName = resolveDeclarationCreatorName(shipment, options);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('MDC - SUPERVISOR', decLeftColX, bottomY);
+  doc.text(declarationRoleLabel, decLeftColX, bottomY, { maxWidth: decLeftColWidth });
 
-  // Supervisor Name (aligned with Guard on Duty field in the top section above the line)
-  if (supervisorName) {
+  // Shipment Creator Name (aligned with Guard on Duty field in the top section above the line)
+  if (declarationCreatorName) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(supervisorName, decLeftColX, bottomY + 16);
+    doc.text(declarationCreatorName, decLeftColX, bottomY + 16);
   }
 
   // Supervisor Underline for manual wet signature
@@ -3294,16 +3445,18 @@ export function buildConsumablesToolsPackingListDoc(shipment = {}, options = {})
     doc.setTextColor(15, 23, 42);
     doc.text('ID HERE', idBoxX + idBoxWidth / 2, f1Y - 4 + idBoxHeight / 2 + 2, { align: 'center' });
 
-    // Bottom Section: MDC - SUPERVISOR, GUARD ON DUTY, DATE PICKED UP
+    // Bottom Section: Dynamic Creator Role Designation & Name, GUARD ON DUTY, DATE PICKED UP
     const bottomY = 198;
+    const declarationRoleLabel = resolveDeclarationRoleLabel(shipment, options);
+    const declarationCreatorName = resolveDeclarationCreatorName(shipment, options);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text('MDC - SUPERVISOR', decLeftColX, bottomY);
-    if (verifiedByName) {
+    doc.text(declarationRoleLabel, decLeftColX, bottomY, { maxWidth: decLeftColWidth });
+    if (declarationCreatorName) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9.5);
-      doc.text(String(verifiedByName), decLeftColX, bottomY + 16);
+      doc.text(String(declarationCreatorName), decLeftColX, bottomY + 16);
     }
     doc.setDrawColor(100, 116, 139);
     doc.setLineWidth(0.35);

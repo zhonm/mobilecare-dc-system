@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import mobilecareNoBGLogo from '../assets/mobilecareNoBGLogo.png';
+import mdcDcLogoNoBg from '../assets/mdc logo-noBG.png';
+import { formatDeclarationRoleLabel } from '../utils/pdfGenerator';
+import { getDefaultRolePosition } from '../constants/roles';
 import { getCategoryForPart, isDefaultCategoryCode, normalizeCategoryCode } from '../utils/categoryFilter';
 import { formatTo12HourTime } from '../utils/dateUtils';
 import { resolveSafeRegion } from '../constants/config';
@@ -2720,23 +2722,6 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                 </h4>
 
                 <div className="form-group" style={{ marginBottom: '16px' }}>
-                  <label className="form-label font-bold" style={{ fontSize: '12.5px', fontWeight: 700, color: '#334155' }}>
-                    MDC Supervisor Name <span style={{ color: '#dc2626' }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="e.g. Anjo Alcazar"
-                    value={supervisorName}
-                    onChange={(e) => setSupervisorName(e.target.value)}
-                    style={{ height: '42px', fontSize: '14px', borderRadius: '8px' }}
-                  />
-                  <span style={{ fontSize: '12px', color: '#64748b', marginTop: '4px', display: 'block' }}>
-                    Default supervisor for all packing lists and declaration forms (Default: Anjo Alcazar).
-                  </span>
-                </div>
-
-                <div className="form-group" style={{ marginBottom: '16px' }}>
                   <label className="form-label" style={{ fontSize: '12.5px', fontWeight: 700, color: '#334155' }}>
                     Supervisor Position / Role Title
                   </label>
@@ -2804,86 +2789,91 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                 background: '#ffffff',
                 border: '1px solid #94a3b8',
                 borderRadius: '4px',
-                padding: '24px',
+                padding: '28px 44px 20px',
                 maxWidth: '720px',
                 margin: '0 auto',
-                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)'
+                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)',
+                fontFamily: 'Helvetica, Arial, sans-serif'
               }}
             >
-              {/* Header */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '28px' }}>
+              {/* Top Center: Prominent MDC Distribution Center Logo */}
+              <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', marginBottom: '28px' }}>
                 <img
-                  src={mobilecareNoBGLogo}
-                  alt="Mobile Care"
-                  style={{ height: '28px', width: 'auto', objectFit: 'contain' }}
+                  src={mdcDcLogoNoBg}
+                  alt="Mobile Care Distribution Center"
+                  style={{ width: '340px', maxWidth: '100%', height: 'auto', objectFit: 'contain', display: 'block' }}
                 />
-                <div style={{ fontSize: '12pt', fontWeight: 800, color: '#0f172a', letterSpacing: '0.02em' }}>
-                  BUSINESS DISTRIBUTION CENTER
-                </div>
               </div>
 
-              {/* Grid 2 Columns */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '24px', marginBottom: '40px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              {/* Grid 2 Columns (84mm left / 72mm right PDF ratio) */}
+              <div style={{ display: 'grid', gridTemplateColumns: '84fr 72fr', gap: '36px', marginBottom: '48px', alignItems: 'stretch' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '24px' }}>
                   <div>
-                    <div style={{ fontSize: '9pt', fontWeight: 800, color: '#0f172a', marginBottom: '3px' }}>TRANSFER TO (SITE)</div>
-                    <div style={{ fontSize: '10pt', fontWeight: 600, paddingBottom: '3px', borderBottom: '1px solid #64748b' }}>
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>TRANSFER TO (SITE)</div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, color: '#0f172a', paddingBottom: '4px', borderBottom: '1px solid #64748b' }}>
                       SERVICE HUB / BRANCH NAME
                     </div>
                   </div>
 
                   <div>
-                    <div style={{ fontSize: '9pt', fontWeight: 800, color: '#0f172a', marginBottom: '3px' }}>TYPE OF COURIER</div>
-                    <div style={{ fontSize: '10pt', fontWeight: 600, paddingBottom: '3px', borderBottom: '1px solid #64748b' }}>
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>TYPE OF COURIER</div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, color: '#0f172a', paddingBottom: '4px', borderBottom: '1px solid #64748b' }}>
                       LALAMOVE / LITE EXPRESS (AIR / LAND) / UTILITY
                     </div>
                   </div>
 
                   <div>
-                    <div style={{ fontSize: '9pt', fontWeight: 800, color: '#0f172a', marginBottom: '3px' }}>BOOKING ID / AIRWAY BILL:</div>
-                    <div style={{ fontSize: '10pt', fontWeight: 600, minHeight: '18px', paddingBottom: '3px', borderBottom: '1px solid #64748b' }}>
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>BOOKING ID / AIRWAY BILL:</div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, minHeight: '22px', paddingBottom: '4px', borderBottom: '1px solid #64748b' }}>
                     </div>
                   </div>
 
                   <div>
-                    <div style={{ fontSize: '9pt', fontWeight: 800, color: '#0f172a', marginBottom: '3px' }}>COURIER NAME AND SIGNATURE</div>
-                    <div style={{ fontSize: '10pt', fontWeight: 600, paddingBottom: '3px', borderBottom: '1px solid #64748b', color: '#64748b' }}>
-                      [Courier Rider Name & Physical Signature Line]
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>COURIER NAME AND SIGNATURE</div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, paddingBottom: '4px', borderBottom: '1px solid #64748b', color: '#94a3b8' }}>
+                      [Courier Rider Name &amp; Physical Signature Line]
                     </div>
                   </div>
                 </div>
 
                 {/* ID HERE Box */}
-                <div style={{ border: '2px solid #0f172a', height: '220px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f8fafc' }}>
-                  <div style={{ fontSize: '14pt', fontWeight: 800, color: '#0f172a', letterSpacing: '0.05em' }}>ID HERE</div>
+                <div style={{ border: '1.5px solid #0f172a', minHeight: '260px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#ffffff' }}>
+                  <div style={{ fontSize: '13pt', fontWeight: 700, color: '#0f172a', letterSpacing: '0.04em' }}>ID HERE</div>
                 </div>
               </div>
 
-              {/* Bottom Row */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '24px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Bottom Row: Supervisor Signature & Verification */}
+              <div style={{ display: 'grid', gridTemplateColumns: '84fr 72fr', gap: '36px', marginBottom: '44px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   <div>
-                    <div style={{ fontSize: '9.5pt', fontWeight: 800, color: '#0f172a', marginBottom: '2px' }}>MDC - SUPERVISOR</div>
-                    <div style={{ fontSize: '9.5pt', minHeight: '18px', paddingBottom: '2px', borderBottom: '1px solid #64748b', color: '#0f172a' }}>
-                      {supervisorName || 'Anjo Alcazar'}
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '22px' }}>
+                      {formatDeclarationRoleLabel(currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : ''))}
+                    </div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, minHeight: '18px', paddingBottom: '6px', borderBottom: '1px solid #64748b', color: '#0f172a' }}>
+                      {currentUser?.fullName || currentUser?.name || supervisorName || 'Anjo Alcazar'}
                     </div>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
                   <div>
-                    <div style={{ fontSize: '9.5pt', fontWeight: 800, color: '#0f172a', marginBottom: '2px' }}>GUARD ON DUTY:</div>
-                    <div style={{ fontSize: '9.5pt', minHeight: '18px', paddingBottom: '2px', borderBottom: '1px solid #64748b', color: '#64748b' }}>
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '22px' }}>GUARD ON DUTY:</div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, minHeight: '18px', paddingBottom: '6px', borderBottom: '1px solid #64748b', color: guardOnDutyDefault ? '#0f172a' : '#94a3b8' }}>
                       {guardOnDutyDefault || '[Guard on duty signature]'}
                     </div>
                   </div>
 
                   <div>
-                    <div style={{ fontSize: '9.5pt', fontWeight: 800, color: '#0f172a', marginBottom: '2px' }}>DATE PICKED UP:</div>
-                    <div style={{ fontSize: '9.5pt', minHeight: '18px', paddingBottom: '2px', borderBottom: '1px solid #64748b' }}>
+                    <div style={{ fontSize: '8.5pt', fontWeight: 700, color: '#0f172a', marginBottom: '22px' }}>DATE PICKED UP:</div>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 400, minHeight: '18px', paddingBottom: '6px', borderBottom: '1px solid #64748b' }}>
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Page 2 Footer (Confidentiality Notice Only; Pagination Omitted) */}
+              <div style={{ fontSize: '7.5pt', fontWeight: 400, color: '#64748b', paddingTop: '8px' }}>
+                CONFIDENTIAL — MOBILE CARE SERVICES PHILS. INC. (DISTRIBUTION CENTER)
               </div>
             </div>
           </div>

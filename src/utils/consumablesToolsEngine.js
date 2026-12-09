@@ -2087,6 +2087,7 @@ export function createConsumablesToolsShipment({
   lineRequests = [],
   actorName = 'DC Staff',
   actorId = null,
+  actorRolePosition = '',
   status = 'shipped',
   timestamp = new Date().toISOString()
 }) {
@@ -2255,6 +2256,7 @@ export function createConsumablesToolsShipment({
     status,
     prepared_by: actorId,
     prepared_by_name: actorName,
+    prepared_by_role_position: actorRolePosition || '',
     received_by_name: null,
     received_at: null,
     notes: notes || '',

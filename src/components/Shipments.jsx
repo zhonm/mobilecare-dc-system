@@ -73,6 +73,7 @@ export default function Shipments() {
     updatePartsRequestStatus,
     showToast,
     currentUser,
+    usersList = [],
     canUserDeleteRecord,
     supervisorSettings,
     inventoryUnits,
@@ -324,6 +325,8 @@ export default function Shipments() {
       pickupByName: resolvedRider,
       allShipments: shipments,
       parts: parts,
+      usersList: usersList,
+      currentUser: currentUser,
       ...customOptions,
       includeDeclarationForm: includeDeclaration
     };
@@ -928,7 +931,9 @@ export default function Shipments() {
         pickupDate: updatedShipment.pickup_date,
         pickupByName: resolvedRider,
         allShipments: shipments,
-        parts: parts
+        parts: parts,
+        usersList: usersList,
+        currentUser: currentUser
       };
 
       const resolvedItems = sourceItems.map(it => healShipmentItem(it, serialDict, partsMapByPn));
