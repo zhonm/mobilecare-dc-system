@@ -48,34 +48,42 @@ import IntakeRecords from './IntakeRecords';
 import RequestParts from './RequestParts';
 import ScanInAuditTrailPanel from './ScanInAuditTrailPanel';
 import { loadScanInAuditLedger, subscribeScanInAuditSync } from '../services/scanInAuditService';
+import CtsImportExportModal from './CtsImportExportModal';
 
 // Pure category & assignment classification helpers
+function isUnitCts(u) {
+  if (!u) return false;
+  const a = String(u.intake_assignment || u.part_assignment || u.assignment || u.notes || '').trim().toUpperCase();
+  return /\bCTS\b/.test(a) || a.includes('CONVERT TO STOCK') || Boolean(u.isCts);
+}
+
 function isUnitTransferParts(u) {
   if (!u) return false;
   const a = String(u.intake_assignment || u.part_assignment || u.assignment || u.notes || '').trim().toUpperCase();
-  return a.includes('TRANSFER PARTS') || a === 'TRANSFER' || Boolean(u.isTransferParts);
+  return (a.includes('TRANSFER PARTS') || a === 'TRANSFER' || Boolean(u.isTransferParts)) && !isUnitCts(u);
 }
 
 function isUnitSvnr(u) {
   if (!u) return false;
   const a = String(u.intake_assignment || u.part_assignment || u.assignment || u.notes || '').trim().toUpperCase();
-  return (a.includes('SVNR') || a.includes('NON-REPAIR') || a.includes('NON REPAIR') || Boolean(u.isSvnr)) && !isUnitTransferParts(u);
+  return (a.includes('SVNR') || a.includes('NON-REPAIR') || a.includes('NON REPAIR') || Boolean(u.isSvnr)) && !isUnitTransferParts(u) && !isUnitCts(u);
 }
 
 function isUnitCrbr(u) {
   if (!u) return false;
   const a = String(u.intake_assignment || u.part_assignment || u.assignment || u.notes || '').trim().toUpperCase();
-  return (a.includes('CRBR') || Boolean(u.isCrbr)) && !isUnitSvnr(u) && !isUnitTransferParts(u);
+  return (a.includes('CRBR') || Boolean(u.isCrbr)) && !isUnitSvnr(u) && !isUnitTransferParts(u) && !isUnitCts(u);
 }
 
 function isUnitForecasting(u) {
-  return !isUnitSvnr(u) && !isUnitCrbr(u) && !isUnitTransferParts(u);
+  return !isUnitCts(u) && !isUnitSvnr(u) && !isUnitCrbr(u) && !isUnitTransferParts(u);
 }
 
 export default function ScanInReceiving({ initialTab = 'station', onNavigateTab: propNavigateTab }) {
   const {
     addScanInUnit,
     deleteScanInUnit,
+    confirmCtsUnitsReceived,
     clearSiteParts,
     updateUnitAssignment,
     batchAddScanInUnits,
@@ -300,6 +308,32 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   const [customDeletionReason, setCustomDeletionReason] = useState('');
   const [showPnDropdown, setShowPnDropdown] = useState(false);
 
+  // CTS (Convert to Stock) Dedicated Manual Input State
+  const todayIsoDate = new Date().toISOString().split('T')[0];
+  const [ctsModel, setCtsModel] = useState('');
+  const [ctsRepairId, setCtsRepairId] = useState('');
+  const [ctsCoNumber, setCtsCoNumber] = useState('');
+  const [ctsArNumber, setCtsArNumber] = useState('');
+  const [ctsPartDescription, setCtsPartDescription] = useState('');
+  const [ctsStockType, setCtsStockType] = useState('Seed Stock');
+  const [ctsOriginSite, setCtsOriginSite] = useState('');
+  const [ctsReceivedDate, setCtsReceivedDate] = useState(todayIsoDate);
+  const [isCtsImportModalOpen, setIsCtsImportModalOpen] = useState(false);
+  const [ctsConfirmModal, setCtsConfirmModal] = useState(null);
+  const [isConfirmingCts, setIsConfirmingCts] = useState(false);
+
+  // Branch sites available as CTS Origin Site (excludes DC itself)
+  const ctsOriginSiteOptions = useMemo(() => {
+    return (sites || [])
+      .filter(s => {
+        if (!s) return false;
+        const code = String(s.code || '').trim().toUpperCase();
+        if (s.is_dc || code === 'DC-MDC' || code === 'DC' || code === 'MDC') return false;
+        return Boolean(code || s.name);
+      })
+      .sort((a, b) => String(a.code || a.name || '').localeCompare(String(b.code || b.name || '')));
+  }, [sites]);
+
 
   // Part Intake Assignment: 'MDC - Forecasting' | 'DC - CRBR' | 'SVNR - Service Non-Repair'
   const [intakeAssignment, setIntakeAssignment] = useState(() => {
@@ -463,12 +497,29 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     return resolvePartInfo(partNumberInput, parts);
   }, [partNumberInput, parts]);
 
-  // Detect Consumables & Tools catalog matches so Scan-In routes them to their separate module
+  // Auto-fill empty CTS Model & Part Description when a known hardware part is matched in CTS mode
+  useEffect(() => {
+    if (intakeAssignment !== 'CTS - Convert to Stock' || !matchedPart) return;
+    if (!ctsPartDescription && matchedPart.description) {
+      setCtsPartDescription(matchedPart.description);
+    }
+    if (!ctsModel && (matchedPart.iphone_model || matchedPart.model)) {
+      setCtsModel(matchedPart.iphone_model || matchedPart.model);
+    }
+  }, [intakeAssignment, matchedPart, ctsPartDescription, ctsModel]);
+
+  // Detect dedicated Consumables & Tools catalog matches only (never hijack hardware repair parts mirrored from Master Catalog)
   const matchedCtItem = useMemo(() => {
+    if (matchedPart) return null;
+    if (intakeAssignment === 'CTS - Convert to Stock') return null;
     const clean = String(partNumberInput || '').trim().toUpperCase();
     if (!clean) return null;
-    return (ctCatalog || []).find(c => String(c.part_number || '').trim().toUpperCase() === clean) || null;
-  }, [partNumberInput, ctCatalog]);
+    return (ctCatalog || []).find(c =>
+      !c.is_master_catalog_mirror &&
+      c.category !== 'Master Catalog' &&
+      String(c.part_number || '').trim().toUpperCase() === clean
+    ) || null;
+  }, [partNumberInput, ctCatalog, matchedPart, intakeAssignment]);
 
   // Autocomplete Suggestions for Part Number field
   const suggestedParts = useMemo(() => {
@@ -843,9 +894,14 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       }
 
       const effectiveRawPn = rawPn || dup?.part_number || '';
-      if (effectiveRawPn) {
+      const activeAssignForCtCheck = overrideAssignment || intakeAssignmentRef.current || intakeAssignment;
+      if (effectiveRawPn && activeAssignForCtCheck !== 'CTS - Convert to Stock') {
         const cleanCtPn = String(effectiveRawPn).trim().toUpperCase();
-        const ctHit = (ctCatalog || []).find(c => String(c.part_number || '').trim().toUpperCase() === cleanCtPn);
+        const ctHit = (ctCatalog || []).find(c =>
+          !c.is_master_catalog_mirror &&
+          c.category !== 'Master Catalog' &&
+          String(c.part_number || '').trim().toUpperCase() === cleanCtPn
+        );
         if (ctHit && !resolvePartInfo(cleanCtPn, parts)) {
           try {
             localStorage.setItem('mdc_ct_pending_receive_pn', ctHit.part_number);
@@ -887,6 +943,42 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
       const snToUse = validation.cleanSerial;
       const currentAssignment = overrideAssignment || intakeAssignmentRef.current || intakeAssignment;
+      const isCtsMode = currentAssignment === 'CTS - Convert to Stock';
+
+      let ctsDetailsPayload = null;
+      if (isCtsMode && !isPmgUser) {
+        const effectiveCtsDesc = (ctsPartDescription || resolved?.description || '').trim();
+        const effectiveCtsModel = (ctsModel || resolved?.iphone_model || resolved?.model || '').trim();
+        const missingFields = [];
+        if (!effectiveCtsModel) missingFields.push('Model');
+        if (!ctsRepairId.trim()) missingFields.push('Repair ID');
+        if (!ctsCoNumber.trim()) missingFields.push('CO Number');
+        if (!ctsArNumber.trim()) missingFields.push('AR Number');
+        if (!effectiveCtsDesc) missingFields.push('Part Description');
+        if (!ctsStockType.trim()) missingFields.push('Stock Type');
+        if (!ctsOriginSite.trim()) missingFields.push('Origin Site');
+        if (!ctsReceivedDate.trim()) missingFields.push('Parts Received Date');
+
+        if (missingFields.length > 0) {
+          barcodeAudio.playError();
+          setScanResult({
+            type: 'error',
+            message: `[CTS - Convert to Stock] Please fill in required CTS details: ${missingFields.join(', ')}.`
+          });
+          return false;
+        }
+
+        ctsDetailsPayload = {
+          model: effectiveCtsModel,
+          repairId: ctsRepairId.trim().toUpperCase(),
+          coNumber: ctsCoNumber.trim().toUpperCase(),
+          arNumber: ctsArNumber.trim().toUpperCase(),
+          partDescription: effectiveCtsDesc,
+          stockType: ctsStockType.trim(),
+          originSite: ctsOriginSite.trim(),
+          receivedDate: ctsReceivedDate.trim()
+        };
+      }
 
       const res = addScanInUnit({
         partNumber: pnToUse,
@@ -900,7 +992,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         allowOverride,
         overrideReason: customOverrideReason,
         previousManifestRef: previousManifestRef || dup?.manifest_ref || null,
-        previousSiteCode: previousSiteCode || dup?.site_code || null
+        previousSiteCode: previousSiteCode || dup?.site_code || null,
+        ctsDetails: ctsDetailsPayload
       });
 
       if (res.success) {
@@ -934,6 +1027,15 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           serialInputRef.current.value = '';
         }
         setSerialInput('');
+        if (isCtsMode) {
+          setCtsRepairId('');
+          setCtsCoNumber('');
+          setCtsArNumber('');
+          if (!keepPartNumber && overridePn === null) {
+            setCtsModel('');
+            setCtsPartDescription('');
+          }
+        }
         if (!keepPartNumber && overridePn === null) {
           if (pnInputRef.current) pnInputRef.current.value = '';
           setPartNumberInput('');
@@ -1084,8 +1186,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       return; // Do NOT auto-receive when a Part Number is entered into Serial field!
     }
 
-    // When valid serial number is scanned and part number is present, auto-receive!
-    if (autoReceive && cleanPn && validation.isValid) {
+    // When valid serial number is scanned and part number is present, auto-receive (skip auto-submit in CTS manual entry mode)
+    if (autoReceive && cleanPn && validation.isValid && (intakeAssignmentRef.current || intakeAssignment) !== 'CTS - Convert to Stock') {
       const isComponent = /^66[0-9]-?\d{4,6}$/i.test(cleanPn);
       const isCompleteLength = isComponent ? validation.cleanSerial.length >= 17 : validation.cleanSerial.length >= 10;
 
@@ -1434,7 +1536,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         activePackDraft,
         shipments,
         sessionScans,
-        sites: [dcSiteObj, activeReceivingSite].filter(Boolean)
+        sites: [dcSiteObj, activeReceivingSite].filter(Boolean),
+        includeOnHold: true
       });
       return normalizeInventoryUnits(rawDc, parts);
     }
@@ -1447,7 +1550,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     const matchesBranchSite = (u) => {
       if (!u) return false;
       if (u.status === 'packed' || u.status === 'shipped' || u.status === 'dispatched' || u.status === 'allocated' || u.status === 'deleted' || u.is_deleted) return false;
-      if (u.status !== 'in_stock' && u.status) return false;
+      if (u.status !== 'in_stock' && u.status !== 'on_hold' && u.status) return false;
 
       if (isPmgUser) {
         // PMG users cannot view or access DC stocks under any circumstances!
@@ -1555,12 +1658,16 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         category_name = unit.category_name || catMap.get(unit.category_id)?.name || 'Service Parts';
       }
 
-      const rawAssign = unit.intake_assignment || unit.part_assignment || unit.assignment || (unit.notes?.toUpperCase().includes('TRANSFER PARTS') ? 'Transfer Parts' : unit.notes?.includes('SVNR') ? 'SVNR - Service Non-Repair' : unit.notes?.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting');
-      const intakeAssignment = String(rawAssign).toUpperCase().includes('TRANSFER PARTS') || String(rawAssign).toUpperCase() === 'TRANSFER'
+      const rawNotesUpper = String(unit.notes || '').toUpperCase();
+      const rawAssign = unit.intake_assignment || unit.part_assignment || unit.assignment || (/\bCTS\b/.test(rawNotesUpper) || rawNotesUpper.includes('CONVERT TO STOCK') ? 'CTS - Convert to Stock' : rawNotesUpper.includes('TRANSFER PARTS') ? 'Transfer Parts' : rawNotesUpper.includes('SVNR') ? 'SVNR - Service Non-Repair' : rawNotesUpper.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting');
+      const rawAssignUpper = String(rawAssign).toUpperCase();
+      const intakeAssignment = /\bCTS\b/.test(rawAssignUpper) || rawAssignUpper.includes('CONVERT TO STOCK')
+        ? 'CTS - Convert to Stock'
+        : rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER'
         ? 'Transfer Parts'
-        : String(rawAssign).includes('SVNR')
+        : rawAssignUpper.includes('SVNR')
         ? 'SVNR - Service Non-Repair'
-        : String(rawAssign).includes('CRBR')
+        : rawAssignUpper.includes('CRBR')
         ? 'DC - CRBR'
         : 'MDC - Forecasting';
 
@@ -1581,9 +1688,13 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     let crbr = 0;
     let svnr = 0;
     let transferParts = 0;
+    let cts = 0;
+    let onHold = 0;
 
     (availableInStockUnits || []).forEach(u => {
-      if (isUnitTransferParts(u)) transferParts++;
+      if (u.status === 'on_hold') onHold++;
+      if (isUnitCts(u)) cts++;
+      else if (isUnitTransferParts(u)) transferParts++;
       else if (isUnitSvnr(u)) svnr++;
       else if (isUnitCrbr(u)) crbr++;
       else forecasting++;
@@ -1594,9 +1705,58 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       forecasting,
       crbr,
       svnr,
-      transferParts
+      transferParts,
+      cts,
+      onHold
     };
   }, [availableInStockUnits]);
+
+  // CTS units currently On Hold (in transit from origin site to DC)
+  const onHoldCtsUnits = useMemo(() => {
+    if (isPmgUser || activeReceiveTab !== 'station') return [];
+    return (enrichedReceivedUnits || []).filter(u => u.status === 'on_hold');
+  }, [isPmgUser, activeReceiveTab, enrichedReceivedUnits]);
+
+  const onHoldCtsByOrigin = useMemo(() => {
+    const groups = new Map();
+    onHoldCtsUnits.forEach(u => {
+      const origin = String(u.cts_origin_site || 'Origin Site').trim() || 'Origin Site';
+      if (!groups.has(origin)) groups.set(origin, []);
+      groups.get(origin).push(u);
+    });
+    return Array.from(groups.entries()).map(([origin, units]) => ({ origin, units }));
+  }, [onHoldCtsUnits]);
+
+  const handleConfirmCtsReceipt = async () => {
+    if (!ctsConfirmModal?.units?.length || !confirmCtsUnitsReceived) return;
+    setIsConfirmingCts(true);
+    try {
+      const serials = ctsConfirmModal.units.map(u => u.serial_number).filter(Boolean);
+      const res = await confirmCtsUnitsReceived(serials);
+      if (res?.success) {
+        setSessionScans(prev => (prev || []).map(u => {
+          const sn = String(u.serial_number || '').toUpperCase();
+          return serials.some(s => String(s).toUpperCase() === sn)
+            ? { ...u, status: 'in_stock', updated_at: new Date().toISOString() }
+            : u;
+        }));
+        showToast?.(
+          `Confirmed ${res.confirmedCount} CTS unit(s) received at DC — moved from On Hold to In Stock.`,
+          'success'
+        );
+        if (assignmentFilter === 'ON_HOLD' && onHoldCtsUnits.length <= res.confirmedCount) {
+          setAssignmentFilter('CTS - Convert to Stock');
+        }
+      } else {
+        showToast?.('No On Hold CTS units were found to confirm.', 'info');
+      }
+      setCtsConfirmModal(null);
+    } catch (err) {
+      showToast?.(`Failed to confirm CTS receipt: ${err?.message || err}`, 'error');
+    } finally {
+      setIsConfirmingCts(false);
+    }
+  };
 
   // PMG counts for PMG navigation tabs
   const pmgCounts = useMemo(() => {
@@ -1630,6 +1790,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         if (assignmentFilter === 'DC - CRBR' && !isUnitCrbr(u)) return false;
         if ((assignmentFilter === 'SVNR - Service Non-Repair' || assignmentFilter === 'SVNR') && !isUnitSvnr(u)) return false;
         if (assignmentFilter === 'Transfer Parts' && !isUnitTransferParts(u)) return false;
+        if (assignmentFilter === 'CTS - Convert to Stock' && !isUnitCts(u)) return false;
+        if (assignmentFilter === 'ON_HOLD' && u.status !== 'on_hold') return false;
       }
 
       // 2. Sub-Category Filter
@@ -1651,7 +1813,14 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         const matchesCat = (u.category_name || '').toLowerCase().includes(q);
         const matchesAssign = (u.intake_assignment || '').toLowerCase().includes(q);
         const matchesNotes = (u.notes || '').toLowerCase().includes(q);
-        if (!matchesPn && !matchesSn && !matchesDesc && !matchesModel && !matchesCat && !matchesAssign && !matchesNotes) return false;
+        const matchesCts =
+          (u.cts_model || '').toLowerCase().includes(q) ||
+          (u.cts_repair_id || '').toLowerCase().includes(q) ||
+          (u.cts_co_number || '').toLowerCase().includes(q) ||
+          (u.cts_ar_number || '').toLowerCase().includes(q) ||
+          (u.cts_stock_type || '').toLowerCase().includes(q) ||
+          (u.cts_origin_site || '').toLowerCase().includes(q);
+        if (!matchesPn && !matchesSn && !matchesDesc && !matchesModel && !matchesCat && !matchesAssign && !matchesNotes && !matchesCts) return false;
       }
 
       return true;
@@ -2123,7 +2292,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   </div>
                 )}
 
-                {/* Control 2: Part Assignment Classification - Forecasting, CRBR, SVNR, Transfer Parts */}
+                {/* Control 2: Part Assignment Classification - Forecasting, CRBR, SVNR, Transfer Parts, CTS */}
                 {!isPmgUser && (
                   <div className="workstation-tool-col">
                     <div className="workstation-col-header">
@@ -2134,7 +2303,9 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       <span
                         className="workstation-active-tag-label"
                         style={{
-                          color: intakeAssignment === 'Transfer Parts'
+                          color: intakeAssignment === 'CTS - Convert to Stock'
+                            ? '#2dd4bf'
+                            : intakeAssignment === 'Transfer Parts'
                             ? '#34d399'
                             : intakeAssignment === 'SVNR - Service Non-Repair'
                             ? '#c084fc'
@@ -2143,7 +2314,9 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                             : '#38bdf8'
                         }}
                       >
-                        {intakeAssignment === 'Transfer Parts'
+                        {intakeAssignment === 'CTS - Convert to Stock'
+                          ? 'CTS - Convert to Stock'
+                          : intakeAssignment === 'Transfer Parts'
                           ? 'Transfer Parts'
                           : intakeAssignment === 'SVNR - Service Non-Repair'
                           ? 'SVNR'
@@ -2169,6 +2342,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       <option value="DC - CRBR">DC - CRBR</option>
                       <option value="SVNR - Service Non-Repair">SVNR</option>
                       <option value="Transfer Parts">Transfer Parts</option>
+                      <option value="CTS - Convert to Stock">CTS - Convert to Stock</option>
                     </select>
                   </div>
                 )}
@@ -2387,6 +2561,219 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {/* Dedicated CTS - Convert to Stock Manual Entry Panel */}
+        {!isPmgUser && intakeAssignment === 'CTS - Convert to Stock' && (
+          <div
+            style={{
+              background: 'rgba(13, 148, 136, 0.12)',
+              border: '1px solid rgba(45, 212, 191, 0.4)',
+              borderRadius: '10px',
+              padding: '14px 16px',
+              marginBottom: '14px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span
+                  style={{
+                    background: '#0d9488',
+                    color: '#ffffff',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    letterSpacing: '0.04em',
+                    textTransform: 'uppercase'
+                  }}
+                >
+                  CTS Manual Record
+                </span>
+                <span style={{ color: '#f1f5f9', fontSize: '12.5px', fontWeight: 700 }}>
+                  Convert to Stock — Required Part &amp; Reference Details
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setIsCtsImportModalOpen(true)}
+                  style={{
+                    background: '#0d9488',
+                    border: '1px solid #2dd4bf',
+                    color: '#ffffff',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    padding: '4px 11px',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                  title="Download CTS XLSX/CSV Template, Import Returned Site CTS File, or Generate Site-to-DC Packing List PDF (NES Address)"
+                >
+                  <FileSpreadsheet size={13} />
+                  <span>CTS Import / Export &amp; Site Packing List</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCtsModel('');
+                    setCtsRepairId('');
+                    setCtsCoNumber('');
+                    setCtsArNumber('');
+                    setCtsPartDescription('');
+                    setCtsStockType('Seed Stock');
+                    setCtsOriginSite('');
+                    setCtsReceivedDate(new Date().toISOString().split('T')[0]);
+                  }}
+                  style={{
+                    background: 'rgba(15, 23, 42, 0.5)',
+                    border: '1px solid rgba(148, 163, 184, 0.35)',
+                    color: '#cbd5e1',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '4px 9px',
+                    borderRadius: '6px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Reset CTS Fields
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '10px' }}>
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  Model *
+                </label>
+                <input
+                  type="text"
+                  className="scanner-input"
+                  placeholder="e.g. iPhone 17 Pro Max"
+                  value={ctsModel}
+                  onChange={(e) => setCtsModel(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px' }}
+                />
+              </div>
+
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  Repair ID *
+                </label>
+                <input
+                  type="text"
+                  className="scanner-input"
+                  placeholder="e.g. G728095853"
+                  value={ctsRepairId}
+                  onChange={(e) => setCtsRepairId(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px' }}
+                />
+              </div>
+
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  CO Number *
+                </label>
+                <input
+                  type="text"
+                  className="scanner-input"
+                  placeholder="e.g. APL261005013750170"
+                  value={ctsCoNumber}
+                  onChange={(e) => setCtsCoNumber(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px' }}
+                />
+              </div>
+
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  AR Number *
+                </label>
+                <input
+                  type="text"
+                  className="scanner-input"
+                  placeholder="e.g. MS002360577"
+                  value={ctsArNumber}
+                  onChange={(e) => setCtsArNumber(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px' }}
+                />
+              </div>
+
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  Stock Type *
+                </label>
+                <input
+                  type="text"
+                  list="cts-stock-type-options"
+                  className="scanner-input"
+                  placeholder="e.g. Seed Stock"
+                  value={ctsStockType}
+                  onChange={(e) => setCtsStockType(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px' }}
+                />
+                <datalist id="cts-stock-type-options">
+                  <option value="Seed Stock" />
+                  <option value="KGB Stock" />
+                  <option value="Buffer Stock" />
+                  <option value="Service Stock" />
+                  <option value="Converted Stock" />
+                </datalist>
+              </div>
+
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  Origin Site *
+                </label>
+                <select
+                  className="workstation-select"
+                  value={ctsOriginSite}
+                  onChange={(e) => setCtsOriginSite(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 10px', width: '100%' }}
+                >
+                  <option value="">Select Origin Branch...</option>
+                  {ctsOriginSiteOptions.map(s => {
+                    const label = s.code ? `${s.code} — ${s.name}` : s.name;
+                    return (
+                      <option key={s.id || s.code || s.name} value={label}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                  <option value="Apple / Supplier Direct">Apple / Supplier Direct</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  Parts Received Date *
+                </label>
+                <input
+                  type="date"
+                  className="scanner-input"
+                  value={ctsReceivedDate}
+                  onChange={(e) => setCtsReceivedDate(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px', colorScheme: 'dark' }}
+                />
+              </div>
+
+              <div style={{ gridColumn: '1 / -1' }}>
+                <label className="scanner-field-label" style={{ display: 'block', marginBottom: '4px', color: '#99f6e4' }}>
+                  Part Description *
+                </label>
+                <input
+                  type="text"
+                  className="scanner-input"
+                  placeholder="e.g. Cosmic Orange, Enclosure, iPhone 17 Pro Max, ROW"
+                  value={ctsPartDescription}
+                  onChange={(e) => setCtsPartDescription(e.target.value)}
+                  style={{ height: '38px', fontSize: '12.5px', padding: '0 12px' }}
+                />
+              </div>
             </div>
           </div>
         )}
@@ -3217,6 +3604,184 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 {assignmentCounts.transferParts}
               </span>
             </button>
+
+            {/* CTS - Convert to Stock Tab */}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setAssignmentFilter('CTS - Convert to Stock')}
+              style={{
+                padding: '6px 14px',
+                fontSize: '12px',
+                fontWeight: 700,
+                borderRadius: '6px',
+                border: assignmentFilter === 'CTS - Convert to Stock' ? '1px solid #0d9488' : '1px solid #cbd5e1',
+                background: assignmentFilter === 'CTS - Convert to Stock' ? '#0d9488' : '#ffffff',
+                color: assignmentFilter === 'CTS - Convert to Stock' ? '#ffffff' : '#0f766e',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: 'pointer',
+                boxShadow: assignmentFilter === 'CTS - Convert to Stock' ? '0 1px 3px rgba(13,148,136,0.2)' : 'none'
+              }}
+            >
+              <span>CTS - Convert to Stock</span>
+              <span
+                style={{
+                  background: assignmentFilter === 'CTS - Convert to Stock' ? 'rgba(255,255,255,0.25)' : '#f0fdfa',
+                  color: assignmentFilter === 'CTS - Convert to Stock' ? '#ffffff' : '#0f766e',
+                  padding: '1px 7px',
+                  borderRadius: '10px',
+                  fontSize: '11px',
+                  fontWeight: 800
+                }}
+              >
+                {assignmentCounts.cts}
+              </span>
+            </button>
+
+            {/* On Hold (CTS In-Transit) Tab */}
+            {(assignmentCounts.onHold > 0 || assignmentFilter === 'ON_HOLD') && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setAssignmentFilter('ON_HOLD')}
+                style={{
+                  padding: '6px 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  borderRadius: '6px',
+                  border: assignmentFilter === 'ON_HOLD' ? '1px solid #d97706' : '1px solid #fcd34d',
+                  background: assignmentFilter === 'ON_HOLD' ? '#d97706' : '#fffbeb',
+                  color: assignmentFilter === 'ON_HOLD' ? '#ffffff' : '#b45309',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  cursor: 'pointer',
+                  boxShadow: assignmentFilter === 'ON_HOLD' ? '0 1px 3px rgba(217,119,6,0.25)' : 'none'
+                }}
+              >
+                <span>On Hold (In-Transit)</span>
+                <span
+                  style={{
+                    background: assignmentFilter === 'ON_HOLD' ? 'rgba(255,255,255,0.25)' : '#fef3c7',
+                    color: assignmentFilter === 'ON_HOLD' ? '#ffffff' : '#b45309',
+                    padding: '1px 7px',
+                    borderRadius: '10px',
+                    fontSize: '11px',
+                    fontWeight: 800
+                  }}
+                >
+                  {assignmentCounts.onHold}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* CTS In-Transit / On Hold Confirmation Banner */}
+        {!isPmgUser && onHoldCtsUnits.length > 0 && (
+          <div
+            style={{
+              background: 'linear-gradient(90deg, #fffbeb 0%, #fef3c7 100%)',
+              border: '1px solid #f59e0b',
+              borderRadius: '8px',
+              padding: '12px 14px',
+              marginBottom: '12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              flexWrap: 'wrap'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: '1 1 320px' }}>
+              <PackageCheck size={20} color="#d97706" style={{ flexShrink: 0, marginTop: '2px' }} />
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 700, color: '#92400e' }}>
+                  {onHoldCtsUnits.length} CTS Part{onHoldCtsUnits.length === 1 ? '' : 's'} Currently On Hold (In-Transit to DC)
+                </div>
+                <div style={{ fontSize: '11.5px', color: '#78350f', marginTop: '2px' }}>
+                  These imported CTS parts are held from available stock until they physically arrive at DC. Confirm receipt once verified without issues.
+                </div>
+                {onHoldCtsByOrigin.length > 0 && (
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                    {onHoldCtsByOrigin.map(({ origin, units }) => (
+                      <button
+                        key={origin}
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setCtsConfirmModal({
+                          title: `Confirm CTS Parts Received from ${origin}`,
+                          subtitle: `Confirm all ${units.length} On Hold CTS unit(s) from ${origin} have arrived at DC without issues and move them to In Stock.`,
+                          units
+                        })}
+                        style={{
+                          padding: '5px 11px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          background: '#059669',
+                          color: '#ffffff',
+                          border: '1px solid #047857',
+                          borderRadius: '6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <CheckCircle2 size={13} />
+                        <span>Confirm {origin} ({units.length})</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              {assignmentFilter !== 'ON_HOLD' && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setAssignmentFilter('ON_HOLD')}
+                  style={{
+                    padding: '6px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    background: '#ffffff',
+                    color: '#92400e',
+                    borderColor: '#f59e0b'
+                  }}
+                >
+                  View On Hold ({onHoldCtsUnits.length})
+                </button>
+              )}
+              {onHoldCtsByOrigin.length > 1 && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setCtsConfirmModal({
+                    title: 'Confirm All CTS Parts Received at DC',
+                    subtitle: `Confirm that all ${onHoldCtsUnits.length} On Hold CTS unit(s) across ${onHoldCtsByOrigin.length} sites have arrived at DC without issues and move them to In Stock.`,
+                    units: onHoldCtsUnits
+                  })}
+                  style={{
+                    padding: '6px 14px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    background: '#047857',
+                    borderColor: '#065f46',
+                    color: '#ffffff',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <CheckCircle2 size={14} />
+                  <span>Confirm All Sites ({onHoldCtsUnits.length})</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -3238,6 +3803,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 if (assignmentFilter === 'DC - CRBR' && !isUnitCrbr(u)) return false;
                 if ((assignmentFilter === 'SVNR - Service Non-Repair' || assignmentFilter === 'SVNR') && !isUnitSvnr(u)) return false;
                 if (assignmentFilter === 'Transfer Parts' && !isUnitTransferParts(u)) return false;
+                if (assignmentFilter === 'CTS - Convert to Stock' && !isUnitCts(u)) return false;
               }
               return u.category_code === code || u.category_name?.toUpperCase().includes(code);
             }).length;
@@ -3407,7 +3973,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
               {isPmgUser && pmgViewMode === 'my_added'
                 ? `You have not added any active in-stock parts at ${activeReceivingSite?.code || 'this branch'} yet.`
                 : assignmentFilter !== 'ALL'
-                ? `No available units found under "${assignmentFilter === 'MDC - Forecasting' ? 'MDC – Forecasting' : assignmentFilter === 'DC - CRBR' ? 'DC – CRBR' : assignmentFilter === 'Transfer Parts' ? 'Transfer Parts' : 'SVNR'}".`
+                ? `No available units found under "${assignmentFilter === 'MDC - Forecasting' ? 'MDC – Forecasting' : assignmentFilter === 'DC - CRBR' ? 'DC – CRBR' : assignmentFilter === 'Transfer Parts' ? 'Transfer Parts' : assignmentFilter === 'CTS - Convert to Stock' ? 'CTS - Convert to Stock' : assignmentFilter === 'ON_HOLD' ? 'On Hold (In-Transit)' : 'SVNR'}".`
                 : `No available parts match "${tableSearch}".`}
             </p>
             {((!isPmgUser && assignmentFilter !== 'ALL') || categoryFilter !== 'ALL' || tableSearch || (isPmgUser && pmgViewMode !== 'site_available')) && availableInStockUnits.length > 0 && (
@@ -3448,13 +4014,14 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 {paginatedDisplayedUnits.map((unit, idx) => {
                   const rowNumber = (safeStationPage - 1) * stationPageSize + idx + 1;
                   const catBadge = getCategoryBadgeStyle(unit.category_code);
+                  const isCts = isUnitCts(unit);
                   const isTransferParts = isUnitTransferParts(unit);
                   const isSvnr = isUnitSvnr(unit);
                   const isCrbr = isUnitCrbr(unit);
-                  const badgeBg = isTransferParts ? '#ecfdf5' : isSvnr ? '#f3e8ff' : isCrbr ? '#fef3c7' : '#e0f2fe';
-                  const badgeColor = isTransferParts ? '#047857' : isSvnr ? '#7e22ce' : isCrbr ? '#92400e' : '#0369a1';
-                  const badgeBorder = isTransferParts ? '1px solid #a7f3d0' : isSvnr ? '1px solid #e9d5ff' : isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd';
-                  const badgeLabel = isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR' : isCrbr ? 'DC – CRBR' : 'MDC – Forecasting';
+                  const badgeBg = isCts ? '#f0fdfa' : isTransferParts ? '#ecfdf5' : isSvnr ? '#f3e8ff' : isCrbr ? '#fef3c7' : '#e0f2fe';
+                  const badgeColor = isCts ? '#0f766e' : isTransferParts ? '#047857' : isSvnr ? '#7e22ce' : isCrbr ? '#92400e' : '#0369a1';
+                  const badgeBorder = isCts ? '1px solid #99f6e4' : isTransferParts ? '1px solid #a7f3d0' : isSvnr ? '1px solid #e9d5ff' : isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd';
+                  const badgeLabel = isCts ? 'CTS - Convert to Stock' : isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR' : isCrbr ? 'DC – CRBR' : 'MDC – Forecasting';
                   const isAddedBySelf = isUnitAddedByCurrentUser(unit);
                   const canSeeSerial = canViewUnitSerial(unit);
 
@@ -3467,9 +4034,38 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                         {unit.part_number}
                       </td>
                       <td className="col-desc">
-                        <div className="desc-title">{unit.description}</div>
-                        {unit.iphone_model && (
-                          <div className="desc-model">Model: <strong>{unit.iphone_model}</strong></div>
+                        <div className="desc-title">{unit.cts_part_description || unit.description}</div>
+                        {(unit.cts_model || unit.iphone_model) && (
+                          <div className="desc-model">Model: <strong>{unit.cts_model || unit.iphone_model}</strong></div>
+                        )}
+                        {(unit.cts_origin_site || unit.cts_repair_id || unit.cts_co_number || unit.cts_ar_number || unit.cts_stock_type) && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px', fontSize: '10.5px' }}>
+                            {unit.cts_origin_site && (
+                              <span style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                From: {unit.cts_origin_site}
+                              </span>
+                            )}
+                            {unit.cts_repair_id && (
+                              <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                Repair ID: {unit.cts_repair_id}
+                              </span>
+                            )}
+                            {unit.cts_co_number && (
+                              <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                CO: {unit.cts_co_number}
+                              </span>
+                            )}
+                            {unit.cts_ar_number && (
+                              <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                AR: {unit.cts_ar_number}
+                              </span>
+                            )}
+                            {unit.cts_stock_type && (
+                              <span style={{ background: '#ecfeff', color: '#155e75', border: '1px solid #a5f3fc', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                {unit.cts_stock_type}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="col-nowrap">
@@ -3543,8 +4139,10 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                             type="button"
                             onClick={async () => {
                               let newDest = 'MDC - Forecasting';
-                              if (isTransferParts) {
+                              if (isCts) {
                                 newDest = 'MDC - Forecasting';
+                              } else if (isTransferParts) {
+                                newDest = 'CTS - Convert to Stock';
                               } else if (isSvnr) {
                                 newDest = 'Transfer Parts';
                               } else if (isCrbr) {
@@ -3584,7 +4182,24 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                         {formatPartDate(unit)}
                       </td>
                       <td className="col-nowrap">
-                        <span className="badge badge-success" style={{ fontSize: '10.5px', padding: '1px 6px' }}>In Stock</span>
+                        {unit.status === 'on_hold' ? (
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: '10.5px',
+                              padding: '2px 7px',
+                              background: '#fef3c7',
+                              color: '#b45309',
+                              border: '1px solid #f59e0b',
+                              fontWeight: 700
+                            }}
+                            title="CTS part is On Hold while in transit from origin site to DC"
+                          >
+                            On Hold
+                          </span>
+                        ) : (
+                          <span className="badge badge-success" style={{ fontSize: '10.5px', padding: '1px 6px' }}>In Stock</span>
+                        )}
                       </td>
                       <td className="col-nowrap" style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -3818,6 +4433,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       <option value="DC - CRBR">DC - CRBR (Customer Return & Buffer)</option>
                       <option value="SVNR - Service Non-Repair">SVNR - Service Non-Repair</option>
                       <option value="Transfer Parts">Transfer Parts</option>
+                      <option value="CTS - Convert to Stock">CTS - Convert to Stock</option>
                     </select>
                   </div>
                 </div>
@@ -4666,6 +5282,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                     <option value="MDC - Forecasting">MDC - Forecasting</option>
                     <option value="DC - CRBR">DC - CRBR</option>
                     <option value="SVNR - Service Non-Repair">SVNR</option>
+                    <option value="CTS - Convert to Stock">CTS - Convert to Stock</option>
                   </select>
                 </div>
               </div>
@@ -4784,6 +5401,168 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           onClose={() => setMovementModalPart(null)}
           onNavigateTab={onNavigateTab}
         />
+      )}
+
+      {isCtsImportModalOpen && (
+        <CtsImportExportModal
+          isOpen={isCtsImportModalOpen}
+          onClose={() => setIsCtsImportModalOpen(false)}
+          sites={sites}
+          parts={parts}
+          existingInventory={inventoryUnits}
+          currentCtsUnits={(enrichedReceivedUnits || []).filter(isUnitCts)}
+          currentUser={currentUser}
+          showToast={showToast}
+          onImportCtsRows={async (validRows) => {
+            let importedCount = 0;
+            let skippedCount = 0;
+            for (const row of validRows) {
+              const res = addScanInUnit({
+                partNumber: row.part_number,
+                serialNumber: row.serial_number,
+                poId: null,
+                intakeAssignment: 'CTS - Convert to Stock',
+                initialStatus: 'on_hold',
+                notes: row.remarks ? `CTS - Convert to Stock | ${row.remarks}` : 'CTS - Convert to Stock',
+                targetSiteId: activeReceivingSite?.id || 'site-dc',
+                targetSiteCode: activeReceivingSite?.code || 'DC-MDC',
+                targetSiteName: activeReceivingSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center',
+                ctsDetails: {
+                  model: row.cts_model,
+                  repairId: row.cts_repair_id,
+                  coNumber: row.cts_co_number,
+                  arNumber: row.cts_ar_number,
+                  partDescription: row.cts_part_description,
+                  stockType: row.cts_stock_type,
+                  originSite: row.cts_origin_site,
+                  receivedDate: row.cts_received_date
+                }
+              });
+              if (res?.success) {
+                importedCount++;
+              } else {
+                skippedCount++;
+              }
+            }
+            if (importedCount > 0) {
+              setAssignmentFilter('ON_HOLD');
+            }
+            return { importedCount, skippedCount };
+          }}
+        />
+      )}
+
+      {ctsConfirmModal && (
+        <div
+          className="modal-backdrop"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1100,
+            padding: '16px'
+          }}
+          onClick={() => !isConfirmingCts && setCtsConfirmModal(null)}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '520px',
+              background: '#ffffff',
+              borderRadius: '10px',
+              padding: '20px',
+              boxShadow: '0 20px 50px rgba(15, 23, 42, 0.3)'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <CheckCircle2 size={20} color="#059669" />
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+                  {ctsConfirmModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isConfirmingCts}
+                onClick={() => setCtsConfirmModal(null)}
+                style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p style={{ margin: '0 0 12px 0', fontSize: '12.5px', color: '#475569' }}>
+              {ctsConfirmModal.subtitle}
+            </p>
+            <div
+              style={{
+                maxHeight: '220px',
+                overflowY: 'auto',
+                border: '1px solid #e2e8f0',
+                borderRadius: '6px',
+                background: '#f8fafc',
+                padding: '8px 10px',
+                marginBottom: '16px',
+                fontSize: '11.5px'
+              }}
+            >
+              {(ctsConfirmModal.units || []).map((u, i) => (
+                <div
+                  key={u.serial_number || i}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '4px 0',
+                    borderBottom: i < ctsConfirmModal.units.length - 1 ? '1px solid #e2e8f0' : 'none',
+                    gap: '8px'
+                  }}
+                >
+                  <div>
+                    <strong className="font-mono" style={{ color: '#0f172a' }}>{u.part_number}</strong>
+                    <span style={{ color: '#64748b', marginLeft: '6px' }}>{u.cts_origin_site || 'Origin Site'}</span>
+                  </div>
+                  <span className="font-mono" style={{ color: '#0369a1', fontWeight: 600 }}>{u.serial_number}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isConfirmingCts}
+                onClick={() => setCtsConfirmModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={isConfirmingCts}
+                onClick={handleConfirmCtsReceipt}
+                style={{
+                  background: '#059669',
+                  borderColor: '#047857',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <CheckCircle2 size={14} />
+                <span>
+                  {isConfirmingCts
+                    ? 'Confirming...'
+                    : `Confirm Received & Move to In Stock (${ctsConfirmModal.units.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
         </>

@@ -683,6 +683,7 @@ export function useInventory({
     const resolveUnitAssignment = (u) => {
       const raw = u?.intake_assignment || u?.notes || '';
       const upper = String(raw).toUpperCase();
+      if (/\bCTS\b/.test(upper) || upper.includes('CONVERT TO STOCK')) return 'CTS - Convert to Stock';
       if (upper.includes('TRANSFER PARTS') || upper === 'TRANSFER') return 'Transfer Parts';
       if (upper.includes('SVNR') || upper.includes('NON-REPAIR') || upper.includes('NON REPAIR')) return 'SVNR - Service Non-Repair';
       if (upper.includes('CRBR')) return 'DC - CRBR';
@@ -760,6 +761,15 @@ export function useInventory({
               transfer_slip_number: u.transfer_slip_number || prevEntry.transfer_slip_number || null,
               transferred_to_site_code: u.transferred_to_site_code || prevEntry.transferred_to_site_code || null,
               box_number: u.box_number || prevEntry.box_number || 1,
+              iphone_model: u.iphone_model || prevEntry.iphone_model || null,
+              cts_model: u.cts_model || prevEntry.cts_model || null,
+              cts_repair_id: u.cts_repair_id || prevEntry.cts_repair_id || null,
+              cts_co_number: u.cts_co_number || prevEntry.cts_co_number || null,
+              cts_ar_number: u.cts_ar_number || prevEntry.cts_ar_number || null,
+              cts_stock_type: u.cts_stock_type || prevEntry.cts_stock_type || null,
+              cts_origin_site: u.cts_origin_site || prevEntry.cts_origin_site || null,
+              cts_received_date: u.cts_received_date || prevEntry.cts_received_date || null,
+              cts_part_description: u.cts_part_description || prevEntry.cts_part_description || null,
               received_at: u.received_at || prevEntry.received_at || nowIso,
               received_by: u.received_by || prevEntry.received_by || currentUser?.fullName || 'Warehouse Staff',
               received_by_id: u.received_by_id || prevEntry.received_by_id || currentUser?.id || null,
@@ -963,7 +973,7 @@ export function useInventory({
       }
       const fallbackDbPartId = cache.fallbackPartId;
 
-      const VALID_DB_STATUSES = new Set(['in_stock', 'allocated', 'packed', 'shipped', 'delivered', 'received', 'damaged', 'returned']);
+      const VALID_DB_STATUSES = new Set(['in_stock', 'on_hold', 'allocated', 'packed', 'shipped', 'delivered', 'received', 'damaged', 'returned']);
       const unitRows = [];
       for (const u of units) {
         const cleanPN = String(u.part_number || '').trim().toUpperCase();
@@ -1003,7 +1013,16 @@ export function useInventory({
             transfer_slip_number: u.transfer_slip_number || null,
             transferred_to_site_code: u.transferred_to_site_code || null,
             site_code: u.site_code || matchedSite?.code || null,
-            site_name: u.site_name || matchedSite?.name || null
+            site_name: u.site_name || matchedSite?.name || null,
+            iphone_model: u.iphone_model || u.cts_model || null,
+            cts_model: u.cts_model || null,
+            cts_repair_id: u.cts_repair_id || null,
+            cts_co_number: u.cts_co_number || null,
+            cts_ar_number: u.cts_ar_number || null,
+            cts_stock_type: u.cts_stock_type || null,
+            cts_origin_site: u.cts_origin_site || null,
+            cts_received_date: u.cts_received_date || null,
+            cts_part_description: u.cts_part_description || null
           };
           const encodedNotes = `${assign} | __META__:${JSON.stringify(metaPayload)}`;
 
@@ -1123,7 +1142,9 @@ export function useInventory({
     allowOverride = false,
     overrideReason = null,
     previousManifestRef = null,
-    previousSiteCode = null
+    previousSiteCode = null,
+    ctsDetails = null,
+    initialStatus = 'in_stock'
   }) => {
     const rawPN = String(partNumber || '').trim();
     const cleanSerial = String(serialNumber || '').trim().toUpperCase();
@@ -1137,18 +1158,18 @@ export function useInventory({
     let part = resolvePartInfo(rawPN, parts);
     if (!part) {
       const cleanPN = rawPN.toUpperCase();
-      // Block generic dummy placeholders from being treated as part numbers
-      if (cleanPN === 'PART' || cleanPN === 'PART-UNKNOWN' || cleanPN === 'UNKNOWN' || !/^[0-9]{3}-?[0-9]{4,6}$/i.test(cleanPN)) {
+      // Block generic dummy placeholders from being treated as part numbers; allow standard & prefixed Apple PNs (e.g. 661-xxxxx, ZP923-13786)
+      if (cleanPN === 'PART' || cleanPN === 'PART-UNKNOWN' || cleanPN === 'UNKNOWN' || !/^(?:[A-Z]{1,3})?[0-9]{3}-?[0-9]{4,6}(?:\/[A-Z])?$/i.test(cleanPN)) {
         barcodeAudio.playError();
-        showToast(`Invalid Part Number "${rawPN}". Please scan or enter a valid Apple Part Number (661-xxxxx).`, 'error');
-        return { success: false, error: `Invalid Part Number "${rawPN}". Please scan a valid Apple Part Number (661-xxxxx).` };
+        showToast(`Invalid Part Number "${rawPN}". Please scan or enter a valid Apple Part Number (e.g. 661-xxxxx or ZP923-13786).`, 'error');
+        return { success: false, error: `Invalid Part Number "${rawPN}". Please scan a valid Apple Part Number (e.g. 661-xxxxx or ZP923-13786).` };
       }
       const newPart = {
         id: `part-${cleanPN}`,
         part_number: cleanPN,
-        description: `Apple Genuine Part (${cleanPN})`,
-        category_id: 'cat-battery',
-        iphone_model: 'iPhone Model',
+        description: ctsDetails?.partDescription?.trim() || `Apple Genuine Part (${cleanPN})`,
+        category_id: 'cat-other',
+        iphone_model: ctsDetails?.model?.trim() || 'iPhone Model',
         stocking_price: 100,
         is_active: true
       };
@@ -1176,7 +1197,7 @@ export function useInventory({
     const existingUnit = inventoryUnits.find(u => {
       if (String(u.serial_number || '').toUpperCase() !== cleanSerial) return false;
       if (u.is_deleted || u.status === 'deleted') return false;
-      if (u.status !== 'in_stock' && u.status) return false;
+      if (u.status !== 'in_stock' && u.status !== 'on_hold' && u.status) return false;
       if (isDcDest) {
         return u.current_site_id === 'site-dc' ||
           u.current_site_id === resolvedSiteId ||
@@ -1196,7 +1217,9 @@ export function useInventory({
     }
 
     const rawAssignUpper = String(intakeAssignment || '').trim().toUpperCase();
-    const effectiveAssignment = rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER'
+    const effectiveAssignment = intakeAssignment === 'CTS - Convert to Stock' || /\bCTS\b/.test(rawAssignUpper) || rawAssignUpper.includes('CONVERT TO STOCK')
+      ? 'CTS - Convert to Stock'
+      : rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER'
       ? 'Transfer Parts'
       : intakeAssignment === 'SVNR - Service Non-Repair' || rawAssignUpper.includes('SVNR')
       ? 'SVNR - Service Non-Repair'
@@ -1295,24 +1318,54 @@ export function useInventory({
       });
     }
 
+    const hasCtsDetails = Boolean(ctsDetails && typeof ctsDetails === 'object');
+    const cleanCtsModel = hasCtsDetails ? String(ctsDetails.model || '').trim() || null : null;
+    const cleanCtsRepairId = hasCtsDetails ? String(ctsDetails.repairId || '').trim().toUpperCase() || null : null;
+    const cleanCtsCoNumber = hasCtsDetails ? String(ctsDetails.coNumber || '').trim().toUpperCase() || null : null;
+    const cleanCtsArNumber = hasCtsDetails ? String(ctsDetails.arNumber || '').trim().toUpperCase() || null : null;
+    const cleanCtsStockType = hasCtsDetails ? String(ctsDetails.stockType || '').trim() || null : null;
+    const cleanCtsOriginSite = hasCtsDetails ? String(ctsDetails.originSite || '').trim() || null : null;
+    const cleanCtsPartDesc = hasCtsDetails ? String(ctsDetails.partDescription || '').trim() || null : null;
+    const cleanCtsReceivedDate = hasCtsDetails ? String(ctsDetails.receivedDate || '').trim() || null : null;
+
+    let effectiveReceivedAt = nowIso;
+    if (cleanCtsReceivedDate) {
+      const parsedCtsDate = new Date(cleanCtsReceivedDate.includes('T') ? cleanCtsReceivedDate : `${cleanCtsReceivedDate}T00:00:00`);
+      if (!Number.isNaN(parsedCtsDate.getTime())) {
+        effectiveReceivedAt = parsedCtsDate.toISOString();
+      }
+    }
+
     const newUnit = {
       id: existingUnit?.id || `unit-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       part_id: part.id || `part-${part.part_number}`,
       part_number: part.part_number,
-      description: part.description,
+      description: cleanCtsPartDesc || part.description,
+      iphone_model: cleanCtsModel || part.iphone_model || part.model || null,
       category_id: part.category_id,
       serial_number: cleanSerial,
       intake_assignment: effectiveAssignment,
       notes: effectiveNotes,
+      work_order_number: cleanCtsRepairId || existingUnit?.work_order_number || null,
+      cts_model: cleanCtsModel,
+      cts_repair_id: cleanCtsRepairId,
+      cts_co_number: cleanCtsCoNumber,
+      cts_ar_number: cleanCtsArNumber,
+      cts_stock_type: cleanCtsStockType,
+      cts_origin_site: cleanCtsOriginSite,
+      cts_received_date: cleanCtsReceivedDate,
+      cts_part_description: cleanCtsPartDesc,
       current_site_id: resolvedSiteId,
       site_code: resolvedSiteCode,
       site_name: targetSiteName || null,
       po_id: targetPoId || null,
       po_number: matchedPo?.po_number || null,
-      status: 'in_stock',
+      status: initialStatus === 'on_hold' ? 'on_hold' : 'in_stock',
+      received_confirmed_at: initialStatus === 'on_hold' ? null : nowIso,
+      received_confirmed_by: initialStatus === 'on_hold' ? null : (currentUser?.fullName || 'Warehouse Staff'),
       is_deleted: false,
       box_number: 1,
-      received_at: nowIso,
+      received_at: effectiveReceivedAt,
       created_at: existingUnit?.created_at || nowIso,
       updated_at: nowIso,
       received_by: currentUser?.fullName || 'Warehouse Staff',
@@ -1335,13 +1388,13 @@ export function useInventory({
     // Permanently record EVERY scanned part across all sites & transaction types (Transfer, Forecasting, SVNR, CRBR, etc.)
     try {
       const auditRec = buildScanInAuditRecord(newUnit, {
-        originSite: previousSiteCode || (effectiveAssignment === 'Transfer Parts' ? 'Inter-Site Transfer' : 'Supplier / Inbound'),
+        originSite: cleanCtsOriginSite || previousSiteCode || (effectiveAssignment === 'Transfer Parts' ? 'Inter-Site Transfer' : 'Supplier / Inbound'),
         receivingSiteCode: resolvedSiteCode || (isDcDest ? 'DC-MDC' : 'BRANCH'),
         receivingSiteName: targetSiteName || (isDcDest ? 'Distribution Center (DC-MDC)' : resolvedSiteCode),
-        referenceNumber: matchedPo?.po_number || previousManifestRef || newUnit.id,
-        intakeMethod: allowOverride ? 'Return Override' : 'Barcode Scan',
+        referenceNumber: cleanCtsCoNumber || cleanCtsRepairId || matchedPo?.po_number || previousManifestRef || newUnit.id,
+        intakeMethod: allowOverride ? 'Return Override' : (hasCtsDetails ? 'CTS Manual Entry' : 'Barcode Scan'),
         recordSource: 'scan_in',
-        notes: overrideReason || ''
+        notes: overrideReason || (hasCtsDetails ? [cleanCtsModel, cleanCtsRepairId && `Repair: ${cleanCtsRepairId}`, cleanCtsCoNumber && `CO: ${cleanCtsCoNumber}`, cleanCtsArNumber && `AR: ${cleanCtsArNumber}`, cleanCtsStockType].filter(Boolean).join(' • ') : '')
       });
       appendScanInAuditRecords([auditRec], {
         userName: currentUser?.fullName || 'Warehouse Staff'
@@ -1559,11 +1612,109 @@ export function useInventory({
     return { success: true, unit: newUnit, matchedPo, isAutoRouted };
   };
 
+  const confirmCtsUnitsReceived = async (serialNumbers = []) => {
+    const rawList = Array.isArray(serialNumbers) ? serialNumbers : [serialNumbers];
+    const targetSet = new Set(rawList.map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
+    if (targetSet.size === 0) return { success: false, confirmedCount: 0, confirmedSerials: [] };
+
+    const nowIso = new Date().toISOString();
+    const confirmerName = currentUser?.fullName || currentUser?.name || 'DC Staff';
+    const confirmedUnits = [];
+
+    setInventoryUnits(prev => {
+      const updated = (prev || []).map(u => {
+        const cleanSerial = String(u.serial_number || '').trim().toUpperCase();
+        if (!targetSet.has(cleanSerial)) return u;
+        if (u.status !== 'on_hold') return u;
+
+        const prevHistory = Array.isArray(u.movement_history) ? u.movement_history : [];
+        const nextHistory = [
+          ...prevHistory,
+          {
+            date: nowIso,
+            from_site: u.cts_origin_site || u.previous_site_code || 'ORIGIN SITE',
+            to_site: u.site_code || 'DC-MDC',
+            owner: u.current_owner || 'DC-MDC',
+            status: 'Confirmed Received at DC',
+            by: confirmerName,
+            notes: 'CTS transfer confirmed received at DC without issues'
+          }
+        ];
+
+        const nextUnit = {
+          ...u,
+          status: 'in_stock',
+          received_at: nowIso,
+          received_confirmed_at: nowIso,
+          received_confirmed_by: confirmerName,
+          updated_at: nowIso,
+          movement_history: nextHistory
+        };
+        confirmedUnits.push(nextUnit);
+        return nextUnit;
+      });
+
+      const normalized = normalizeInventoryUnits(updated, parts);
+      try {
+        saveInventoryToLocalStorage(normalized);
+        localStorage.removeItem('mdc_recent_scans');
+      } catch (e) {}
+      dbStorage.setItem('mdc_inventory', normalized);
+      return normalized;
+    });
+
+    if (confirmedUnits.length === 0) {
+      return { success: false, confirmedCount: 0, confirmedSerials: [] };
+    }
+
+    // Record permanent audit trail entries for confirmed CTS receipt
+    try {
+      const auditRecs = confirmedUnits.map(unit =>
+        buildScanInAuditRecord(unit, {
+          originSite: unit.cts_origin_site || 'Origin Service Site',
+          receivingSiteCode: unit.site_code || 'DC-MDC',
+          receivingSiteName: unit.site_name || 'Distribution Center (DC-MDC)',
+          referenceNumber: unit.cts_co_number || unit.cts_repair_id || unit.id,
+          intakeMethod: 'CTS Receipt Confirmed',
+          recordSource: 'scan_in',
+          notes: `Confirmed received at DC by ${confirmerName} (moved from On Hold to In Stock)`
+        })
+      );
+      if (auditRecs.length > 0) {
+        appendScanInAuditRecords(auditRecs);
+      }
+    } catch (e) {}
+
+    // Persist confirmed In Stock status to Supabase immediately
+    try {
+      await saveUnitsToSupabase(confirmedUnits);
+    } catch (e) {
+      console.warn('[useInventory] confirmCtsUnitsReceived cloud sync warning:', e?.message || e);
+    }
+
+    if (logAuditEvent) {
+      logAuditEvent({
+        action: 'CONFIRM_CTS_RECEIPT',
+        module: 'Receive Scan-In',
+        details: `Confirmed ${confirmedUnits.length} CTS unit(s) received at DC (On Hold → In Stock): ${confirmedUnits.map(u => u.serial_number).slice(0, 10).join(', ')}`
+      });
+    }
+
+    barcodeAudio.playSuccess();
+    return {
+      success: true,
+      confirmedCount: confirmedUnits.length,
+      confirmedSerials: confirmedUnits.map(u => u.serial_number)
+    };
+  };
+
   const updateUnitAssignment = async (serialNumber, newAssignment) => {
     if (!serialNumber) return;
     const cleanSerial = String(serialNumber).trim().toUpperCase();
     const rawAssignUpper = String(newAssignment || '').trim().toUpperCase();
-    const effectiveAssignment = rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER'
+    const effectiveAssignment = /\bCTS\b/.test(rawAssignUpper) || rawAssignUpper.includes('CONVERT TO STOCK')
+      ? 'CTS - Convert to Stock'
+      : rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER'
       ? 'Transfer Parts'
       : rawAssignUpper.includes('SVNR')
       ? 'SVNR - Service Non-Repair'
@@ -1983,7 +2134,9 @@ export function useInventory({
       const assignedType = item.dcAssignment || item.intake_assignment || item.intakeAssignment || item.notes || (isItemDc ? 'MDC - Forecasting' : (defaultAssignment || 'Branch Stock'));
       const assignedUpper = String(assignedType || '').trim().toUpperCase();
       const effectiveAssignment = isItemDc
-        ? (assignedUpper.includes('TRANSFER PARTS') || assignedUpper === 'TRANSFER'
+        ? (/\bCTS\b/.test(assignedUpper) || assignedUpper.includes('CONVERT TO STOCK')
+            ? 'CTS - Convert to Stock'
+            : assignedUpper.includes('TRANSFER PARTS') || assignedUpper === 'TRANSFER'
             ? 'Transfer Parts'
             : assignedUpper.includes('SVNR')
             ? 'SVNR - Service Non-Repair'
@@ -3202,13 +3355,30 @@ export function useInventory({
     }
 
     const nowIso = new Date().toISOString();
+    const isUnitCts =
+      /\bCTS\b/i.test(String(currentUnit.intake_assignment || currentUnit.notes || '')) ||
+      String(currentUnit.intake_assignment || currentUnit.notes || '').toUpperCase().includes('CONVERT TO STOCK') ||
+      Boolean(currentUnit.cts_repair_id || currentUnit.cts_co_number || currentUnit.cts_ar_number || currentUnit.cts_stock_type || currentUnit.cts_origin_site);
+
     const itemToAdd = {
       id: currentUnit.id || `unit-${cleanSerial}`,
       part_id: currentUnit.part_id,
       part_number: currentUnit.part_number,
-      description: currentUnit.description,
+      description: currentUnit.cts_part_description || currentUnit.description,
       serial_number: currentUnit.serial_number,
       box_number: boxNumber,
+      ...(currentUnit.intake_assignment ? { intake_assignment: currentUnit.intake_assignment } : {}),
+      ...(isUnitCts ? {
+        is_cts: true,
+        cts_model: currentUnit.cts_model || currentUnit.iphone_model || null,
+        cts_repair_id: currentUnit.cts_repair_id || null,
+        cts_co_number: currentUnit.cts_co_number || null,
+        cts_ar_number: currentUnit.cts_ar_number || null,
+        cts_stock_type: currentUnit.cts_stock_type || null,
+        cts_origin_site: currentUnit.cts_origin_site || null,
+        cts_received_date: currentUnit.cts_received_date || (currentUnit.received_at ? String(currentUnit.received_at).slice(0, 10) : null),
+        cts_part_description: currentUnit.cts_part_description || currentUnit.description || null
+      } : {}),
       ...(allowOverride ? {
         is_override_transfer: true,
         override_reason: overrideReason || 'Returned to DC — Reassigned to New Site',
@@ -3689,6 +3859,7 @@ export function useInventory({
     setMasterlistData,
     addScanInUnit,
     deleteScanInUnit,
+    confirmCtsUnitsReceived,
     updateUnitAssignment,
     updateUnitDetails,
     batchAddScanInUnits,

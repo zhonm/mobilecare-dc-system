@@ -45,7 +45,7 @@ export const executeSaveUnitsToSupabase = async ({
       });
     }
 
-    const VALID_DB_STATUSES = new Set(['in_stock', 'allocated', 'packed', 'shipped', 'delivered', 'received', 'damaged', 'returned']);
+    const VALID_DB_STATUSES = new Set(['in_stock', 'on_hold', 'allocated', 'packed', 'shipped', 'delivered', 'received', 'damaged', 'returned']);
     const dbRows = units.map(u => {
       const pn = (u.part_number || 'UNKNOWN').toUpperCase();
       const partId = existingPartsMap.get(pn) || u.part_id;
@@ -154,11 +154,14 @@ export const executeUpdateUnitAssignment = async ({
 
   if (!targetSerial) return;
 
-  const validAssignment = newAssignment === 'Transfer Parts' || String(newAssignment).toUpperCase().includes('TRANSFER PARTS') || String(newAssignment).toUpperCase() === 'TRANSFER'
+  const upperAssign = String(newAssignment || '').toUpperCase();
+  const validAssignment = newAssignment === 'CTS - Convert to Stock' || /\bCTS\b/.test(upperAssign) || upperAssign.includes('CONVERT TO STOCK')
+    ? 'CTS - Convert to Stock'
+    : newAssignment === 'Transfer Parts' || upperAssign.includes('TRANSFER PARTS') || upperAssign === 'TRANSFER'
     ? 'Transfer Parts'
-    : newAssignment === 'SVNR - Service Non-Repair' || String(newAssignment).includes('SVNR')
+    : newAssignment === 'SVNR - Service Non-Repair' || upperAssign.includes('SVNR')
     ? 'SVNR - Service Non-Repair'
-    : newAssignment === 'DC - CRBR' || String(newAssignment).includes('CRBR')
+    : newAssignment === 'DC - CRBR' || upperAssign.includes('CRBR')
     ? 'DC - CRBR'
     : 'MDC - Forecasting';
 

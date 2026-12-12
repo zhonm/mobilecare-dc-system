@@ -413,61 +413,229 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       cellPaddingY = 0.8;
     }
 
-    const tableData = chunkItems.map((item, index) => {
-      const globalIndex = startIndex + index + 1;
-      const itemBoxStr = item.box_number 
-        ? (String(item.box_number).includes('/') ? item.box_number : `${item.box_number}/${shipment.total_boxes || 1}`)
-        : boxDisplay;
+    const isCtsManifestItem = (it) => Boolean(
+      it && (
+        it.is_cts ||
+        /\bCTS\b/i.test(String(it.intake_assignment || it.assignment || '')) ||
+        String(it.intake_assignment || it.assignment || '').toUpperCase().includes('CONVERT TO STOCK') ||
+        it.cts_repair_id || it.cts_co_number || it.cts_ar_number || it.cts_stock_type || it.cts_origin_site
+      )
+    );
+    const manifestHasCtsItems =
+      (items || []).some(isCtsManifestItem) ||
+      /\bCTS\b/i.test(String(shipment?.remarks || '')) ||
+      String(shipment?.remarks || '').toUpperCase().includes('CONVERT TO STOCK');
 
-      return [
-        globalIndex,
-        item.part_number || item.partNumber || '',
-        item.description || item.partDescription || '',
-        item.serial_number || item.serialNumber || '',
-        itemBoxStr
-      ];
-    });
+    // Format compact Origin Site name for clean table column display (e.g. "APP MEG — MOBILECARE - APP MEGAMALL" -> "APP MEG\nMegamall")
+    const formatCompactOriginSite = (rawOrigin) => {
+      if (!rawOrigin) return '—';
+      const str = String(rawOrigin).trim();
+      const partsArr = str.split(/\s*[—–-]\s*/);
+      if (partsArr.length >= 2) {
+        const code = partsArr[0].trim();
+        const rest = partsArr.slice(1).join(' - ')
+          .replace(/^MOBILECARE\s*-\s*/i, '')
+          .replace(/^APP\s+|^ASP\s+/i, '')
+          .trim();
+        if (rest && rest.toUpperCase() !== code.toUpperCase()) {
+          const titleRest = rest.toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+          return `${code} (${titleRest})`;
+        }
+        return code;
+      }
+      return str.replace(/^MOBILECARE\s*-\s*/i, '');
+    };
 
-    const col0 = 8;
-    const col1 = 28;
-    const col4 = 16;
-    const col3 = 56;
-    const col2 = tableWidth - col0 - col1 - col3 - col4;
+    const formatCtsReceivedDate = (rawDate) => {
+      if (!rawDate) return '';
+      const str = String(rawDate).trim();
+      const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) return `${m[2]}/${m[3]}/${m[1]}`;
+      return str;
+    };
 
-    autoTable(doc, {
-      startY: tableStartY,
-      head: [['#', 'PART NUMBER', 'DESCRIPTION', 'SERIAL NUMBER', 'BOX #']],
-      body: tableData,
-      theme: 'grid',
-      showHead: 'firstPage',
-      headStyles: {
-        fillColor: [84, 89, 95], // Charcoal #54595F matching MSPI DC Packing List
-        textColor: [255, 255, 255],
-        fontStyle: 'bold',
-        fontSize: tableFontSize + 0.2,
-        halign: 'center',
-        valign: 'middle',
-        cellPadding: cellPaddingY + 0.2
-      },
-      bodyStyles: {
-        fontSize: tableFontSize,
-        textColor: [15, 23, 42],
-        cellPadding: cellPaddingY
-      },
-      alternateRowStyles: {
-        fillColor: [248, 250, 252] // Crisp subtle alternate row tint for effortless line scanning
-      },
-      tableLineColor: [203, 213, 225],
-      tableLineWidth: 0.15,
-      columnStyles: {
-        0: { halign: 'center', cellWidth: col0 },
-        1: { halign: 'center', cellWidth: col1, fontStyle: 'bold' },
-        2: { halign: 'left', cellWidth: col2 },
-        3: { halign: 'center', cellWidth: col3, font: 'helvetica', fontStyle: 'normal' },
-        4: { halign: 'center', cellWidth: col4 }
-      },
-      margin: { left: margin, right: margin }
-    });
+    if (manifestHasCtsItems) {
+      // Subtle corporate CTS manifest strip above the table
+      doc.setFillColor(240, 253, 250); // Soft Teal 50 (#f0fdfa)
+      doc.setDrawColor(153, 246, 228); // Teal 200 (#99f6e4)
+      doc.setLineWidth(0.25);
+      doc.roundedRect(margin, tableStartY, tableWidth, 6.2, 1.2, 1.2, 'FD');
+      doc.setFillColor(13, 148, 136); // Teal 600 accent bar
+      doc.rect(margin, tableStartY, 2.2, 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.4);
+      doc.setTextColor(15, 118, 110); // Teal 700
+      doc.text('CTS — CONVERT TO STOCK DISPATCH MANIFEST', margin + 4.5, tableStartY + 4.0);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Complete Device / Whole-Unit & Reference Traceability Record', pageWidth - margin - 2.5, tableStartY + 4.0, { align: 'right' });
+      tableStartY += 8.2;
+
+      const ctsTableData = chunkItems.map((item, index) => {
+        const globalIndex = startIndex + index + 1;
+        const itemBoxStr = item.box_number
+          ? (String(item.box_number).includes('/') ? item.box_number : `${item.box_number}/${shipment.total_boxes || 1}`)
+          : boxDisplay;
+
+        const pn = item.part_number || item.partNumber || '';
+        const model = item.cts_model || item.iphone_model || '';
+        const partModelCell = model ? `${pn}\n${model}` : pn;
+
+        const desc = item.cts_part_description || item.description || item.partDescription || '';
+        const stockType = item.cts_stock_type ? `Type: ${item.cts_stock_type}` : '';
+        const descCell = stockType ? `${desc}\n${stockType}` : desc;
+
+        const serial = item.serial_number || item.serialNumber || '';
+
+        const refLines = [
+          item.cts_repair_id ? `Repair: ${item.cts_repair_id}` : null,
+          item.cts_co_number ? `CO: ${item.cts_co_number}` : null,
+          item.cts_ar_number ? `AR: ${item.cts_ar_number}` : null
+        ].filter(Boolean);
+        const refCell = refLines.length > 0 ? refLines.join('\n') : '—';
+
+        const originText = formatCompactOriginSite(item.cts_origin_site);
+        const recvText = item.cts_received_date ? `Recv: ${formatCtsReceivedDate(item.cts_received_date)}` : '';
+        const originCell = [originText, recvText].filter(Boolean).join('\n') || '—';
+
+        const sealStatus = item.cts_seal_status === 'Opened'
+          ? 'OPENED'
+          : item.cts_seal_status === 'Sealed'
+          ? 'SEALED'
+          : 'CHECK';
+
+        return [
+          globalIndex,
+          partModelCell,
+          descCell,
+          serial,
+          refCell,
+          originCell,
+          sealStatus,
+          itemBoxStr
+        ];
+      });
+
+      const c0 = 6;   // #
+      const c1 = 28;  // PART # / MODEL
+      const c3 = 30;  // SERIAL NUMBER
+      const c4 = 36;  // REFERENCE IDS (Repair, CO, AR)
+      const c5 = 24;  // ORIGIN / RECEIVED
+      const c6 = 14;  // OPENED?
+      const c7 = 10;  // BOX
+      const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7; // DESCRIPTION & STOCK (38mm)
+
+      autoTable(doc, {
+        startY: tableStartY,
+        head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'ORIGIN / RECV', 'OPENED?', 'BOX']],
+        body: ctsTableData,
+        theme: 'grid',
+        showHead: 'firstPage',
+        headStyles: {
+          fillColor: [15, 118, 110], // Corporate Teal 700 (#0f766e)
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 6.7,
+          halign: 'center',
+          valign: 'middle',
+          cellPadding: { top: 2.0, bottom: 2.0, left: 1.2, right: 1.2 }
+        },
+        bodyStyles: {
+          fontSize: 6.8,
+          textColor: [15, 23, 42],
+          valign: 'middle',
+          lineHeight: 1.25,
+          cellPadding: { top: 2.2, bottom: 2.2, left: 1.5, right: 1.5 }
+        },
+        alternateRowStyles: {
+          fillColor: [248, 250, 252]
+        },
+        tableLineColor: [203, 213, 225],
+        tableLineWidth: 0.18,
+        columnStyles: {
+          0: { halign: 'center', cellWidth: c0, textColor: [100, 116, 139] },
+          1: { halign: 'left', cellWidth: c1, fontStyle: 'bold' },
+          2: { halign: 'left', cellWidth: c2 },
+          3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161] },
+          4: { halign: 'left', cellWidth: c4, fontSize: 6.5, textColor: [30, 41, 59] },
+          5: { halign: 'left', cellWidth: c5, fontSize: 6.5, textColor: [51, 65, 85] },
+          6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.6 },
+          7: { halign: 'center', cellWidth: c7, fontStyle: 'bold' }
+        },
+        didParseCell: (hookData) => {
+          if (hookData.section === 'body' && hookData.column.index === 6) {
+            const val = String(hookData.cell.raw || '').toUpperCase();
+            if (val === 'OPENED') {
+              hookData.cell.styles.textColor = [180, 83, 9];
+              hookData.cell.styles.fillColor = [255, 251, 235];
+            } else if (val === 'SEALED') {
+              hookData.cell.styles.textColor = [15, 118, 110];
+              hookData.cell.styles.fillColor = [240, 253, 250];
+            } else {
+              hookData.cell.styles.textColor = [100, 116, 139];
+            }
+          }
+        },
+        margin: { left: margin, right: margin }
+      });
+    } else {
+      const tableData = chunkItems.map((item, index) => {
+        const globalIndex = startIndex + index + 1;
+        const itemBoxStr = item.box_number 
+          ? (String(item.box_number).includes('/') ? item.box_number : `${item.box_number}/${shipment.total_boxes || 1}`)
+          : boxDisplay;
+
+        return [
+          globalIndex,
+          item.part_number || item.partNumber || '',
+          item.description || item.partDescription || '',
+          item.serial_number || item.serialNumber || '',
+          itemBoxStr
+        ];
+      });
+
+      const col0 = 8;
+      const col1 = 28;
+      const col4 = 16;
+      const col3 = 56;
+      const col2 = tableWidth - col0 - col1 - col3 - col4;
+
+      autoTable(doc, {
+        startY: tableStartY,
+        head: [['#', 'PART NUMBER', 'DESCRIPTION', 'SERIAL NUMBER', 'BOX #']],
+        body: tableData,
+        theme: 'grid',
+        showHead: 'firstPage',
+        headStyles: {
+          fillColor: [84, 89, 95], // Charcoal #54595F matching MSPI DC Packing List
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: tableFontSize + 0.2,
+          halign: 'center',
+          valign: 'middle',
+          cellPadding: cellPaddingY + 0.2
+        },
+        bodyStyles: {
+          fontSize: tableFontSize,
+          textColor: [15, 23, 42],
+          cellPadding: cellPaddingY
+        },
+        alternateRowStyles: {
+          fillColor: [248, 250, 252] // Crisp subtle alternate row tint for effortless line scanning
+        },
+        tableLineColor: [203, 213, 225],
+        tableLineWidth: 0.15,
+        columnStyles: {
+          0: { halign: 'center', cellWidth: col0 },
+          1: { halign: 'center', cellWidth: col1, fontStyle: 'bold' },
+          2: { halign: 'left', cellWidth: col2 },
+          3: { halign: 'center', cellWidth: col3, font: 'helvetica', fontStyle: 'normal' },
+          4: { halign: 'center', cellWidth: col4 }
+        },
+        margin: { left: margin, right: margin }
+      });
+    }
 
     const finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY : (tableStartY + 30);
 
@@ -492,7 +660,13 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       doc.text('Remarks', margin, totalsY + 2.2);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.8);
-      doc.text(shipment.remarks || 'KGB PARTS', margin, totalsY + 6.2);
+      const rawRemarks = shipment.remarks || 'KGB PARTS';
+      const effectiveRemarks = manifestHasCtsItems
+        ? (rawRemarks === 'KGB PARTS'
+            ? 'CTS - CONVERT TO STOCK'
+            : (rawRemarks.toUpperCase().includes('CTS') ? rawRemarks : `${rawRemarks} • CTS - CONVERT TO STOCK`))
+        : rawRemarks;
+      doc.text(effectiveRemarks, margin, totalsY + 6.2);
 
       // Totals Box (Right Aligned)
       doc.setFillColor(84, 89, 95);
@@ -526,7 +700,17 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       doc.text('DECLARED VALUE', totalBoxX + 20, totalsY + boxRowHeight * 2 + (boxRowHeight * 0.7), { align: 'center' });
       doc.setTextColor(15, 23, 42);
       doc.setFontSize(7);
-      doc.text(`PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, totalValX, totalsY + boxRowHeight * 2 + (boxRowHeight * 0.7), { align: 'right' });
+      const manualDeclaredNum = shipment.manual_declared_value !== undefined && shipment.manual_declared_value !== ''
+        ? Number(shipment.manual_declared_value)
+        : (shipment.is_manual_declared_value ? Number(shipment.declared_value || 0) : null);
+      const declaredValLabel = manifestHasCtsItems
+        ? (manualDeclaredNum !== null && !Number.isNaN(manualDeclaredNum) && manualDeclaredNum > 0
+            ? `PHP ${manualDeclaredNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : (shipment.is_manual_declared_value || !shipment.declared_value
+                ? 'PHP ______________'
+                : `PHP ${Number(shipment.declared_value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`))
+        : `PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      doc.text(declaredValLabel, totalValX, totalsY + boxRowHeight * 2 + (boxRowHeight * 0.7), { align: 'right' });
 
       // Signatures Section (Clean divider and crisp 2-column layout aligned with table)
       const sigLineY = totalsY + (boxRowHeight * 3) + 6;
@@ -3533,4 +3717,312 @@ export function printConsumablesToolsPackingListDirect(shipment = {}, options = 
     }
   }
   return doc;
+}
+
+/**
+ * Generates a dedicated Site-to-DC CTS (Convert to Stock) Return Packing List PDF.
+ * Designed specifically for CTS whole units/devices so DC can generate and send the
+ * printable manifest back to each origin branch for shipment to DC (NES address).
+ */
+export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+  const tableWidth = pageWidth - margin * 2;
+
+  const originSiteName = options.originSiteName || items[0]?.origin_site_name || items[0]?.cts_origin_site || 'ORIGIN SERVICE HUB';
+  const originSiteCode = options.originSiteCode || items[0]?.origin_site_code || 'SITE';
+  const originSiteAddress = options.originSiteAddress || items[0]?.origin_site_address || '';
+  const courier = 'Warehouse Team';
+  const nowDate = new Date();
+  const dateStamp = `${String(nowDate.getMonth() + 1).padStart(2, '0')}${String(nowDate.getDate()).padStart(2, '0')}${String(nowDate.getFullYear()).slice(-2)}`;
+  const cleanCode = String(originSiteCode).replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+  const manifestRef = options.manifestRef || `CTS-${cleanCode}-${dateStamp}`;
+  const createdDateStr = nowDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+  const maxBox = items.reduce((mx, it) => Math.max(mx, parseInt(it?.box_number, 10) || 1), 1);
+  const totalBoxes = Math.max(1, options.totalBoxes || maxBox);
+
+  const formatDateDisp = (rawDate) => {
+    if (!rawDate) return '—';
+    const str = String(rawDate).trim();
+    const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[2]}/${m[3]}/${m[1]}`;
+    return str;
+  };
+
+  // ── HEADER ──────────────────────────────────────────────────────────────────
+  // Top Teal Accent Bar
+  doc.setFillColor(15, 118, 110);
+  doc.rect(0, 0, pageWidth, 3.5, 'F');
+
+  // Logo + Title
+  try {
+    doc.addImage(MDC_DC_LOGO_NO_BG_BASE64, 'PNG', margin, 8, 42, 13.5);
+  } catch {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    doc.text('MOBILE CARE DC', margin, 16);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text('CTS STOCK PACKING LIST', pageWidth / 2 + 12, 13, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 118, 110);
+  doc.text('SITE-TO-DC CONVERT TO STOCK RETURN MANIFEST', pageWidth / 2 + 12, 17.8, { align: 'center' });
+
+  // Right Metadata Box (aligned flush with Ship From + Ship To cards on the left: 12.2 + 1.4 + 19.4 = 33.0mm)
+  const metaX = pageWidth - margin - 64;
+  const metaY = 23;
+  const metaW = 64;
+  const metaH = 33;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(metaX, metaY, metaW, metaH, 1.5, 1.5, 'FD');
+
+  const metaRows = [
+    ['CTS REF #:', manifestRef, true],
+    ['GENERATED:', createdDateStr, false],
+    ['SHIP DATE:', '__________________', false],
+    ['COURIER:', courier, false],
+    ['WAYBILL #:', '__________________', false],
+    ['QTY / BOXES:', `${items.length} unit${items.length === 1 ? '' : 's'}  /  ${totalBoxes} box${totalBoxes === 1 ? '' : 'es'}`, true]
+  ];
+  metaRows.forEach(([lbl, val, isBold], idx) => {
+    const ry = metaY + 5.2 + idx * 5.0;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(lbl, metaX + 2.5, ry);
+    doc.setFont('helvetica', isBold ? 'bold' : 'normal');
+    doc.setFontSize(7.1);
+    doc.setTextColor(isBold ? 15 : 51, isBold ? 23 : 65, isBold ? 42 : 85);
+    doc.text(String(val), metaX + metaW - 2.5, ry, { align: 'right' });
+  });
+
+  // Left: Ship From (Origin Site) & Ship To (DC NES Destination) Cards
+  const leftCardW = tableWidth - metaW - 4;
+  // Card 1: SHIP FROM (Origin Site)
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, metaY, leftCardW, 12.2, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.6);
+  doc.setTextColor(100, 116, 139);
+  doc.text('SHIP FROM (ORIGIN SERVICE SITE):', margin + 2.8, metaY + 3.8);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  const safeOriginTitle = doc.splitTextToSize(String(originSiteName).toUpperCase(), leftCardW - 6)[0] || '';
+  doc.text(safeOriginTitle, margin + 2.8, metaY + 7.6);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.6);
+  doc.setTextColor(71, 85, 105);
+  const rawOriginSub = originSiteAddress ? String(originSiteAddress) : `Site Code: ${originSiteCode} • CTS Return to Central DC`;
+  const safeOriginSub = doc.splitTextToSize(rawOriginSub, leftCardW - 6)[0] || '';
+  doc.text(safeOriginSub, margin + 2.8, metaY + 10.8);
+
+  // Card 2: SHIP TO (DC NES DESTINATION ADDRESS — Highlighted, zero overflow)
+  const shipToY = metaY + 13.6;
+  const shipToH = 19.4;
+  doc.setFillColor(240, 253, 250);
+  doc.setDrawColor(13, 148, 136);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(margin, shipToY, leftCardW, shipToH, 1.5, 1.5, 'FD');
+  doc.setFillColor(13, 148, 136);
+  doc.roundedRect(margin + 1.1, shipToY + 1.4, 1.3, shipToH - 2.8, 0.65, 0.65, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.6);
+  doc.setTextColor(15, 118, 110);
+  doc.text('SHIP TO (DISTRIBUTION CENTER — NES RETURN ADDRESS):', margin + 4.4, shipToY + 3.8);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text('MOBILE CARE SERVICES PHILS. INC. (DC-MDC)', margin + 4.4, shipToY + 7.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.1);
+  doc.setTextColor(15, 118, 110);
+  doc.text('2/L Northeast Square (NES), #47 Connecticut St., Northeast Greenhills', margin + 4.4, shipToY + 10.9);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.0);
+  doc.setTextColor(30, 41, 59);
+  doc.text('San Juan City, Metro Manila, Philippines', margin + 4.4, shipToY + 14.1);
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(6.6);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Attn: Business & Distribution Center — CTS Stock Receiving', margin + 4.4, shipToY + 17.2);
+
+  // ── CTS ITEMS TABLE (7 Clean Structured Columns) ───────────────────────────
+  const tableStartY = shipToY + 23;
+  const tableRows = items.map((item, idx) => {
+    const pn = item.part_number || item.partNumber || '';
+    const model = item.cts_model || item.iphone_model || '';
+    const partModelCell = model ? `${pn}\n${model}` : pn;
+
+    const desc = item.cts_part_description || item.description || '';
+    const stockType = item.cts_stock_type ? `Type: ${item.cts_stock_type}` : '';
+    const descCell = stockType ? `${desc}\n${stockType}` : desc;
+
+    const serial = item.serial_number || item.serialNumber || '';
+
+    const refLines = [
+      item.cts_repair_id ? `Repair: ${item.cts_repair_id}` : null,
+      item.cts_co_number ? `CO: ${item.cts_co_number}` : null,
+      item.cts_ar_number ? `AR: ${item.cts_ar_number}` : null
+    ].filter(Boolean);
+    const refCell = refLines.length > 0 ? refLines.join('\n') : '—';
+
+    const recvLine = item.cts_received_date ? `Recv: ${formatDateDisp(item.cts_received_date)}` : '';
+    const remarksLine = item.remarks ? String(item.remarks).slice(0, 36) : '';
+    const recvRemarksCell = [recvLine, remarksLine].filter(Boolean).join('\n') || '—';
+
+    const sealText = item.cts_seal_status === 'Opened'
+      ? 'OPENED'
+      : item.cts_seal_status === 'Sealed'
+      ? 'SEALED'
+      : '[ ] Opened\n[ ] Sealed';
+
+    const itemBox = `${parseInt(item.box_number, 10) || 1}/${totalBoxes}`;
+
+    return [idx + 1, partModelCell, descCell, serial, refCell, recvRemarksCell, sealText, itemBox];
+  });
+
+  const c0 = 6;
+  const c1 = 28;
+  const c3 = 30;
+  const c4 = 36;
+  const c5 = 24;
+  const c6 = 15;
+  const c7 = 9;
+  const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7;
+
+  autoTable(doc, {
+    startY: tableStartY,
+    head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'RECV / REMARKS', 'OPENED?', 'BOX']],
+    body: tableRows,
+    theme: 'grid',
+    headStyles: {
+      fillColor: [15, 118, 110],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 6.7,
+      halign: 'center',
+      valign: 'middle',
+      cellPadding: { top: 2.0, bottom: 2.0, left: 1.2, right: 1.2 }
+    },
+    bodyStyles: {
+      fontSize: 6.8,
+      textColor: [15, 23, 42],
+      valign: 'middle',
+      lineHeight: 1.25,
+      cellPadding: { top: 2.2, bottom: 2.2, left: 1.5, right: 1.5 }
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252]
+    },
+    tableLineColor: [203, 213, 225],
+    tableLineWidth: 0.18,
+    columnStyles: {
+      0: { halign: 'center', cellWidth: c0, textColor: [100, 116, 139] },
+      1: { halign: 'left', cellWidth: c1, fontStyle: 'bold' },
+      2: { halign: 'left', cellWidth: c2 },
+      3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161] },
+      4: { halign: 'left', cellWidth: c4, fontSize: 6.5, textColor: [30, 41, 59] },
+      5: { halign: 'left', cellWidth: c5, fontSize: 6.5, textColor: [51, 65, 85] },
+      6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.4 },
+      7: { halign: 'center', cellWidth: c7, fontStyle: 'bold' }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  let afterTableY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : tableStartY + 25) + 6;
+  if (afterTableY > pageHeight - 58) {
+    doc.addPage();
+    afterTableY = 18;
+  }
+
+  // ── SITE PACKING & SHIPPING INSTRUCTIONS ───────────────────────────────────
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, afterTableY, tableWidth, 21.2, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text('SITE DISPATCH INSTRUCTIONS (CTS STOCK TO DC — NES):', margin + 3, afterTableY + 4.4);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    '1. Verify every Serial #, Repair ID, CO #, and AR # against the physical CTS units before sealing the package.',
+    margin + 3,
+    afterTableY + 8.4
+  );
+  doc.text(
+    '2. Check the appropriate box ("Opened" or "Sealed") for each item on the packing list.',
+    margin + 3,
+    afterTableY + 11.9
+  );
+  doc.text(
+    '3. Print 2 copies of this packing list: place 1 copy inside the box and attach 1 copy securely on the outside pouch.',
+    margin + 3,
+    afterTableY + 15.4
+  );
+  doc.text(
+    '4. Ship to MOBILE CARE DC — 2/L Northeast Square (NES), #47 Connecticut St., Northeast Greenhills, San Juan City, Metro Manila.',
+    margin + 3,
+    afterTableY + 18.9
+  );
+
+  // ── 3-PARTY SIGN-OFF BLOCK ─────────────────────────────────────────────────
+  const sigY = afterTableY + 25.2;
+  const colW = (tableWidth - 8) / 3;
+  const signBoxes = [
+    { title: '1. PREPARED & PACKED BY (ORIGIN SITE)', sub1: 'Site Staff Signature & Printed Name', sub2: 'Date Dispatched: __________________' },
+    { title: '2. PICKED UP BY (COURIER / RIDER)', sub1: 'Rider / Courier Signature & Name', sub2: 'Waybill / Plate #: __________________' },
+    { title: '3. RECEIVED & VERIFIED BY (DC — NES)', sub1: 'DC Receiving', sub2: 'Date Received: ____________________' }
+  ];
+
+  signBoxes.forEach((sb, idx) => {
+    const bx = margin + idx * (colW + 4);
+    doc.setDrawColor(203, 213, 225);
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(bx, sigY, colW, 25, 1.2, 1.2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.4);
+    doc.setTextColor(15, 118, 110);
+    doc.text(sb.title, bx + 2.5, sigY + 4.2);
+    doc.setDrawColor(148, 163, 184);
+    doc.line(bx + 3, sigY + 14.5, bx + colW - 3, sigY + 14.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.4);
+    doc.setTextColor(71, 85, 105);
+    doc.text(sb.sub1, bx + 2.5, sigY + 18.2);
+    doc.text(sb.sub2, bx + 2.5, sigY + 22.2);
+  });
+
+  // ── FOOTER ON ALL PAGES ────────────────────────────────────────────────────
+  const totalPages = doc.internal.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `CONFIDENTIAL — MOBILE CARE SERVICES PHILS. INC. (CTS SITE-TO-DC PACKING LIST • ${manifestRef})`,
+      margin,
+      pageHeight - 6
+    );
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 6, { align: 'right' });
+  }
+
+  const fileName = `CTS_PACKING_LIST_${cleanCode}_${dateStamp}.pdf`;
+  if (typeof window !== 'undefined' && doc.save) {
+    doc.save(fileName);
+  }
+  return { doc, fileName, manifestRef };
 }

@@ -509,6 +509,14 @@ export function compactInventoryUnit(u) {
   if (u.updated_at) c.up = u.updated_at;
   if (u.is_fixably_synced || String(u.source || '').includes('fixably')) c.fx = 1;
   if (u.is_unserialized) c.un = 1;
+  if (u.cts_model) c.cm = u.cts_model;
+  if (u.cts_repair_id) c.cr = u.cts_repair_id;
+  if (u.cts_co_number) c.cc = u.cts_co_number;
+  if (u.cts_ar_number) c.ca = u.cts_ar_number;
+  if (u.cts_stock_type) c.cs = u.cts_stock_type;
+  if (u.cts_origin_site) c.co = u.cts_origin_site;
+  if (u.cts_received_date) c.cd = u.cts_received_date;
+  if (u.cts_part_description) c.cp = u.cts_part_description;
   return c;
 }
 
@@ -555,6 +563,14 @@ export function expandInventoryUnit(c) {
     transfer_slip_number: c.ts || null,
     transferred_to_site_code: c.tc || null,
     box_number: c.b || 1,
+    ...(c.cm ? { cts_model: c.cm, iphone_model: c.cm } : {}),
+    ...(c.cr ? { cts_repair_id: c.cr } : {}),
+    ...(c.cc ? { cts_co_number: c.cc } : {}),
+    ...(c.ca ? { cts_ar_number: c.ca } : {}),
+    ...(c.cs ? { cts_stock_type: c.cs } : {}),
+    ...(c.co ? { cts_origin_site: c.co } : {}),
+    ...(c.cd ? { cts_received_date: c.cd } : {}),
+    ...(c.cp ? { cts_part_description: c.cp } : {}),
     updated_at: c.up || c.r || new Date().toISOString()
   };
 }
@@ -1828,7 +1844,8 @@ export function filterAvailableDcInStockUnits({
   activePackDraft = null,
   shipments = [],
   sessionScans = null,
-  sites = []
+  sites = [],
+  includeOnHold = false
 } = {}) {
   // 1. Track serials in active packing drafts and finalized shipments with their event timestamps
   const packedSerialsTimeMap = new Map();
@@ -1935,7 +1952,7 @@ export function filterAvailableDcInStockUnits({
 
     // Exclude items marked with status packed, shipped, dispatched, or allocated
     if (u.status === 'packed' || u.status === 'shipped' || u.status === 'dispatched' || u.status === 'allocated') return false;
-    if (u.status !== 'in_stock' && u.status) return false;
+    if (u.status !== 'in_stock' && !(includeOnHold && u.status === 'on_hold') && u.status) return false;
 
     // Exclude items in active packing draft or shipments UNLESS the unit was scanned in the current receiving session
     // or newly received/synced into DC warehouse after that historical shipment

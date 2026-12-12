@@ -37,6 +37,7 @@ export function isValidAuditRecord(rec) {
 function normalizeClassification(raw) {
   const s = String(raw || '').trim();
   const u = s.toUpperCase();
+  if (/\bCTS\b/.test(u) || u.includes('CONVERT TO STOCK')) return 'CTS - Convert to Stock';
   if (u.includes('TRANSFER PARTS') || u === 'TRANSFER') return 'Transfer Parts';
   if (u.includes('SVNR') || u.includes('NON-REPAIR') || u.includes('NON REPAIR')) return 'SVNR - Service Non-Repair';
   if (u.includes('CRBR')) return 'DC - CRBR';

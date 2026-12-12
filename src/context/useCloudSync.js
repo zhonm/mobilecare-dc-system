@@ -3536,7 +3536,9 @@ export function useCloudSync({
                   : targetStatus;
 
                 const rawAssignSource = String(dbU.intake_assignment || meta?.intake_assignment || dbU.notes || '').toUpperCase();
-                const assign = rawAssignSource.includes('TRANSFER PARTS') || rawAssignSource === 'TRANSFER'
+                const assign = /\bCTS\b/.test(rawAssignSource) || rawAssignSource.includes('CONVERT TO STOCK')
+                  ? 'CTS - Convert to Stock'
+                  : rawAssignSource.includes('TRANSFER PARTS') || rawAssignSource === 'TRANSFER'
                   ? 'Transfer Parts'
                   : rawAssignSource.includes('SVNR')
                   ? 'SVNR - Service Non-Repair'
@@ -3560,12 +3562,21 @@ export function useCloudSync({
                   id: dbU.id || `unit-${cleanSerial}`,
                   part_id: hasMetaPartOverride ? (partObj?.id || `part-${effectivePn}`) : (partJoined?.id || partObj?.id || dbU.part_id),
                   part_number: hasMetaPartOverride ? effectivePn : (partJoined?.part_number || effectivePn),
-                  description: hasMetaPartOverride ? (partObj?.description || meta?.description || effectiveDesc) : (partJoined?.description || effectiveDesc),
+                  description: meta?.cts_part_description || (hasMetaPartOverride ? (partObj?.description || meta?.description || effectiveDesc) : (partJoined?.description || effectiveDesc)),
+                  iphone_model: meta?.iphone_model || meta?.cts_model || dbU.iphone_model || partJoined?.iphone_model || null,
                   category_id: partJoined?.category_id || partObj?.category_id || dbU.category_id,
                   stocking_price: partJoined?.stocking_price || partObj?.stocking_price || dbU.stocking_price || 99,
                   serial_number: cleanSerial,
                   intake_assignment: assign,
-                  notes: rawNotesWithoutMeta && !rawNotesWithoutMeta.includes('CRBR') && !rawNotesWithoutMeta.includes('SVNR') && !rawNotesWithoutMeta.includes('Forecasting') && !rawNotesWithoutMeta.toUpperCase().includes('TRANSFER PARTS') ? `${assign} | ${rawNotesWithoutMeta}` : (rawNotesWithoutMeta || assign),
+                  notes: rawNotesWithoutMeta && !/\bCTS\b/i.test(rawNotesWithoutMeta) && !rawNotesWithoutMeta.toUpperCase().includes('CONVERT TO STOCK') && !rawNotesWithoutMeta.includes('CRBR') && !rawNotesWithoutMeta.includes('SVNR') && !rawNotesWithoutMeta.includes('Forecasting') && !rawNotesWithoutMeta.toUpperCase().includes('TRANSFER PARTS') ? `${assign} | ${rawNotesWithoutMeta}` : (rawNotesWithoutMeta || assign),
+                  cts_model: meta?.cts_model || dbU.cts_model || null,
+                  cts_repair_id: meta?.cts_repair_id || dbU.cts_repair_id || null,
+                  cts_co_number: meta?.cts_co_number || dbU.cts_co_number || null,
+                  cts_ar_number: meta?.cts_ar_number || dbU.cts_ar_number || null,
+                  cts_stock_type: meta?.cts_stock_type || dbU.cts_stock_type || null,
+                  cts_origin_site: meta?.cts_origin_site || dbU.cts_origin_site || null,
+                  cts_received_date: meta?.cts_received_date || dbU.cts_received_date || null,
+                  cts_part_description: meta?.cts_part_description || dbU.cts_part_description || null,
                   current_site_id: siteJoined?.id || targetSiteId,
                   site_code: siteJoined?.code || meta?.site_code || recvInfo?.site_code || dbU.site_code || 'DC-MDC',
                   site_name: siteJoined?.name || meta?.site_name || null,
@@ -3737,12 +3748,15 @@ export function useCloudSync({
                 const canonicalSiteName = isDcItem
                   ? (dcSiteJoinedGlobal?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center')
                   : (siteJoined?.name || it.siteName || `${rawSiteCode} Branch`);
+                const stockNameUpper = String(it.stockName || '').toUpperCase();
                 const dcAssign = isDcItem
-                  ? (it.dcAssignment || (String(it.stockName || '').toUpperCase().includes('CRBR')
+                  ? (it.dcAssignment || (/\bCTS\b/.test(stockNameUpper) || stockNameUpper.includes('CONVERT TO STOCK')
+                      ? 'CTS - Convert to Stock'
+                      : stockNameUpper.includes('CRBR')
                       ? 'DC - CRBR'
-                      : String(it.stockName || '').toUpperCase().includes('SVNR')
+                      : stockNameUpper.includes('SVNR')
                         ? 'SVNR - Service Non-Repair'
-                        : String(it.stockName || '').toUpperCase().includes('TRANSFER')
+                        : stockNameUpper.includes('TRANSFER')
                           ? 'Transfer Parts'
                           : 'MDC - Forecasting'))
                   : `${rawSiteCode} Stock`;
@@ -3938,7 +3952,9 @@ export function useCloudSync({
                           : (u.status || 'in_stock'));
 
                     const rawAssignStr = String(u.intake_assignment || u.notes || '').toUpperCase();
-                    const rawAssign = rawAssignStr.includes('TRANSFER PARTS') || rawAssignStr === 'TRANSFER'
+                    const rawAssign = /\bCTS\b/.test(rawAssignStr) || rawAssignStr.includes('CONVERT TO STOCK')
+                      ? 'CTS - Convert to Stock'
+                      : rawAssignStr.includes('TRANSFER PARTS') || rawAssignStr === 'TRANSFER'
                       ? 'Transfer Parts'
                       : rawAssignStr.includes('SVNR')
                       ? 'SVNR - Service Non-Repair'
@@ -3952,7 +3968,7 @@ export function useCloudSync({
                       po_id: u.po_id || rec.po_id || null,
                       status: targetStatus,
                       intake_assignment: rawAssign,
-                      notes: u.notes && !u.notes.includes('CRBR') && !u.notes.includes('SVNR') && !u.notes.includes('Forecasting') && !u.notes.toUpperCase().includes('TRANSFER PARTS') ? `${rawAssign} | ${u.notes}` : rawAssign,
+                      notes: u.notes && !/\bCTS\b/i.test(u.notes) && !u.notes.toUpperCase().includes('CONVERT TO STOCK') && !u.notes.includes('CRBR') && !u.notes.includes('SVNR') && !u.notes.includes('Forecasting') && !u.notes.toUpperCase().includes('TRANSFER PARTS') ? `${rawAssign} | ${u.notes}` : rawAssign,
                       current_site_id: recvInfo ? recvInfo.site_id : (u.current_site_id || 'site-dc'),
                       site_code: recvInfo ? (recvInfo.site_code || 'DC-MDC') : (u.site_code || 'DC-MDC'),
                       received_at: u.received_at || rec.intake_date || new Date().toISOString()

@@ -320,7 +320,7 @@ export const buildSerialDictionary = ({
     });
   }
 
-  const registerSerial = (rawSerial, pn, desc, cost, partId) => {
+  const registerSerial = (rawSerial, pn, desc, cost, partId, extraMeta = null) => {
     const sn = String(rawSerial || '').trim().toUpperCase();
     if (!sn) return;
 
@@ -337,13 +337,33 @@ export const buildSerialDictionary = ({
     const validCost = (cost !== undefined && cost !== null && Number(cost) > 0) ? Number(cost) : existing?.cost;
     const validPartId = partId || existing?.part_id;
 
+    const ctsMeta = {
+      is_cts: Boolean(
+        extraMeta?.is_cts ||
+        existing?.is_cts ||
+        /\bCTS\b/i.test(String(extraMeta?.intake_assignment || extraMeta?.notes || '')) ||
+        extraMeta?.cts_repair_id || extraMeta?.cts_co_number || extraMeta?.cts_ar_number || extraMeta?.cts_origin_site
+      ),
+      intake_assignment: extraMeta?.intake_assignment || existing?.intake_assignment || null,
+      cts_model: extraMeta?.cts_model || extraMeta?.iphone_model || existing?.cts_model || null,
+      cts_repair_id: extraMeta?.cts_repair_id || existing?.cts_repair_id || null,
+      cts_co_number: extraMeta?.cts_co_number || existing?.cts_co_number || null,
+      cts_ar_number: extraMeta?.cts_ar_number || existing?.cts_ar_number || null,
+      cts_stock_type: extraMeta?.cts_stock_type || existing?.cts_stock_type || null,
+      cts_origin_site: extraMeta?.cts_origin_site || existing?.cts_origin_site || null,
+      cts_received_date: extraMeta?.cts_received_date || existing?.cts_received_date || null,
+      cts_part_description: extraMeta?.cts_part_description || existing?.cts_part_description || null,
+      cts_seal_status: extraMeta?.cts_seal_status || existing?.cts_seal_status || null
+    };
+
     if (validPn || validDesc) {
       const finalNorm = normalizeDcPartDetails(validPn, validDesc);
       serialDict.set(sn, {
         part_number: finalNorm.part_number,
         description: finalNorm.description,
         cost: validCost,
-        part_id: validPartId
+        part_id: validPartId,
+        ...(ctsMeta.is_cts ? ctsMeta : {})
       });
     }
   };
@@ -409,7 +429,8 @@ export const buildSerialDictionary = ({
         u.part_number || rawPart?.part_number,
         u.description || rawPart?.description,
         u.stocking_price || u.price || rawPart?.stocking_price,
-        u.part_id || rawPart?.id
+        u.part_id || rawPart?.id,
+        u
       );
     });
   }
@@ -426,7 +447,8 @@ export const buildSerialDictionary = ({
               it.part_number || it.partNumber,
               it.description || it.partDescription,
               it.cost,
-              it.part_id
+              it.part_id,
+              it
             );
           }
         });
@@ -484,12 +506,34 @@ export const healShipmentItem = (item, serialDict, partsMapByPn) => {
         ? Number(item.price)
         : resolveItemStockingPrice({ ...item, part_number: finalNorm.part_number, description: finalNorm.description }, partsMapByPn));
 
+  const dictEntry = sn && serialDict ? serialDict.get(sn) : null;
+  const isCtsHealed = Boolean(
+    item.is_cts ||
+    dictEntry?.is_cts ||
+    /\bCTS\b/i.test(String(item.intake_assignment || dictEntry?.intake_assignment || '')) ||
+    item.cts_repair_id || item.cts_co_number || item.cts_ar_number || item.cts_origin_site ||
+    dictEntry?.cts_repair_id || dictEntry?.cts_co_number || dictEntry?.cts_ar_number || dictEntry?.cts_origin_site
+  );
+
   return {
     ...item,
     part_number: finalNorm.part_number,
-    description: finalNorm.description,
+    description: item.cts_part_description || dictEntry?.cts_part_description || finalNorm.description,
     cost: healedCost,
-    stocking_price: healedStockingPrice
+    stocking_price: healedStockingPrice,
+    ...(isCtsHealed ? {
+      is_cts: true,
+      intake_assignment: item.intake_assignment || dictEntry?.intake_assignment || 'CTS - Convert to Stock',
+      cts_model: item.cts_model || dictEntry?.cts_model || null,
+      cts_repair_id: item.cts_repair_id || dictEntry?.cts_repair_id || null,
+      cts_co_number: item.cts_co_number || dictEntry?.cts_co_number || null,
+      cts_ar_number: item.cts_ar_number || dictEntry?.cts_ar_number || null,
+      cts_stock_type: item.cts_stock_type || dictEntry?.cts_stock_type || null,
+      cts_origin_site: item.cts_origin_site || dictEntry?.cts_origin_site || null,
+      cts_received_date: item.cts_received_date || dictEntry?.cts_received_date || null,
+      cts_part_description: item.cts_part_description || dictEntry?.cts_part_description || finalNorm.description,
+      cts_seal_status: item.cts_seal_status || dictEntry?.cts_seal_status || null
+    } : {})
   };
 };
 

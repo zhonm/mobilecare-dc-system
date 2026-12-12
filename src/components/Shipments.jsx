@@ -399,6 +399,24 @@ export default function Shipments() {
     return { all, mm, prov };
   }, [shipments, sites, getNormalizedStatus]);
 
+  // Helper to identify CTS (Convert to Stock) outbound shipments
+  const isShipmentCts = useCallback((sh) => {
+    if (!sh) return false;
+    const rem = String(sh.remarks || '');
+    if (/\bCTS\b/i.test(rem) || rem.toUpperCase().includes('CONVERT TO STOCK')) return true;
+    return (sh.items || []).some(rawIt => {
+      const it = healShipmentItem(rawIt, serialDict, partsMapByPn);
+      if (!it) return false;
+      const assign = String(it.intake_assignment || it.assignment || '');
+      return Boolean(
+        it.is_cts ||
+        /\bCTS\b/i.test(assign) ||
+        assign.toUpperCase().includes('CONVERT TO STOCK') ||
+        it.cts_repair_id || it.cts_co_number || it.cts_ar_number || it.cts_stock_type || it.cts_origin_site
+      );
+    });
+  }, [serialDict, partsMapByPn]);
+
   // Status Summary Counts (dynamically scoped by active regional tab)
   const statusCounts = useMemo(() => {
     let pending = 0;
@@ -406,6 +424,7 @@ export default function Shipments() {
     let received = 0;
     let draft = 0;
     let archived = 0;
+    let cts = 0;
     let validTotal = 0;
 
     (shipments || []).forEach(sh => {
@@ -419,6 +438,7 @@ export default function Shipments() {
       if (norm === 'superseded') return; // Exclude superseded drafts from tab metrics
 
       validTotal++;
+      if (isShipmentCts(sh)) cts++;
       if (isShipmentArchived(sh)) archived++;
       if (norm === 'received_confirmed') received++;
       else if (norm === 'shipped') shipped++;
@@ -426,8 +446,8 @@ export default function Shipments() {
       else pending++;
     });
 
-    return { total: validTotal, pending, shipped, received, draft, archived };
-  }, [shipments, regionTab, sites, getNormalizedStatus]);
+    return { total: validTotal, pending, shipped, received, draft, archived, cts };
+  }, [shipments, regionTab, sites, getNormalizedStatus, isShipmentCts]);
 
   // Operational KPI metrics across active regional filter
   const kpiMetrics = useMemo(() => {
@@ -502,9 +522,10 @@ export default function Shipments() {
         if (filterStatus === 'draft' && norm !== 'draft') return false;
         if (filterStatus === 'today' && !isShipmentToday(s)) return false;
         if (filterStatus === 'archived' && !isShipmentArchived(s)) return false;
+        if (filterStatus === 'cts' && !isShipmentCts(s)) return false;
       }
 
-      // 3. Search Filter (searches Invoice Ref, TS#, Tracking, Site, Courier, Rider, and Serial Numbers)
+      // 3. Search Filter (searches Invoice Ref, TS#, Tracking, Site, Courier, Rider, Serial Numbers & CTS metadata)
       if (search.trim()) {
         const q = search.toLowerCase();
         const refMatch = s.invoice_ref?.toLowerCase().includes(q) || s.shipment_number?.toLowerCase().includes(q);
@@ -515,12 +536,16 @@ export default function Shipments() {
         const riderStr = getShipmentRiderName(s, shipments).toLowerCase();
         const pickupMatch = riderStr.includes(q) || s.pickup_by_name?.toLowerCase().includes(q) || s.courier_name?.toLowerCase().includes(q);
         const receivedMatch = s.received_by_name?.toLowerCase().includes(q);
-        const serialMatch = s.items?.some(it => {
+        const remarksMatch = String(s.remarks || '').toLowerCase().includes(q);
+        const ctsMatch = (q === 'cts' || q.includes('convert to stock')) && isShipmentCts(s);
+        const serialMatch = s.items?.some(rawIt => {
+          const it = healShipmentItem(rawIt, serialDict, partsMapByPn);
           const sn = String(it.serial_number || it.serialNumber || it.serial || '').toLowerCase();
           const pn = String(it.part_number || it.partNumber || '').toLowerCase();
-          return sn.includes(q) || pn.includes(q);
+          const ctsFields = `${it.cts_model || ''} ${it.cts_repair_id || ''} ${it.cts_co_number || ''} ${it.cts_ar_number || ''} ${it.cts_origin_site || ''}`.toLowerCase();
+          return sn.includes(q) || pn.includes(q) || ctsFields.includes(q);
         });
-        if (!refMatch && !tsMatch && !trackMatch && !siteMatch && !carrierMatch && !pickupMatch && !receivedMatch && !serialMatch) return false;
+        if (!refMatch && !tsMatch && !trackMatch && !siteMatch && !carrierMatch && !pickupMatch && !receivedMatch && !remarksMatch && !ctsMatch && !serialMatch) return false;
       }
       return true;
     });
@@ -544,7 +569,7 @@ export default function Shipments() {
     }
 
     return [...inTransit, ...otherActive, ...completed];
-  }, [shipments, regionTab, filterStatus, search, sites, getNormalizedStatus]);
+  }, [shipments, regionTab, filterStatus, search, sites, getNormalizedStatus, isShipmentCts, partsMapByPn, serialDict]);
 
   // Recency Partitioning: Recent & Active vs Older Historical Archive
   const { recentShipments, olderShipments } = useMemo(() => {
@@ -977,6 +1002,23 @@ export default function Shipments() {
         <td className="font-mono">
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
             <strong style={{ color: '#0f172a', fontSize: '13px' }}>{sh.invoice_ref || sh.shipment_number}</strong>
+            {isShipmentCts(sh) && (
+              <span
+                style={{
+                  background: '#f0fdfa',
+                  color: '#0f766e',
+                  border: '1px solid #99f6e4',
+                  fontSize: '9px',
+                  fontWeight: 800,
+                  padding: '1px 6px',
+                  borderRadius: '8px',
+                  letterSpacing: '0.3px'
+                }}
+                title="CTS (Convert to Stock) Packing List"
+              >
+                CTS
+              </span>
+            )}
             {isLatest && !isOlder && (
               <span style={{
                 background: '#1d4ed8',
@@ -1065,8 +1107,8 @@ export default function Shipments() {
           })()}
         </td>
         <td>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <strong style={{ color: '#0f172a' }}>{destSite.code || 'ASP'}</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+            <strong style={{ color: '#0f172a', whiteSpace: 'nowrap' }}>{destSite.code || 'ASP'}</strong>
             <span
               className="badge"
               style={{
@@ -1075,7 +1117,8 @@ export default function Shipments() {
                 background: isShipmentMetroManila(sh, sites) ? '#e0f2fe' : '#f3e8ff',
                 color: isShipmentMetroManila(sh, sites) ? '#0369a1' : '#6b21a8',
                 border: `1px solid ${isShipmentMetroManila(sh, sites) ? '#bae6fd' : '#e9d5ff'}`,
-                fontWeight: 600
+                fontWeight: 600,
+                whiteSpace: 'nowrap'
               }}
             >
               {isShipmentMetroManila(sh, sites) ? 'Metro Manila' : 'Province'}
@@ -1313,8 +1356,8 @@ export default function Shipments() {
           )}
         </td>
 
-        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', flexWrap: 'nowrap' }}>
+        <td style={{ textAlign: 'right', minWidth: '215px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '5px', flexWrap: 'wrap' }}>
             {/* Document group */}
             <button
               className="btn btn-secondary"
@@ -1327,20 +1370,21 @@ export default function Shipments() {
               }}
               title={isSuperadmin ? "Select document download: PL Only or PL + Declaration Form" : "Download Packing List PDF (PL Only)"}
               style={{
-                fontSize: '13px',
+                fontSize: '11.5px',
                 fontWeight: 600,
-                padding: '6px 12px',
+                padding: '4px 8px',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '5px',
+                gap: '4px',
                 borderRadius: '6px',
                 cursor: 'pointer',
-                lineHeight: 1.3
+                lineHeight: 1.25,
+                whiteSpace: 'nowrap'
               }}
             >
-              <Download size={14} />
+              <Download size={13} />
               <span>PDF</span>
-              {isSuperadmin && <ChevronDown size={12} style={{ marginLeft: '-1px', opacity: 0.75 }} />}
+              {isSuperadmin && <ChevronDown size={11} style={{ marginLeft: '-1px', opacity: 0.75 }} />}
             </button>
 
             <button
@@ -1351,18 +1395,19 @@ export default function Shipments() {
                 background: '#f0fdf4',
                 color: '#15803d',
                 borderColor: '#86efac',
-                fontSize: '13px',
+                fontSize: '11.5px',
                 fontWeight: 600,
-                padding: '6px 12px',
+                padding: '4px 8px',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '5px',
+                gap: '4px',
                 borderRadius: '6px',
                 cursor: 'pointer',
-                lineHeight: 1.3
+                lineHeight: 1.25,
+                whiteSpace: 'nowrap'
               }}
             >
-              <FileSpreadsheet size={14} color="#16a34a" />
+              <FileSpreadsheet size={13} color="#16a34a" />
               <span>XLSX</span>
             </button>
 
@@ -1377,17 +1422,18 @@ export default function Shipments() {
                   color: '#b45309',
                   border: '1px solid #fde68a',
                   fontWeight: 600,
-                  fontSize: '13px',
-                  padding: '6px 12px',
+                  fontSize: '11.5px',
+                  padding: '4px 8px',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '5px',
+                  gap: '4px',
                   borderRadius: '6px',
                   cursor: 'pointer',
-                  lineHeight: 1.3
+                  lineHeight: 1.25,
+                  whiteSpace: 'nowrap'
                 }}
               >
-                <CheckCircle2 size={14} />
+                <CheckCircle2 size={13} />
                 <span>Mark Ready</span>
               </button>
             )}
@@ -1404,18 +1450,19 @@ export default function Shipments() {
                     color: '#ffffff',
                     border: '1px solid #d97706',
                     fontWeight: 700,
-                    fontSize: '13px',
-                    padding: '6px 14px',
+                    fontSize: '11.5px',
+                    padding: '4px 9px',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '5px',
+                    gap: '4px',
                     borderRadius: '6px',
-                    boxShadow: '0 1px 3px rgba(245, 158, 11, 0.3)',
+                    boxShadow: '0 1px 2px rgba(245, 158, 11, 0.25)',
                     cursor: 'pointer',
-                    lineHeight: 1.3
+                    lineHeight: 1.25,
+                    whiteSpace: 'nowrap'
                   }}
                 >
-                  <Truck size={14} />
+                  <Truck size={13} />
                   <span>Pick Up</span>
                 </button>
                 <button
@@ -1427,17 +1474,18 @@ export default function Shipments() {
                     color: '#475569',
                     border: '1px solid #cbd5e1',
                     fontWeight: 600,
-                    fontSize: '13px',
-                    padding: '6px 11px',
+                    fontSize: '11.5px',
+                    padding: '4px 8px',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '5px',
+                    gap: '4px',
                     borderRadius: '6px',
                     cursor: 'pointer',
-                    lineHeight: 1.3
+                    lineHeight: 1.25,
+                    whiteSpace: 'nowrap'
                   }}
                 >
-                  <RotateCcw size={13} />
+                  <RotateCcw size={12} />
                   <span>Set Draft</span>
                 </button>
               </>
@@ -1454,18 +1502,19 @@ export default function Shipments() {
                   color: '#ffffff',
                   border: '1px solid #059669',
                   fontWeight: 700,
-                  fontSize: '13px',
-                  padding: '6px 14px',
+                  fontSize: '11.5px',
+                  padding: '4px 9px',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '5px',
+                  gap: '4px',
                   borderRadius: '6px',
-                  boxShadow: '0 1px 3px rgba(16, 185, 129, 0.3)',
+                  boxShadow: '0 1px 2px rgba(16, 185, 129, 0.25)',
                   cursor: 'pointer',
-                  lineHeight: 1.3
+                  lineHeight: 1.25,
+                  whiteSpace: 'nowrap'
                 }}
               >
-                <PackageCheck size={15} />
+                <PackageCheck size={13} />
                 <span>Receive</span>
               </button>
             )}
@@ -1482,19 +1531,20 @@ export default function Shipments() {
                 color: isLockedConfirmedShipment(sh) ? '#047857' : '#0369a1',
                 borderColor: isLockedConfirmedShipment(sh) ? '#a7f3d0' : '#bae6fd',
                 background: isLockedConfirmedShipment(sh) ? '#ecfdf5' : '#f0f9ff',
-                padding: '6px 12px',
+                padding: '4px 8px',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '5px',
+                gap: '4px',
                 fontWeight: 600,
-                fontSize: '13px',
+                fontSize: '11.5px',
                 borderRadius: '6px',
                 cursor: 'pointer',
-                lineHeight: 1.3
+                lineHeight: 1.25,
+                whiteSpace: 'nowrap'
               }}
               title="View full package shipment and delivery details"
             >
-              <Eye size={14} color={isLockedConfirmedShipment(sh) ? '#059669' : '#0284c7'} />
+              <Eye size={13} color={isLockedConfirmedShipment(sh) ? '#059669' : '#0284c7'} />
               <span>Details</span>
             </button>
 
@@ -1514,15 +1564,15 @@ export default function Shipments() {
                     background: '#fee2e2',
                     color: '#dc2626',
                     borderColor: '#fca5a5',
-                    padding: '6px 10px',
+                    padding: '4px 7px',
                     borderRadius: '6px',
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    lineHeight: 1.3
+                    lineHeight: 1.25
                   }}
                 >
-                  <Trash2 size={14} />
+                  <Trash2 size={13} />
                 </button>
               ) : (
                 <button
@@ -1531,15 +1581,15 @@ export default function Shipments() {
                   style={{
                     opacity: 0.4,
                     cursor: 'not-allowed',
-                    padding: '6px 10px',
+                    padding: '4px 7px',
                     borderRadius: '6px',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    lineHeight: 1.3
+                    lineHeight: 1.25
                   }}
                   title={`Only ${sh.prepared_by_name || sh.saved_by_name || 'the creator'} can delete this shipment`}
                 >
-                  <Trash2 size={14} />
+                  <Trash2 size={13} />
                 </button>
               )
             )}
@@ -1942,6 +1992,27 @@ export default function Shipments() {
           >
             <Archive size={13} />
             <span>Archived ({statusCounts.archived})</span>
+          </button>
+
+          <button
+            className="btn"
+            onClick={() => setFilterStatus(filterStatus === 'cts' ? 'ALL' : 'cts')}
+            style={{
+              background: filterStatus === 'cts' ? '#0d9488' : '#f0fdfa',
+              color: filterStatus === 'cts' ? '#fff' : '#0f766e',
+              borderColor: filterStatus === 'cts' ? '#0d9488' : '#99f6e4',
+              fontWeight: 700,
+              fontSize: '12.5px',
+              borderRadius: '20px',
+              padding: '6px 14px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              cursor: 'pointer'
+            }}
+            title="Filter CTS (Convert to Stock) Packing Lists"
+          >
+            <span>CTS Stock ({statusCounts.cts})</span>
           </button>
 
           <button

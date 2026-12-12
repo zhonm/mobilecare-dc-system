@@ -148,6 +148,7 @@ export function isFixablyDcSite(siteOrItem) {
  */
 export function inferDcAssignmentFromStockName(stockName = '', stockType = '') {
   const combined = `${stockName || ''} ${stockType || ''}`.toUpperCase();
+  if (/\bCTS\b/.test(combined) || combined.includes('CONVERT TO STOCK')) return 'CTS - Convert to Stock';
   if (combined.includes('CRBR')) return 'DC - CRBR';
   if (combined.includes('SVNR')) return 'SVNR - Service Non-Repair';
   if (combined.includes('TRANSFER')) return 'Transfer Parts';

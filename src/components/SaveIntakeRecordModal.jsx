@@ -251,6 +251,14 @@ export default function SaveIntakeRecordModal({
                   >
                     + Tag "SVNR - Service Non-Repair"
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotes(prev => prev ? `${prev} | CTS - Convert to Stock` : 'CTS - Convert to Stock')}
+                    className="badge"
+                    style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', cursor: 'pointer', padding: '2px 8px' }}
+                  >
+                    + Tag "CTS - Convert to Stock"
+                  </button>
                 </div>
               </div>
               <textarea

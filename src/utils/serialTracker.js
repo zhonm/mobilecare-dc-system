@@ -624,7 +624,7 @@ export function resolveSerialFullDetails(serialInput, {
     po_number: unit?.po_number || null,
     allocated_at: unit?.allocated_at || null,
     shipped_at: unit?.shipped_at || linkedShipment?.shipment_date || null,
-    intakeAssignment: unit?.intake_assignment || (unit?.notes?.includes('SVNR') ? 'SVNR - Service Non-Repair' : 'MDC - Forecasting'),
+    intakeAssignment: unit?.intake_assignment || (/\bCTS\b/i.test(unit?.notes || '') || String(unit?.notes || '').toUpperCase().includes('CONVERT TO STOCK') ? 'CTS - Convert to Stock' : unit?.notes?.toUpperCase().includes('TRANSFER PARTS') ? 'Transfer Parts' : unit?.notes?.includes('SVNR') ? 'SVNR - Service Non-Repair' : unit?.notes?.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting'),
     // Linked Outbound Shipment Manifest Details
     linkedShipment: linkedShipment ? {
       id: linkedShipment.id,

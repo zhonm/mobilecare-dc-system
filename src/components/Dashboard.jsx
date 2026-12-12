@@ -636,7 +636,37 @@ export default function Dashboard() {
     return all;
   }, [activeMasterlist, dailyTrendRange]);
 
+  const visibleDailySummary = useMemo(() => {
+    const list = visibleDailyTrends || [];
+    const latestDay = list[list.length - 1] || null;
+    const prevDay = list.length >= 2 ? list[list.length - 2] : null;
+    const last7 = list.slice(-7);
+    const avgDailyUnits7d = last7.length > 0
+      ? Math.round(last7.reduce((sum, d) => sum + (Number(d.units) || 0), 0) / last7.length)
+      : 0;
+    const peakDay = list.reduce((best, d) => (!best || (Number(d.units) || 0) > (Number(best.units) || 0) ? d : best), null);
+    const dayOverDayPct = prevDay && prevDay.units > 0 && latestDay
+      ? Number((((latestDay.units - prevDay.units) / prevDay.units) * 100).toFixed(1))
+      : null;
+    return {
+      latestLabel: latestDay?.label || activeMasterlist.dailyTrendSummary?.latestLabel || '—',
+      latestUnits: latestDay?.units ?? activeMasterlist.dailyTrendSummary?.latestUnits ?? 0,
+      avgDailyUnits7d,
+      peakDay: peakDay ? { date: peakDay.date, label: peakDay.label, units: peakDay.units } : null,
+      dayOverDayPct,
+      visibleDaysCount: list.length,
+      totalActiveDays: activeMasterlist.dailyTrendSummary?.totalActiveDays || list.length
+    };
+  }, [visibleDailyTrends, activeMasterlist.dailyTrendSummary]);
+
   const masterSummary = useMemo(() => getMasterlistSummary(activeMasterlist, activePeriod), [activeMasterlist, activePeriod]);
+
+  const unfilteredIphoneSitesReport = useMemo(() => {
+    return getMasterlistSites({
+      limit: 'ALL',
+      categories: null
+    }, activeMasterlist, activePeriod);
+  }, [activeMasterlist, activePeriod]);
 
   const masterPartsReport = useMemo(() => {
     return getMasterlistParts({
@@ -817,8 +847,28 @@ export default function Dashboard() {
     return list;
   }, [availableInStockUnits, parts, categories, selectedCategories, activeSnapshotFilter, tableSearch]);
 
+  const isDcSnapshotFiltered = useMemo(() => {
+    const hasGlobalCategoryFilter =
+      activeSnapshotFilter === 'ALL' &&
+      Array.isArray(selectedCategories) &&
+      selectedCategories.length > 0 &&
+      selectedCategories.length < 5;
+    return activeSnapshotFilter !== 'ALL' || Boolean(tableSearch.trim()) || hasGlobalCategoryFilter;
+  }, [activeSnapshotFilter, tableSearch, selectedCategories]);
+
   const filteredSnapshotValuationUSD = useMemo(() => {
     return (groupedInventory || []).reduce((sum, item) => sum + (item.totalValUSD || 0), 0);
+  }, [groupedInventory]);
+
+  const { filteredSnapshotAgingCount, filteredSnapshotFreshCount } = useMemo(() => {
+    return (groupedInventory || []).reduce(
+      (acc, item) => {
+        acc.filteredSnapshotAgingCount += item.agingCount || 0;
+        acc.filteredSnapshotFreshCount += item.freshCount || 0;
+        return acc;
+      },
+      { filteredSnapshotAgingCount: 0, filteredSnapshotFreshCount: 0 }
+    );
   }, [groupedInventory]);
 
   const recentShipments = (activeShipments || []).slice(0, 6);
@@ -1329,11 +1379,8 @@ export default function Dashboard() {
               <span style={{ color: '#047857', fontWeight: 600 }}>Clean Pipeline (0 in DC • $0.00 USD)</span>
             ) : (
               <>
-                <span style={{ color: '#047857', fontWeight: 700 }}>
-                  ${totalDcStockValuationUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
-                </span>{' '}
-                <span style={{ color: '#64748b', fontWeight: 500 }}>
-                  (₱{(totalDcStockValuationUSD * USD_TO_PHP_RATE).toLocaleString(undefined, { maximumFractionDigits: 0 })})
+                <span style={{ color: '#475569', fontWeight: 600 }}>
+                  ₱{(totalDcStockValuationUSD * USD_TO_PHP_RATE).toLocaleString(undefined, { maximumFractionDigits: 0 })} PHP
                 </span>
                 {' '}•{' '}
                 {agingUnits.length > 0 ? (
@@ -1443,10 +1490,10 @@ export default function Dashboard() {
             {masterSummary.totalSites} <span style={{ fontSize: '15px', color: '#64748b', fontWeight: 500 }}>branches</span>
           </div>
           <div className="kpi-sub">
-            Top Hub:{' '}
+            Top iPhone Hub:{' '}
             <span style={{ color: '#6d28d9', fontWeight: 700 }}>
-              {masterSitesReport.topSite
-                ? `${masterSitesReport.topSite.shortName} (${masterSitesReport.topSite.totalUnits.toLocaleString()} units)`
+              {unfilteredIphoneSitesReport.topSite
+                ? `${unfilteredIphoneSitesReport.topSite.shortName} (${unfilteredIphoneSitesReport.topSite.totalUnits.toLocaleString()} units)`
                 : 'No hub data'}
             </span>
           </div>
@@ -1492,7 +1539,9 @@ export default function Dashboard() {
                       border: '1px solid #bae6fd'
                     }}
                   >
-                    {activeMasterlist.dailyTrendSummary?.totalActiveDays || visibleDailyTrends.length} Active Days
+                    {dailyTrendRange === 'ALL'
+                      ? `${visibleDailySummary.totalActiveDays} Active Days`
+                      : `${visibleDailySummary.visibleDaysCount} of ${visibleDailySummary.totalActiveDays} Active Days`}
                   </span>
                 </div>
                 <p style={{ fontSize: '12px', color: '#64748b', margin: '3px 0 0 0' }}>
@@ -1533,10 +1582,10 @@ export default function Dashboard() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '18px' }}>
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderTop: '3px solid #0284c7', borderRadius: '10px', padding: '11px 14px' }}>
               <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                Latest Day ({activeMasterlist.dailyTrendSummary?.latestLabel || '—'})
+                Latest Day ({visibleDailySummary.latestLabel || '—'})
               </div>
               <div style={{ fontSize: '21px', fontWeight: 800, color: '#0284c7', marginTop: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                {(activeMasterlist.dailyTrendSummary?.latestUnits || 0).toLocaleString()} <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>units</span>
+                {(visibleDailySummary.latestUnits || 0).toLocaleString()} <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>units</span>
               </div>
             </div>
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderTop: '3px solid #6366f1', borderRadius: '10px', padding: '11px 14px' }}>
@@ -1544,15 +1593,15 @@ export default function Dashboard() {
                 7-Day Daily Avg
               </div>
               <div style={{ fontSize: '21px', fontWeight: 800, color: '#0f172a', marginTop: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                {(activeMasterlist.dailyTrendSummary?.avgDailyUnits7d || 0).toLocaleString()} <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>units/day</span>
+                {(visibleDailySummary.avgDailyUnits7d || 0).toLocaleString()} <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>units/day</span>
               </div>
             </div>
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderTop: '3px solid #10b981', borderRadius: '10px', padding: '11px 14px' }}>
               <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                Peak Day ({activeMasterlist.dailyTrendSummary?.peakDay?.label || '—'})
+                {dailyTrendRange === 'ALL' ? 'Peak Day' : `${dailyTrendRange} Peak`} ({visibleDailySummary.peakDay?.label || '—'})
               </div>
               <div style={{ fontSize: '21px', fontWeight: 800, color: '#059669', marginTop: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                {(activeMasterlist.dailyTrendSummary?.peakDay?.units || 0).toLocaleString()} <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>units</span>
+                {(visibleDailySummary.peakDay?.units || 0).toLocaleString()} <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>units</span>
               </div>
             </div>
             <div
@@ -1560,9 +1609,9 @@ export default function Dashboard() {
                 background: '#f8fafc',
                 border: '1px solid #e2e8f0',
                 borderTop: `3px solid ${
-                  activeMasterlist.dailyTrendSummary?.dayOverDayPct == null
+                  visibleDailySummary.dayOverDayPct == null
                     ? '#94a3b8'
-                    : activeMasterlist.dailyTrendSummary.dayOverDayPct >= 0
+                    : visibleDailySummary.dayOverDayPct >= 0
                       ? '#10b981'
                       : '#ef4444'
                 }`,
@@ -1579,16 +1628,16 @@ export default function Dashboard() {
                   fontWeight: 800,
                   marginTop: '4px',
                   fontVariantNumeric: 'tabular-nums',
-                  color: activeMasterlist.dailyTrendSummary?.dayOverDayPct == null
+                  color: visibleDailySummary.dayOverDayPct == null
                     ? '#64748b'
-                    : activeMasterlist.dailyTrendSummary.dayOverDayPct >= 0
+                    : visibleDailySummary.dayOverDayPct >= 0
                       ? '#059669'
                       : '#dc2626'
                 }}
               >
-                {activeMasterlist.dailyTrendSummary?.dayOverDayPct == null
+                {visibleDailySummary.dayOverDayPct == null
                   ? '—'
-                  : `${activeMasterlist.dailyTrendSummary.dayOverDayPct >= 0 ? '+' : ''}${activeMasterlist.dailyTrendSummary.dayOverDayPct}%`}
+                  : `${visibleDailySummary.dayOverDayPct >= 0 ? '+' : ''}${visibleDailySummary.dayOverDayPct}%`}
               </div>
             </div>
           </div>
@@ -1612,11 +1661,21 @@ export default function Dashboard() {
                   minTickGap={16}
                 />
                 <YAxis
+                  yAxisId="left"
                   width={42}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  tick={{ fontSize: 11, fill: '#0284c7' }}
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(v) => Number(v).toLocaleString()}
+                />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  width={46}
+                  tick={{ fontSize: 11, fill: '#059669' }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v) => `$${Number(v).toLocaleString()}k`}
                 />
                 {activeMasterlist.dailyTrendSummary?.avgDailyUnits7d > 0 && (
                   <ReferenceLine
@@ -1842,7 +1901,7 @@ export default function Dashboard() {
                   Top Service Hubs • All Parts Demand &amp; Revenue
                 </h3>
                 <p style={{ fontSize: '12px', color: '#64748b', margin: '2px 0 0 0' }}>
-                  All-parts demand ({allPartsHubsReport.grandTotalUnits.toLocaleString()} units), revenue &amp; income per branch
+                  All Apple parts ({allPartsHubsReport.grandTotalUnits.toLocaleString()} units: iPhone + Mac/iPad/Watch), est. revenue &amp; income per branch
                 </p>
               </div>
             </div>
@@ -1906,7 +1965,7 @@ export default function Dashboard() {
 
               <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '7px 10px' }}>
                 <div style={{ fontSize: '10px', fontWeight: 700, color: '#047857', textTransform: 'uppercase' }}>
-                  #1 Revenue
+                  #1 Est. Revenue
                 </div>
                 <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {allPartsHubsReport.topByRevenue?.shortName || '—'}
@@ -1933,11 +1992,21 @@ export default function Dashboard() {
                   tickLine={false}
                 />
                 <YAxis
+                  yAxisId="left"
                   width={42}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  tick={{ fontSize: 11, fill: '#0284c7' }}
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(v) => Number(v).toLocaleString()}
+                />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  width={46}
+                  tick={{ fontSize: 11, fill: '#059669' }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v) => `$${Number(v).toLocaleString()}k`}
                 />
                 <Tooltip
                   cursor={{ fill: '#f8fafc' }}
@@ -1971,13 +2040,13 @@ export default function Dashboard() {
                           </div>
                         )}
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '14px', marginBottom: '3px' }}>
-                          <span style={{ color: '#94a3b8' }}>Revenue Generated</span>
+                          <span style={{ color: '#94a3b8' }}>Est. Revenue</span>
                           <strong style={{ color: '#34d399' }}>
                             ${Math.round(row.totalRevenueUSD || 0).toLocaleString()} (₱{Math.round(row.totalRevenuePHP || 0).toLocaleString()})
                           </strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '14px' }}>
-                          <span style={{ color: '#94a3b8' }}>Income Generated</span>
+                          <span style={{ color: '#94a3b8' }}>Est. Income</span>
                           <strong style={{ color: '#a5b4fc' }}>
                             ${Math.round(row.totalIncomeUSD || 0).toLocaleString()} (₱{Math.round(row.totalIncomePHP || 0).toLocaleString()})
                           </strong>
@@ -1987,8 +2056,8 @@ export default function Dashboard() {
                   }}
                 />
                 <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: '11.5px', paddingTop: '2px' }} />
-                <Bar dataKey="Total Parts" fill="#0284c7" radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
-                <Bar dataKey="Revenue ($k)" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
+                <Bar yAxisId="left" dataKey="Total Parts" fill="#0284c7" radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
+                <Bar yAxisId="right" dataKey="Revenue ($k)" name="Est. Revenue ($k)" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -2173,7 +2242,7 @@ export default function Dashboard() {
               }}
             >
               <Building2 size={15} />
-              <span>Service Hubs ({masterSitesReport.totalSitesCount})</span>
+              <span>Service Hubs ({allPartsHubsReport.totalSitesCount || masterSitesReport.totalSitesCount})</span>
             </button>
 
             <button
@@ -2728,7 +2797,7 @@ export default function Dashboard() {
                               ${item.totalValUSD.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                             </div>
                             <div style={{ fontSize: '11px', color: '#64748b' }}>
-                              ₱{item.totalValPHP.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                              ₱{((Number(item.totalValUSD) || 0) * USD_TO_PHP_RATE).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                             </div>
                           </td>
 
@@ -3467,7 +3536,7 @@ export default function Dashboard() {
                   padding: '3px 8px'
                 }}
               >
-                {activeSnapshotFilter !== 'ALL' || tableSearch.trim()
+                {isDcSnapshotFiltered
                   ? `Filtered Value: $${filteredSnapshotValuationUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
                   : `Total Valuation: $${totalDcStockValuationUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
               </span>
@@ -3706,7 +3775,7 @@ export default function Dashboard() {
                     ${filteredSnapshotValuationUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
                   <td colSpan={2} style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '11px' }}>
-                    {agingUnits.length > 0 ? `${agingUnits.length} Aging • ${freshUnits.length} Fresh` : `All Units Fresh`}
+                    {filteredSnapshotAgingCount > 0 ? `${filteredSnapshotAgingCount} Aging • ${filteredSnapshotFreshCount} Fresh` : `All Units Fresh`}
                   </td>
                 </tr>
               </tfoot>

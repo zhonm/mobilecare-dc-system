@@ -123,6 +123,7 @@ export async function generateStyledStockExcel({
   worksheet.getRow(3).height = 22;
 
   // ── ROW 4: Table Headers (Repositioned: Category between Time Received & Part Number)
+  const hasCtsItems = items.some(it => it.isCts || it.cts_origin_site || it.cts_repair_id || it.cts_co_number || it.cts_ar_number || it.cts_stock_type || /\bCTS\b/i.test(String(it.intake_assignment || '')));
   const headers = [
     '#',
     'Receipt Date',
@@ -135,7 +136,8 @@ export async function generateStyledStockExcel({
     'Stocking Value ($)',
     'Linked PO',
     'Intake Source',
-    'Status'
+    'Status',
+    ...(hasCtsItems ? ['Origin Site', 'Model', 'Repair ID', 'CO Number', 'AR Number', 'Stock Type'] : [])
   ];
 
   const headerRow = worksheet.addRow(headers);
@@ -152,10 +154,10 @@ export async function generateStyledStockExcel({
     };
   });
 
-  // Enable Auto-Filter on Table Headers (A4 to L4)
+  // Enable Auto-Filter on Table Headers
   worksheet.autoFilter = {
     from: { row: 4, column: 1 },
-    to: { row: 4, column: 12 }
+    to: { row: 4, column: headers.length }
   };
 
   // Base Column Width Tracking
@@ -171,7 +173,8 @@ export async function generateStyledStockExcel({
     9: 20,  // Stocking Value ($)
     10: 17, // Linked PO
     11: 17, // Intake Source
-    12: 15  // Status
+    12: 15, // Status
+    ...(hasCtsItems ? { 13: 26, 14: 20, 15: 16, 16: 22, 17: 16, 18: 16 } : {})
   };
 
   // ── DATA ROWS ──────────────────────────────────────────────────────────────
@@ -182,24 +185,32 @@ export async function generateStyledStockExcel({
 
     const priceNum = parseNumericPrice(it.price);
     const categoryVal = it.category || (it.part_number?.startsWith('661-') ? 'Display' : 'Part');
-    const assignmentVal = it.intake_assignment || (it.isSvnr ? 'SVNR - Service Non-Repair' : it.isCrbr ? 'DC - CRBR' : 'MDC - Forecasting');
+    const assignmentVal = it.intake_assignment || (it.isCts ? 'CTS - Convert to Stock' : it.isTransferParts ? 'Transfer Parts' : it.isSvnr ? 'SVNR - Service Non-Repair' : it.isCrbr ? 'DC - CRBR' : 'MDC - Forecasting');
     const poVal = it.po_number || it.po_id || 'Direct Intake';
     const sourceVal = it.intake_source || 'Barcode Scan';
     const statusVal = 'IN STOCK';
 
     const rowValues = [
       idx + 1,
-      sanitizeForSpreadsheet(it.dateKey || ''),
+      sanitizeForSpreadsheet(it.cts_received_date || it.dateKey || ''),
       sanitizeForSpreadsheet(formatTo12HourTime(it.timeStr || it.received_at || '')),
       sanitizeForSpreadsheet(categoryVal),
       sanitizeForSpreadsheet(it.part_number || ''),
-      sanitizeForSpreadsheet(it.description || ''),
+      sanitizeForSpreadsheet(it.cts_part_description || it.description || ''),
       sanitizeForSpreadsheet(it.serial_number || ''),
       sanitizeForSpreadsheet(assignmentVal),
       priceNum,
       sanitizeForSpreadsheet(poVal),
       sanitizeForSpreadsheet(sourceVal),
-      statusVal
+      statusVal,
+      ...(hasCtsItems ? [
+        sanitizeForSpreadsheet(it.cts_origin_site || ''),
+        sanitizeForSpreadsheet(it.cts_model || it.iphone_model || ''),
+        sanitizeForSpreadsheet(it.cts_repair_id || ''),
+        sanitizeForSpreadsheet(it.cts_co_number || ''),
+        sanitizeForSpreadsheet(it.cts_ar_number || ''),
+        sanitizeForSpreadsheet(it.cts_stock_type || '')
+      ] : [])
     ];
 
     const dRow = worksheet.addRow(rowValues);
@@ -267,7 +278,10 @@ export async function generateStyledStockExcel({
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
         cell.font = { name: 'Arial', size: 8.5, bold: true };
         const assignStr = String(assignmentVal).toUpperCase();
-        if (assignStr.includes('TRANSFER')) {
+        if (/\bCTS\b/.test(assignStr) || assignStr.includes('CONVERT TO STOCK')) {
+          cell.font.color = { argb: 'FF115E59' };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0FDFA' } };
+        } else if (assignStr.includes('TRANSFER')) {
           cell.font.color = { argb: 'FF047857' };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
         } else if (assignStr.includes('CRBR')) {

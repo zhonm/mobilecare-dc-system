@@ -1,6 +1,7 @@
 import rawDataAugust from '../data/rawMasterlistData_august.json' with { type: 'json' };
 import rawDataOctober from '../data/rawMasterlistData_october.json' with { type: 'json' };
 import rawData from '../data/rawMasterlistData.json' with { type: 'json' };
+import appleStockingPrices from '../data/appleStockingPrices.json' with { type: 'json' };
 import { isPartMatchingCategoryFilter } from './categoryFilter.js';
 import { USD_TO_PHP_RATE, normalizeCanonicalPartDescription } from '../constants/config.js';
 
@@ -39,9 +40,23 @@ export function getCategoryBadge(categoryName) {
   return CATEGORY_STYLE_MAP['Component'];
 }
 
-// Pre-populate known part prices and categories from baseline catalog
+// Pre-populate known part prices and categories from Apple stocking prices & baseline catalogs
 export const KNOWN_PART_PRICES = {};
 export const KNOWN_PART_CATEGORIES = {};
+
+if (appleStockingPrices && typeof appleStockingPrices === 'object') {
+  Object.entries(appleStockingPrices).forEach(([pn, price]) => {
+    const numPrice = Number(price);
+    if (pn && !Number.isNaN(numPrice) && numPrice > 0) {
+      const cleanPn = String(pn).trim().toUpperCase();
+      KNOWN_PART_PRICES[cleanPn] = numPrice;
+      const stripped = cleanPn.replace(/^(ZM|TA|PP|S)/i, '');
+      if (stripped && !KNOWN_PART_PRICES[stripped]) {
+        KNOWN_PART_PRICES[stripped] = numPrice;
+      }
+    }
+  });
+}
 
 [rawDataOctober, rawDataSeptember, rawDataAugust].forEach(ds => {
   if (ds?.partsSummary) {
@@ -78,6 +93,8 @@ export function detectCategory(desc) {
 export function resolvePrice(pn, desc, category) {
   const cleanPn = String(pn || '').trim().toUpperCase();
   if (KNOWN_PART_PRICES[cleanPn]) return KNOWN_PART_PRICES[cleanPn];
+  const strippedPn = cleanPn.replace(/^(ZM|TA|PP|S)/i, '');
+  if (strippedPn && KNOWN_PART_PRICES[strippedPn]) return KNOWN_PART_PRICES[strippedPn];
 
   const dLower = String(desc || '').toLowerCase();
   if (category === 'Battery') {
@@ -425,8 +442,11 @@ export function scanKgbMasterlistData(kgbRecords, options = {}) {
       r.productDescription || r.product_description || r.description || r.raw_part_description || r['Product Description'] || '',
       pn
     );
+    const normalizedSite = r.siteName && r.siteName !== 'Unknown / Unassigned' && r.siteName !== 'Branch Site'
+      ? r.siteName
+      : null;
     const site = String(
-      r.rawLocation || r.siteName || r.location_name || r.raw_site_name || r.site_name || r['Location Name'] || 'Branch Site'
+      normalizedSite || r.rawLocation || r.location_name || r.raw_site_name || r.site_name || r['Location Name'] || 'Branch Site'
     ).trim();
     const qty = Math.max(1, parseInt(r.quantity, 10) || 1);
 
@@ -899,12 +919,13 @@ export function getMasterlistSummary(customData = null, targetPeriod = null) {
   }
 
   const data = getActiveMasterlist(customData, targetPeriod);
+  const totalValuationUSD = Number(data.totalValuationUSD ?? data.totalValUSD ?? 0) || 0;
 
   return {
     totalRecords: data.totalRecords || data.totalUnits || 0,
     totalUnits: data.totalUnits || 0,
-    totalValuationUSD: data.totalValuationUSD || data.totalValUSD || 0,
-    totalValuationPHP: data.totalValuationPHP || data.totalValPHP || 0,
+    totalValuationUSD,
+    totalValuationPHP: totalValuationUSD * USD_TO_PHP_RATE,
     totalDistinctParts: data.totalDistinctParts || (data.partsSummary ? data.partsSummary.length : 0),
     totalSites: data.totalSites || (data.sites ? data.sites.length : 0),
     categoryStats: data.categoryStats || {}
@@ -959,6 +980,7 @@ export function getMasterlistParts(
   const grandTotalUnits = data.totalUnits || 1;
   const listWithShare = list.map(p => ({
     ...p,
+    totalValPHP: (Number(p.totalValUSD) || 0) * USD_TO_PHP_RATE,
     pctShare: grandTotalUnits > 0 ? ((p.totalUnits || 0) / grandTotalUnits) * 100 : 0
   }));
 
@@ -1033,9 +1055,15 @@ export function getMasterlistSites({ search = '', limit = 'ALL', region = 'ALL',
       topParts: allParts.slice(0, 10),
       topPart: allParts[0] || null,
       allParts,
-      pctShare: grandUnits > 0 ? ((s.totalUnits || 0) / grandUnits) * 100 : 0
+      pctShare: 0
     };
   });
+
+  const filteredGrandUnits = list.reduce((sum, s) => sum + s.totalUnits, 0) || grandUnits;
+  list = list.map(s => ({
+    ...s,
+    pctShare: filteredGrandUnits > 0 ? (s.totalUnits / filteredGrandUnits) * 100 : 0
+  }));
 
   if (Array.isArray(categories) && categories.length > 0 && categories.length < 5) {
     list = [...list].sort((a, b) => b.totalUnits - a.totalUnits);

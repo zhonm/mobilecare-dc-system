@@ -201,11 +201,14 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
 
       const price = u.stocking_price || partPriceMap.get(pn) || (isDisplay ? 329 : isBattery ? 99 : 50);
 
-      const rawAssignment = u.intake_assignment || (u.notes?.toUpperCase().includes('TRANSFER PARTS') ? 'Transfer Parts' : u.notes?.includes('SVNR') ? 'SVNR - Service Non-Repair' : u.notes?.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting');
-      const isTransferParts = rawAssignment.toUpperCase().includes('TRANSFER PARTS') || rawAssignment.toUpperCase() === 'TRANSFER';
-      const isSvnr = !isTransferParts && rawAssignment.includes('SVNR');
-      const isCrbr = !isTransferParts && !isSvnr && rawAssignment.includes('CRBR');
-      const assignment = isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR - Service Non-Repair' : isCrbr ? 'DC - CRBR' : 'MDC - Forecasting';
+      const rawNotesUpper = String(u.notes || '').toUpperCase();
+      const rawAssignment = u.intake_assignment || (/\bCTS\b/.test(rawNotesUpper) || rawNotesUpper.includes('CONVERT TO STOCK') ? 'CTS - Convert to Stock' : rawNotesUpper.includes('TRANSFER PARTS') ? 'Transfer Parts' : rawNotesUpper.includes('SVNR') ? 'SVNR - Service Non-Repair' : rawNotesUpper.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting');
+      const rawAssignUpper = String(rawAssignment).toUpperCase();
+      const isCts = /\bCTS\b/.test(rawAssignUpper) || rawAssignUpper.includes('CONVERT TO STOCK');
+      const isTransferParts = !isCts && (rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER');
+      const isSvnr = !isCts && !isTransferParts && rawAssignUpper.includes('SVNR');
+      const isCrbr = !isCts && !isTransferParts && !isSvnr && rawAssignUpper.includes('CRBR');
+      const assignment = isCts ? 'CTS - Convert to Stock' : isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR - Service Non-Repair' : isCrbr ? 'DC - CRBR' : 'MDC - Forecasting';
 
       // Parse date key (YYYY-MM-DD)
       let dateKey = todayDateStr;
@@ -232,7 +235,8 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
         category,
         price,
         intake_assignment: assignment,
-        notes: u.notes && !u.notes.includes('CRBR') && !u.notes.includes('SVNR') && !u.notes.toUpperCase().includes('TRANSFER PARTS') && !u.notes.includes('Forecasting') ? `${assignment} | ${u.notes}` : assignment,
+        notes: u.notes && !/\bCTS\b/i.test(u.notes) && !u.notes.toUpperCase().includes('CONVERT TO STOCK') && !u.notes.includes('CRBR') && !u.notes.includes('SVNR') && !u.notes.toUpperCase().includes('TRANSFER PARTS') && !u.notes.includes('Forecasting') ? `${assignment} | ${u.notes}` : assignment,
+        isCts,
         isCrbr,
         isSvnr,
         isTransferParts,
@@ -300,7 +304,7 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
         return false;
       }
       // Assignment filter
-      if (assignmentFilter === 'MDC - Forecasting' && (u.isCrbr || u.isSvnr || u.isTransferParts)) {
+      if (assignmentFilter === 'MDC - Forecasting' && (u.isCrbr || u.isSvnr || u.isTransferParts || u.isCts)) {
         return false;
       }
       if (assignmentFilter === 'DC - CRBR' && !u.isCrbr) {
@@ -312,6 +316,9 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
       if (assignmentFilter === 'Transfer Parts' && !u.isTransferParts) {
         return false;
       }
+      if (assignmentFilter === 'CTS - Convert to Stock' && !u.isCts) {
+        return false;
+      }
       // Search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -321,7 +328,14 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
         const matchPo = u.po_number?.toLowerCase().includes(q) || u.po_id?.toLowerCase().includes(q);
         const matchAssign = u.intake_assignment?.toLowerCase().includes(q) || u.notes?.toLowerCase().includes(q);
         const matchSource = u.intake_source?.toLowerCase().includes(q);
-        if (!matchPn && !matchSn && !matchDesc && !matchPo && !matchAssign && !matchSource) {
+        const matchCts =
+          u.cts_model?.toLowerCase().includes(q) ||
+          u.cts_repair_id?.toLowerCase().includes(q) ||
+          u.cts_co_number?.toLowerCase().includes(q) ||
+          u.cts_ar_number?.toLowerCase().includes(q) ||
+          u.cts_stock_type?.toLowerCase().includes(q) ||
+          u.cts_origin_site?.toLowerCase().includes(q);
+        if (!matchPn && !matchSn && !matchDesc && !matchPo && !matchAssign && !matchSource && !matchCts) {
           return false;
         }
       }
@@ -359,7 +373,9 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
         const batteriesCount = items.filter(i => i.category === 'Battery').length;
         const crbrCount = items.filter(i => i.isCrbr).length;
         const svnrCount = items.filter(i => i.isSvnr).length;
-        const forecastingCount = items.length - crbrCount - svnrCount;
+        const transferPartsCount = items.filter(i => i.isTransferParts).length;
+        const ctsCount = items.filter(i => i.isCts).length;
+        const forecastingCount = Math.max(0, items.length - crbrCount - svnrCount - transferPartsCount - ctsCount);
         const otherCount = items.length - displaysCount - batteriesCount;
         const groupValuation = items.reduce((acc, i) => acc + (i.price || 0), 0);
 
@@ -372,6 +388,8 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
           batteriesCount,
           crbrCount,
           svnrCount,
+          transferPartsCount,
+          ctsCount,
           forecastingCount,
           otherCount,
           valuation: groupValuation
@@ -510,7 +528,7 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
 
           <div class="meta-grid">
             <div><strong>Receipt Date:</strong><br>${dateGroup.dateKey}</div>
-            <div><strong>Breakdown:</strong><br>${dateGroup.forecastingCount} Forecasting • ${dateGroup.crbrCount} CRBR${dateGroup.svnrCount > 0 ? ` • ${dateGroup.svnrCount} SVNR` : ''} • ${dateGroup.displaysCount} Displays • ${dateGroup.batteriesCount} Batteries</div>
+            <div><strong>Breakdown:</strong><br>${dateGroup.forecastingCount} Forecasting • ${dateGroup.crbrCount} CRBR${dateGroup.svnrCount > 0 ? ` • ${dateGroup.svnrCount} SVNR` : ''}${dateGroup.transferPartsCount > 0 ? ` • ${dateGroup.transferPartsCount} Transfer Parts` : ''}${dateGroup.ctsCount > 0 ? ` • ${dateGroup.ctsCount} CTS` : ''} • ${dateGroup.displaysCount} Displays • ${dateGroup.batteriesCount} Batteries</div>
             <div><strong>Total Stock Valuation:</strong><br><span style="font-size: 15px; font-weight: bold; color: #0284c7;">$${dateGroup.valuation.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span></div>
           </div>
 
@@ -1054,6 +1072,7 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                   <option value="DC - CRBR">DC - CRBR Only</option>
                   <option value="SVNR - Service Non-Repair">SVNR - Service Non-Repair Only</option>
                   <option value="Transfer Parts">Transfer Parts Only</option>
+                  <option value="CTS - Convert to Stock">CTS - Convert to Stock Only</option>
                 </select>
               </div>
             )}
@@ -1372,6 +1391,16 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                                 {group.svnrCount} SVNR
                               </span>
                             )}
+                            {group.transferPartsCount > 0 && (
+                              <span className="badge" style={{ background: '#ecfdf5', color: '#047857', fontSize: '11px', padding: '2px 6px' }}>
+                                {group.transferPartsCount} Transfer
+                              </span>
+                            )}
+                            {group.ctsCount > 0 && (
+                              <span className="badge" style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', fontSize: '11px', padding: '2px 6px' }}>
+                                {group.ctsCount} CTS
+                              </span>
+                            )}
                             <span style={{ color: 'var(--text-subtle)' }}>•</span>
                             <span style={{ color: '#0369a1', fontWeight: 600 }}>{group.displaysCount} Displays</span>
                             <span style={{ color: 'var(--text-subtle)' }}>•</span>
@@ -1463,7 +1492,41 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                                     <span style={{ fontWeight: 700, color: '#0f172a' }}>{u.part_number}</span>
                                   </td>
                                   <td>
-                                    <strong>{u.description}</strong>
+                                    <strong>{u.cts_part_description || u.description}</strong>
+                                    {(u.cts_origin_site || u.cts_model || u.cts_repair_id || u.cts_co_number || u.cts_ar_number || u.cts_stock_type) && (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', fontSize: '10.5px' }}>
+                                        {u.cts_origin_site && (
+                                          <span style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                            From: {u.cts_origin_site}
+                                          </span>
+                                        )}
+                                        {u.cts_model && (
+                                          <span style={{ background: '#f1f5f9', color: '#334155', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                            {u.cts_model}
+                                          </span>
+                                        )}
+                                        {u.cts_repair_id && (
+                                          <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                            Repair ID: {u.cts_repair_id}
+                                          </span>
+                                        )}
+                                        {u.cts_co_number && (
+                                          <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                            CO: {u.cts_co_number}
+                                          </span>
+                                        )}
+                                        {u.cts_ar_number && (
+                                          <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                            AR: {u.cts_ar_number}
+                                          </span>
+                                        )}
+                                        {u.cts_stock_type && (
+                                          <span style={{ background: '#ecfeff', color: '#155e75', border: '1px solid #a5f3fc', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                            {u.cts_stock_type}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </td>
                                   <td>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1493,8 +1556,10 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                                       type="button"
                                       onClick={() => {
                                         let nextDest;
-                                        if (u.isTransferParts) {
+                                        if (u.isCts) {
                                           nextDest = 'MDC - Forecasting';
+                                        } else if (u.isTransferParts) {
+                                          nextDest = 'CTS - Convert to Stock';
                                         } else if (u.isSvnr) {
                                           nextDest = 'Transfer Parts';
                                         } else if (u.isCrbr) {
@@ -1506,9 +1571,9 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                                       }}
                                       className="badge"
                                       style={{
-                                        background: u.isTransferParts ? '#ecfdf5' : u.isSvnr ? '#f3e8ff' : u.isCrbr ? '#fef3c7' : '#e0f2fe',
-                                        color: u.isTransferParts ? '#047857' : u.isSvnr ? '#7e22ce' : u.isCrbr ? '#92400e' : '#0369a1',
-                                        border: u.isTransferParts ? '1px solid #a7f3d0' : u.isSvnr ? '1px solid #e9d5ff' : u.isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd',
+                                        background: u.isCts ? '#f0fdfa' : u.isTransferParts ? '#ecfdf5' : u.isSvnr ? '#f3e8ff' : u.isCrbr ? '#fef3c7' : '#e0f2fe',
+                                        color: u.isCts ? '#0f766e' : u.isTransferParts ? '#047857' : u.isSvnr ? '#7e22ce' : u.isCrbr ? '#92400e' : '#0369a1',
+                                        border: u.isCts ? '1px solid #99f6e4' : u.isTransferParts ? '1px solid #a7f3d0' : u.isSvnr ? '1px solid #e9d5ff' : u.isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd',
                                         fontWeight: 700,
                                         fontSize: '11px',
                                         display: 'inline-flex',
@@ -1518,10 +1583,10 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                                         padding: '3px 8px',
                                         borderRadius: '4px'
                                       }}
-                                      title={`Click to switch assignment to ${u.isTransferParts ? 'MDC - Forecasting' : u.isSvnr ? 'Transfer Parts' : u.isCrbr ? 'SVNR - Service Non-Repair' : 'DC - CRBR'}`}
+                                      title={`Click to switch assignment to ${u.isCts ? 'MDC - Forecasting' : u.isTransferParts ? 'CTS - Convert to Stock' : u.isSvnr ? 'Transfer Parts' : u.isCrbr ? 'SVNR - Service Non-Repair' : 'DC - CRBR'}`}
                                     >
-                                      {u.isTransferParts ? <Layers size={10} color="#047857" /> : u.isSvnr ? <Layers size={10} color="#7e22ce" /> : u.isCrbr ? <Tag size={10} /> : <Layers size={10} />}
-                                      <span>{u.isTransferParts ? 'Transfer Parts' : u.isSvnr ? 'SVNR - Service Non-Repair' : u.isCrbr ? 'DC - CRBR' : 'MDC - Forecasting'}</span>
+                                      {u.isCts ? <Layers size={10} color="#0f766e" /> : u.isTransferParts ? <Layers size={10} color="#047857" /> : u.isSvnr ? <Layers size={10} color="#7e22ce" /> : u.isCrbr ? <Tag size={10} /> : <Layers size={10} />}
+                                      <span>{u.isCts ? 'CTS - Convert to Stock' : u.isTransferParts ? 'Transfer Parts' : u.isSvnr ? 'SVNR - Service Non-Repair' : u.isCrbr ? 'DC - CRBR' : 'MDC - Forecasting'}</span>
                                     </button>
                                   </td>
                                   <td style={{ fontWeight: 600, color: '#047857' }}>
@@ -1976,9 +2041,11 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                     </thead>
                     <tbody>
                       {filteredInspectItems.map((it, idx) => {
-                        const isTransferParts = it.intake_assignment?.toUpperCase().includes('TRANSFER PARTS') || it.notes?.toUpperCase().includes('TRANSFER PARTS');
-                        const isSvnr = !isTransferParts && (it.intake_assignment?.includes('SVNR') || it.notes?.includes('SVNR'));
-                        const isCrbr = !isTransferParts && !isSvnr && (it.intake_assignment?.includes('CRBR') || it.notes?.includes('CRBR'));
+                        const itAssignUpper = `${it.intake_assignment || ''} ${it.notes || ''}`.toUpperCase();
+                        const isCts = /\bCTS\b/.test(itAssignUpper) || itAssignUpper.includes('CONVERT TO STOCK');
+                        const isTransferParts = !isCts && itAssignUpper.includes('TRANSFER PARTS');
+                        const isSvnr = !isCts && !isTransferParts && itAssignUpper.includes('SVNR');
+                        const isCrbr = !isCts && !isTransferParts && !isSvnr && itAssignUpper.includes('CRBR');
                         const resolvedDesc = it.description || partDescMap.get(it.part_number?.toUpperCase()) || 'Apple Genuine Service Part';
                         return (
                           <tr key={it.id || idx}>
@@ -1997,7 +2064,11 @@ export default function IntakeRecords({ embeddedMode: _embeddedMode = false, onN
                               </div>
                             </td>
                             <td>
-                              {isTransferParts ? (
+                              {isCts ? (
+                                <span className="badge" style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', fontSize: '10.5px' }}>
+                                  CTS - Convert to Stock
+                                </span>
+                              ) : isTransferParts ? (
                                 <span className="badge" style={{ background: '#ecfdf5', color: '#047857', fontSize: '10.5px' }}>
                                   Transfer Parts
                                 </span>

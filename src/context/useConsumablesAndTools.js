@@ -124,6 +124,7 @@ export function useConsumablesAndTools({
         min_stock_threshold: 2,
         reorder_qty: 5,
         is_synthetic_sku: false,
+        is_master_catalog_mirror: true,
         needs_review: false,
         is_active: true
       });

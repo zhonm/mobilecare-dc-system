@@ -940,6 +940,7 @@ export function AppProvider({ children }) {
         clearStockTransfersReport: periodRecords.clearStockTransfersReport,
         addScanInUnit: inventory.addScanInUnit,
         deleteScanInUnit: inventory.deleteScanInUnit,
+        confirmCtsUnitsReceived: inventory.confirmCtsUnitsReceived,
         clearSiteParts: inventory.clearSiteParts,
         updateUnitAssignment: inventory.updateUnitAssignment,
         updateUnitDetails: inventory.updateUnitDetails,

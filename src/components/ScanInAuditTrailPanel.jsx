@@ -25,6 +25,9 @@ import { formatTo12HourTime } from '../utils/dateUtils';
 
 function getClassificationBadgeStyle(classification = '') {
   const u = String(classification).toUpperCase();
+  if (/\bCTS\b/.test(u) || u.includes('CONVERT TO STOCK')) {
+    return { background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4' };
+  }
   if (u.includes('SVNR')) {
     return { background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a' };
   }
@@ -109,7 +112,7 @@ export default function ScanInAuditTrailPanel({
 
   // Dynamic filter dropdown choices derived from actual audited records
   const filterOptions = useMemo(() => {
-    const classSet = new Set(['MDC - Forecasting', 'DC - CRBR', 'SVNR - Service Non-Repair', 'Transfer Parts']);
+    const classSet = new Set(['MDC - Forecasting', 'DC - CRBR', 'SVNR - Service Non-Repair', 'Transfer Parts', 'CTS - Convert to Stock']);
     const siteMap = new Map();
     const userSet = new Set();
 
@@ -284,7 +287,7 @@ export default function ScanInAuditTrailPanel({
               Receive Scan-In Permanent Audit Trail
             </h2>
             <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: '#cbd5e1', maxWidth: '780px', lineHeight: 1.5 }}>
-              Permanent, append-only receipt ledger capturing every part scanned via Receive Scan-In across all sites and transaction types (Forecasting, CRBR, SVNR, Transfer Parts, Returns). Records are tamper-evident and cannot be modified or deleted by any user.
+              Permanent, append-only receipt ledger capturing every part scanned via Receive Scan-In across all sites and transaction types (Forecasting, CRBR, SVNR, Transfer Parts, CTS - Convert to Stock, Returns). Records are tamper-evident and cannot be modified or deleted by any user.
             </p>
           </div>
 

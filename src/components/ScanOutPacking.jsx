@@ -58,26 +58,32 @@ import {
 import { resolveSafeRegion } from '../constants/config';
 
 // Pure category & assignment classification helpers
+function isUnitCts(u) {
+  if (!u) return false;
+  const a = String(u.intake_assignment || u.part_assignment || u.assignment || u.notes || '').trim().toUpperCase();
+  return /\bCTS\b/.test(a) || a.includes('CONVERT TO STOCK') || Boolean(u.isCts);
+}
+
 function isUnitTransferParts(u) {
   if (!u) return false;
   const a = String(u.intake_assignment || u.part_assignment || u.assignment || u.notes || '').trim().toUpperCase();
-  return a.includes('TRANSFER PARTS') || a === 'TRANSFER' || Boolean(u.isTransferParts);
+  return (a.includes('TRANSFER PARTS') || a === 'TRANSFER' || Boolean(u.isTransferParts)) && !isUnitCts(u);
 }
 
 function isUnitSvnr(u) {
   if (!u) return false;
   const a = String(u.intake_assignment || u.part_assignment || u.assignment || '').trim().toUpperCase();
-  return (a.includes('SVNR') || a.includes('NON-REPAIR') || a.includes('NON REPAIR') || Boolean(u.isSvnr)) && !isUnitTransferParts(u);
+  return (a.includes('SVNR') || a.includes('NON-REPAIR') || a.includes('NON REPAIR') || Boolean(u.isSvnr)) && !isUnitTransferParts(u) && !isUnitCts(u);
 }
 
 function isUnitCrbr(u) {
   if (!u) return false;
   const a = String(u.intake_assignment || u.part_assignment || u.assignment || '').trim().toUpperCase();
-  return (a.includes('CRBR') || Boolean(u.isCrbr)) && !isUnitSvnr(u) && !isUnitTransferParts(u);
+  return (a.includes('CRBR') || Boolean(u.isCrbr)) && !isUnitSvnr(u) && !isUnitTransferParts(u) && !isUnitCts(u);
 }
 
 function isUnitForecasting(u) {
-  return !isUnitSvnr(u) && !isUnitCrbr(u) && !isUnitTransferParts(u);
+  return !isUnitCts(u) && !isUnitSvnr(u) && !isUnitCrbr(u) && !isUnitTransferParts(u);
 }
 
 export default function ScanOutPacking() {
@@ -319,12 +325,14 @@ export default function ScanOutPacking() {
     if (currentShipment?.items && currentShipment.items.length > 0) {
       try {
         localStorage.setItem(userDraftStorageKey, JSON.stringify(currentShipment));
+        localStorage.setItem('mdc_active_pack_draft', JSON.stringify(currentShipment));
       } catch (e) {
         console.warn('Could not persist pack draft:', e);
       }
     } else {
       try {
         localStorage.removeItem(userDraftStorageKey);
+        localStorage.removeItem('mdc_active_pack_draft');
       } catch (e) {}
     }
   }, [currentShipment, shipments, userDraftStorageKey]);
@@ -371,6 +379,9 @@ export default function ScanOutPacking() {
   // Synchronize active workstation draft with the authoritative shipment draft in shipments
   useEffect(() => {
     if (!currentShipment) return;
+    // Never overwrite recent local edits (e.g. removing an item or clearing the draft)
+    if (Date.now() - lastLocalEditTimeRef.current < 15000) return;
+
     const matchingDraft = (shipments || []).find(s => {
       if (!s || !Array.isArray(s.items) || s.items.length === 0) return false;
       const st = String(s.status || '').toLowerCase().trim();
@@ -382,9 +393,13 @@ export default function ScanOutPacking() {
     });
 
     if (matchingDraft && Array.isArray(matchingDraft.items) && matchingDraft.items.length > 0) {
+      const curUpdatedMs = currentShipment.updated_at ? new Date(currentShipment.updated_at).getTime() : 0;
+      const matchUpdatedMs = matchingDraft.updated_at ? new Date(matchingDraft.updated_at).getTime() : 0;
+      if (curUpdatedMs > matchUpdatedMs) return;
+
       const curCount = currentShipment.items?.length || 0;
       const matchCount = matchingDraft.items.length;
-      // If matching shipment in database has more items than current workstation state, synchronize workstation state
+      // If matching shipment in database is strictly newer and has more items than current workstation state, synchronize workstation state
       if (matchCount > curCount) {
         setCurrentShipment(prev => {
           const merged = {
@@ -1204,9 +1219,11 @@ export default function ScanOutPacking() {
     let crbr = 0;
     let svnr = 0;
     let transferParts = 0;
+    let cts = 0;
 
     (availableStockUnits || []).forEach(u => {
-      if (isUnitTransferParts(u)) transferParts++;
+      if (isUnitCts(u)) cts++;
+      else if (isUnitTransferParts(u)) transferParts++;
       else if (isUnitSvnr(u)) svnr++;
       else if (isUnitCrbr(u)) crbr++;
       else forecasting++;
@@ -1217,7 +1234,8 @@ export default function ScanOutPacking() {
       forecasting,
       crbr,
       svnr,
-      transferParts
+      transferParts,
+      cts
     };
   }, [availableStockUnits]);
 
@@ -1279,6 +1297,44 @@ export default function ScanOutPacking() {
     });
   }, [availableStockUnits, parts, categories]);
 
+  // Lookup map to hydrate CTS metadata onto packed draft items (including drafts packed before CTS carry-over)
+  const inventoryBySerialMap = useMemo(() => {
+    const map = new Map();
+    (inventoryUnits || []).forEach(u => {
+      const s = cleanSerialNumberInput(u?.serial_number || u?.serialNumber || '');
+      if (s) map.set(s, u);
+    });
+    return map;
+  }, [inventoryUnits]);
+
+  const hydrateCtsItems = useCallback((rawItems = []) => {
+    return (rawItems || []).map(it => {
+      if (!it) return it;
+      const sn = cleanSerialNumberInput(it.serial_number || it.serialNumber || '');
+      const invUnit = sn ? inventoryBySerialMap.get(sn) : null;
+      const isCts =
+        Boolean(it.is_cts) ||
+        isUnitCts(it) ||
+        (invUnit && isUnitCts(invUnit)) ||
+        Boolean(it.cts_repair_id || it.cts_co_number || it.cts_ar_number || it.cts_stock_type || it.cts_origin_site) ||
+        Boolean(invUnit && (invUnit.cts_repair_id || invUnit.cts_co_number || invUnit.cts_ar_number || invUnit.cts_stock_type || invUnit.cts_origin_site));
+      if (!isCts) return it;
+      return {
+        ...it,
+        is_cts: true,
+        intake_assignment: it.intake_assignment || invUnit?.intake_assignment || 'CTS - Convert to Stock',
+        cts_model: it.cts_model || invUnit?.cts_model || invUnit?.iphone_model || null,
+        cts_repair_id: it.cts_repair_id || invUnit?.cts_repair_id || null,
+        cts_co_number: it.cts_co_number || invUnit?.cts_co_number || null,
+        cts_ar_number: it.cts_ar_number || invUnit?.cts_ar_number || null,
+        cts_stock_type: it.cts_stock_type || invUnit?.cts_stock_type || null,
+        cts_origin_site: it.cts_origin_site || invUnit?.cts_origin_site || null,
+        cts_received_date: it.cts_received_date || invUnit?.cts_received_date || (invUnit?.received_at ? String(invUnit.received_at).slice(0, 10) : null),
+        cts_part_description: it.cts_part_description || invUnit?.cts_part_description || it.description || null
+      };
+    });
+  }, [inventoryBySerialMap]);
+
   // Filtered Stock Units based on Assignment, Category & Search
   const filteredStockUnits = useMemo(() => {
     return enrichedStockUnits.filter(u => {
@@ -1287,6 +1343,7 @@ export default function ScanOutPacking() {
       if (stockAssignmentTab === 'DC_CRBR' && !isUnitCrbr(u)) return false;
       if (stockAssignmentTab === 'SVNR' && !isUnitSvnr(u)) return false;
       if (stockAssignmentTab === 'TRANSFER_PARTS' && !isUnitTransferParts(u)) return false;
+      if (stockAssignmentTab === 'CTS' && !isUnitCts(u)) return false;
 
       // 2. Sub-Category filter
       if (stockCategoryTab !== 'ALL') {
@@ -1438,6 +1495,7 @@ export default function ScanOutPacking() {
     });
 
     if (res.success) {
+      let nextUpdatedDraft = null;
       setCurrentShipment(prev => {
         const remainingItems = (prev.items || []).filter(it => {
           const itemSerial = cleanSerialNumberInput(it.serial_number || it.serialNumber);
@@ -1449,20 +1507,49 @@ export default function ScanOutPacking() {
           items: remainingItems,
           updated_at: new Date().toISOString()
         };
+        nextUpdatedDraft = updatedDraft;
         currentShipmentRef.current = updatedDraft;
         sendPresence(true, remainingItems);
 
         if (remainingItems.length > 0) {
           try {
             localStorage.setItem(userDraftStorageKey, JSON.stringify(updatedDraft));
+            localStorage.setItem('mdc_active_pack_draft', JSON.stringify(updatedDraft));
           } catch (e) {}
         } else {
           try {
             localStorage.removeItem(userDraftStorageKey);
+            localStorage.removeItem('mdc_active_pack_draft');
           } catch (e) {}
         }
         return updatedDraft;
       });
+
+      // Sync removal to saved draft in shipments DB so cloud/context sync cannot resurrect the removed part
+      const matchingSavedDraft = (shipments || []).find(s => {
+        if (!s) return false;
+        const st = String(s.status || '').toLowerCase().trim();
+        if (st === 'shipped' || st === 'received_confirmed' || st === 'delivered') return false;
+        return (
+          (s.id && currentShipment.id && s.id === currentShipment.id) ||
+          (s.invoice_ref && currentShipment.invoice_ref && s.invoice_ref.trim().toUpperCase() === currentShipment.invoice_ref.trim().toUpperCase())
+        );
+      });
+      if (matchingSavedDraft) {
+        const remainingForDb = (matchingSavedDraft.items || []).filter(
+          it => cleanSerialNumberInput(it.serial_number || it.serialNumber) !== cleanSerial
+        );
+        if (remainingForDb.length > 0 && saveShipment) {
+          saveShipment({
+            ...matchingSavedDraft,
+            ...(nextUpdatedDraft || {}),
+            items: remainingForDb,
+            updated_at: new Date().toISOString()
+          }).catch(() => {});
+        } else if (remainingForDb.length === 0 && deleteShipment) {
+          deleteShipment(matchingSavedDraft.id).catch(() => {});
+        }
+      }
     }
   };
 
@@ -1673,8 +1760,36 @@ export default function ScanOutPacking() {
         ? currentShipment.prepared_by_name.trim()
         : (currentUser?.fullName || currentUser?.name || 'Zhon Manaois');
 
+      const enrichedFinalItems = hydrateCtsItems(currentShipment.items || []);
+      const hasCtsInFinal = enrichedFinalItems.some(it => it?.is_cts || isUnitCts(it));
+
+      // Require physical Opened / Sealed verification for every CTS item before finalizing
+      if (hasCtsInFinal) {
+        const uncheckedCts = enrichedFinalItems.filter(it => (it?.is_cts || isUnitCts(it)) && !it.cts_seal_status);
+        if (uncheckedCts.length > 0) {
+          showToast(
+            `Please select "Opened" or "Sealed (Unopened)" for all ${uncheckedCts.length} CTS item(s) in the Packing List preview before finalizing.`,
+            'warning'
+          );
+          return;
+        }
+      }
+
+      const baseRemarks = currentShipment.remarks || 'KGB PARTS';
+      const finalRemarks = hasCtsInFinal
+        ? (baseRemarks === 'KGB PARTS'
+            ? 'CTS - CONVERT TO STOCK'
+            : (baseRemarks.toUpperCase().includes('CTS') ? baseRemarks : `${baseRemarks} • CTS - CONVERT TO STOCK`))
+        : baseRemarks;
+      const manualValNum = currentShipment.manual_declared_value !== undefined && currentShipment.manual_declared_value !== ''
+        ? (Number(currentShipment.manual_declared_value) || 0)
+        : 0;
+      const effectiveFinalDeclaredValue = hasCtsInFinal ? manualValNum : totalDeclaredValuePHP;
+
       const finalized = {
         ...currentShipment,
+        items: enrichedFinalItems,
+        remarks: finalRemarks,
         id: currentShipment.id || `ship-${Date.now()}`,
         carrier: autoCourier,
         courier: autoCourier,
@@ -1683,7 +1798,9 @@ export default function ScanOutPacking() {
         box_number: boxNumber,
         box_number_label: `${boxNumber}/${totalBoxes}`,
         tracking_number: cleanTracking,
-        declared_value: totalDeclaredValuePHP,
+        declared_value: effectiveFinalDeclaredValue,
+        manual_declared_value: hasCtsInFinal ? manualValNum : undefined,
+        is_manual_declared_value: hasCtsInFinal,
         status: 'pending_pickup',
         prepared_by_name: activeUserName,
         prepared_by_role_position: currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : ''),
@@ -1798,7 +1915,7 @@ export default function ScanOutPacking() {
       currentUser: currentUser
     };
 
-    generatePackingListPDF(targetShipment, items || targetShipment.items || [], siteObj || {}, pdfOptions);
+    generatePackingListPDF(targetShipment, hydrateCtsItems(items || targetShipment.items || []), siteObj || {}, pdfOptions);
     showToast(`Downloaded 2-Page PDF (Packing List + Declaration Form) for ${targetShipment.invoice_ref || shipmentObj.invoice_ref || 'manifest'}`, 'info');
   };
 
@@ -1811,7 +1928,7 @@ export default function ScanOutPacking() {
         userName: currentUser?.fullName || currentUser?.name || shipmentObj.prepared_by_name || 'Zhon Manaois',
         parts: parts
       };
-      await exportPackingListXLSX(shipmentObj, items || [], siteObj || {}, exportOptions);
+      await exportPackingListXLSX(shipmentObj, hydrateCtsItems(items || []), siteObj || {}, exportOptions);
       showToast(`Downloaded Excel Packing List (.xlsx) for ${shipmentObj.invoice_ref || shipmentObj.shipment_number || 'manifest'}`, 'success');
     } catch (err) {
       console.error('Failed to export XLSX:', err);
@@ -1911,7 +2028,7 @@ export default function ScanOutPacking() {
         currentUser: currentUser
       };
 
-      generatePackingListPDF(updatedShipment, trackingModalState.items, trackingModalState.site, pdfOptions);
+      generatePackingListPDF(updatedShipment, hydrateCtsItems(trackingModalState.items || []), trackingModalState.site, pdfOptions);
       setTrackingModalState(null);
     } catch (err) {
       console.error('Failed to save tracking details:', err);
@@ -2916,6 +3033,41 @@ export default function ScanOutPacking() {
               {assignmentCounts.transferParts}
             </span>
           </button>
+
+          {/* CTS - Convert to Stock Tab */}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setStockAssignmentTab('CTS')}
+            style={{
+              padding: '6px 14px',
+              fontSize: '12px',
+              fontWeight: 700,
+              borderRadius: '6px',
+              border: stockAssignmentTab === 'CTS' ? '1px solid #0d9488' : '1px solid #cbd5e1',
+              background: stockAssignmentTab === 'CTS' ? '#0d9488' : '#ffffff',
+              color: stockAssignmentTab === 'CTS' ? '#ffffff' : '#0f766e',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              cursor: 'pointer',
+              boxShadow: stockAssignmentTab === 'CTS' ? '0 1px 3px rgba(13,148,136,0.2)' : 'none'
+            }}
+          >
+            <span>CTS - Convert to Stock</span>
+            <span
+              style={{
+                background: stockAssignmentTab === 'CTS' ? 'rgba(255,255,255,0.25)' : '#f0fdfa',
+                color: stockAssignmentTab === 'CTS' ? '#ffffff' : '#0f766e',
+                padding: '1px 7px',
+                borderRadius: '10px',
+                fontSize: '11px',
+                fontWeight: 800
+              }}
+            >
+              {assignmentCounts.cts}
+            </span>
+          </button>
         </div>
 
         {/* 2. Sub-Category Filter Pills */}
@@ -2935,6 +3087,7 @@ export default function ScanOutPacking() {
               if (stockAssignmentTab === 'DC_CRBR' && !isUnitCrbr(u)) return false;
               if (stockAssignmentTab === 'SVNR' && !isUnitSvnr(u)) return false;
               if (stockAssignmentTab === 'TRANSFER_PARTS' && !isUnitTransferParts(u)) return false;
+              if (stockAssignmentTab === 'CTS' && !isUnitCts(u)) return false;
               return u.category_code === code || u.category_name?.toUpperCase().includes(code);
             }).length;
             if (countForCat === 0 && stockCategoryTab !== code) return null;
@@ -2969,7 +3122,7 @@ export default function ScanOutPacking() {
             <Search size={22} color="#94a3b8" style={{ margin: '0 auto 4px' }} />
             <p style={{ margin: '0 0 8px 0', fontSize: '12px', color: 'var(--text-muted)' }}>
               {stockAssignmentTab !== 'ALL'
-                ? `No available units found under "${stockAssignmentTab === 'MDC_FORECASTING' ? 'MDC – Forecasting' : stockAssignmentTab === 'DC_CRBR' ? 'DC – CRBR' : stockAssignmentTab === 'TRANSFER_PARTS' ? 'Transfer Parts' : 'SVNR'}".`
+                ? `No available units found under "${stockAssignmentTab === 'MDC_FORECASTING' ? 'MDC – Forecasting' : stockAssignmentTab === 'DC_CRBR' ? 'DC – CRBR' : stockAssignmentTab === 'TRANSFER_PARTS' ? 'Transfer Parts' : stockAssignmentTab === 'CTS' ? 'CTS - Convert to Stock' : 'SVNR'}".`
                 : 'No available units match the selected category filter.'}
             </p>
             {assignmentCounts.all > 0 && (
@@ -3000,6 +3153,7 @@ export default function ScanOutPacking() {
               <tbody>
                 {filteredStockUnits.map((unit, idx) => {
                   const catBadge = getCategoryBadgeStyle(unit.category_code);
+                  const isCts = isUnitCts(unit);
                   const isTransferParts = isUnitTransferParts(unit);
                   const isSvnr = isUnitSvnr(unit);
                   const isCrbr = isUnitCrbr(unit);
@@ -3012,9 +3166,38 @@ export default function ScanOutPacking() {
                         {unit.part_number}
                       </td>
                       <td>
-                        <div style={{ fontWeight: 500, color: '#1e293b' }}>{unit.description}</div>
-                        {unit.iphone_model && (
-                          <div style={{ fontSize: '11px', color: '#64748b' }}>Model: <strong>{unit.iphone_model}</strong></div>
+                        <div style={{ fontWeight: 500, color: '#1e293b' }}>{unit.cts_part_description || unit.description}</div>
+                        {(unit.cts_model || unit.iphone_model) && (
+                          <div style={{ fontSize: '11px', color: '#64748b' }}>Model: <strong>{unit.cts_model || unit.iphone_model}</strong></div>
+                        )}
+                        {(unit.cts_origin_site || unit.cts_repair_id || unit.cts_co_number || unit.cts_ar_number || unit.cts_stock_type) && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', fontSize: '10px' }}>
+                            {unit.cts_origin_site && (
+                              <span style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                From: {unit.cts_origin_site}
+                              </span>
+                            )}
+                            {unit.cts_repair_id && (
+                              <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                Repair: {unit.cts_repair_id}
+                              </span>
+                            )}
+                            {unit.cts_co_number && (
+                              <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                CO: {unit.cts_co_number}
+                              </span>
+                            )}
+                            {unit.cts_ar_number && (
+                              <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                AR: {unit.cts_ar_number}
+                              </span>
+                            )}
+                            {unit.cts_stock_type && (
+                              <span style={{ background: '#ecfeff', color: '#155e75', border: '1px solid #a5f3fc', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                {unit.cts_stock_type}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -3042,16 +3225,16 @@ export default function ScanOutPacking() {
                         <span
                           className="badge"
                           style={{
-                            background: isTransferParts ? '#ecfdf5' : isSvnr ? '#f3e8ff' : isCrbr ? '#fef3c7' : '#e0f2fe',
-                            color: isTransferParts ? '#047857' : isSvnr ? '#7e22ce' : isCrbr ? '#92400e' : '#0369a1',
-                            border: isTransferParts ? '1px solid #a7f3d0' : isSvnr ? '1px solid #e9d5ff' : isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd',
+                            background: isCts ? '#f0fdfa' : isTransferParts ? '#ecfdf5' : isSvnr ? '#f3e8ff' : isCrbr ? '#fef3c7' : '#e0f2fe',
+                            color: isCts ? '#0f766e' : isTransferParts ? '#047857' : isSvnr ? '#7e22ce' : isCrbr ? '#92400e' : '#0369a1',
+                            border: isCts ? '1px solid #99f6e4' : isTransferParts ? '1px solid #a7f3d0' : isSvnr ? '1px solid #e9d5ff' : isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd',
                             fontSize: '10.5px',
                             fontWeight: 700,
                             padding: '2px 6px',
                             borderRadius: '4px'
                           }}
                         >
-                          {isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR' : isCrbr ? 'DC – CRBR' : 'MDC – Forecasting'}
+                          {isCts ? 'CTS - Convert to Stock' : isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR' : isCrbr ? 'DC – CRBR' : 'MDC – Forecasting'}
                         </span>
                       </td>
                       <td style={{ textAlign: 'right' }}>
@@ -3389,69 +3572,228 @@ export default function ScanOutPacking() {
           </div>
 
           {/* Packing Manifest Table */}
-          <div className="packing-table-container">
-            <table className="packing-manifest-table">
-              <thead>
-                <tr>
-                  <th style={{ width: '40px' }}>#</th>
-                  <th style={{ width: '130px' }}>PART NUMBER</th>
-                  <th style={{ textAlign: 'left', paddingLeft: '10px' }}>DESCRIPTION</th>
-                  <th style={{ width: '210px' }}>SERIAL NUMBER</th>
-                  <th style={{ width: '60px' }}>BOX #</th>
-                  <th className="hide-on-print" style={{ width: '32px', textAlign: 'center', padding: 0 }}></th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredManifestItems.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: '#94a3b8', fontSize: '11.5px' }}>
-                      {manifestSearch ? `No packed items match "${manifestSearch}"` : 'No items packed yet. Scan parts or import spreadsheet above.'}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredManifestItems.map((it, i) => {
-                    const itemBoxDisplay = it.box_number 
-                      ? (String(it.box_number).includes('/') ? it.box_number : `${it.box_number}/${totalBoxes}`)
-                      : `${boxNumber}/${totalBoxes}`;
+          {(() => {
+            const hydratedPreviewItems = hydrateCtsItems(filteredManifestItems);
+            const previewHasCts =
+              hydratedPreviewItems.some(it => Boolean(it?.is_cts || isUnitCts(it))) ||
+              /\bCTS\b/i.test(String(currentShipment?.remarks || '')) ||
+              String(currentShipment?.remarks || '').toUpperCase().includes('CONVERT TO STOCK');
 
-                    return (
-                      <tr key={i} className={i % 2 === 1 ? 'packing-table-row-alt' : ''}>
-                        <td style={{ textAlign: 'center', color: '#64748b' }}>{i + 1}</td>
-                        <td style={{ textAlign: 'center', fontWeight: 700, fontFamily: 'var(--font-sans)' }}>{it.part_number}</td>
-                        <td style={{ textAlign: 'left', paddingLeft: '10px' }}>{it.description}</td>
-                        <td style={{ textAlign: 'center', fontFamily: 'var(--font-sans)' }}>{it.serial_number}</td>
-                        <td style={{ textAlign: 'center' }}>{itemBoxDisplay}</td>
-                        <td className="hide-on-print" style={{ textAlign: 'center', padding: '2px' }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => handleRemoveItem(it.serial_number)}
-                            title="Remove part from packing list & return to DC in-stock inventory"
-                            style={{
-                              background: 'transparent',
-                              color: '#94a3b8',
-                              border: 'none',
-                              padding: '2px 4px',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              transition: 'all 0.15s'
-                            }}
-                            onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
+            return (
+              <div className="packing-table-container">
+                {previewHasCts && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '6px',
+                      background: '#f0fdfa',
+                      border: '1px solid #99f6e4',
+                      borderLeft: '4px solid #0d9488',
+                      borderRadius: '6px',
+                      padding: '6px 10px',
+                      marginBottom: '8px'
+                    }}
+                  >
+                    <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#0f766e', letterSpacing: '0.03em' }}>
+                      CTS — CONVERT TO STOCK DISPATCH MANIFEST
+                    </span>
+                    <span style={{ fontSize: '9.5px', color: '#475569', fontWeight: 600 }}>
+                      Complete Device / Whole-Unit &amp; Reference Traceability Record
+                    </span>
+                  </div>
+                )}
+
+                <table className="packing-manifest-table">
+                  <thead>
+                    {previewHasCts ? (
+                      <tr>
+                        <th style={{ width: '26px', background: '#0f766e' }}>#</th>
+                        <th style={{ width: '115px', textAlign: 'left', paddingLeft: '8px', background: '#0f766e' }}>PART # / MODEL</th>
+                        <th style={{ textAlign: 'left', paddingLeft: '8px', background: '#0f766e' }}>DESCRIPTION &amp; STOCK</th>
+                        <th style={{ width: '135px', background: '#0f766e' }}>SERIAL NUMBER</th>
+                        <th style={{ width: '150px', textAlign: 'left', paddingLeft: '8px', background: '#0f766e' }}>REFERENCE IDS</th>
+                        <th style={{ width: '115px', textAlign: 'left', paddingLeft: '8px', background: '#0f766e' }}>ORIGIN / RECV</th>
+                        <th style={{ width: '98px', background: '#0f766e' }}>OPENED?</th>
+                        <th style={{ width: '40px', background: '#0f766e' }}>BOX</th>
+                        <th className="hide-on-print" style={{ width: '28px', textAlign: 'center', padding: 0, background: '#0f766e' }}></th>
+                      </tr>
+                    ) : (
+                      <tr>
+                        <th style={{ width: '40px' }}>#</th>
+                        <th style={{ width: '130px' }}>PART NUMBER</th>
+                        <th style={{ textAlign: 'left', paddingLeft: '10px' }}>DESCRIPTION</th>
+                        <th style={{ width: '210px' }}>SERIAL NUMBER</th>
+                        <th style={{ width: '60px' }}>BOX #</th>
+                        <th className="hide-on-print" style={{ width: '32px', textAlign: 'center', padding: 0 }}></th>
+                      </tr>
+                    )}
+                  </thead>
+                  <tbody>
+                    {hydratedPreviewItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={previewHasCts ? 9 : 6} style={{ textAlign: 'center', padding: '32px', color: '#94a3b8', fontSize: '11.5px' }}>
+                          {manifestSearch ? `No packed items match "${manifestSearch}"` : 'No items packed yet. Scan parts or import spreadsheet above.'}
                         </td>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                    ) : (
+                      hydratedPreviewItems.map((it, i) => {
+                        const itemBoxDisplay = it.box_number 
+                          ? (String(it.box_number).includes('/') ? it.box_number : `${it.box_number}/${totalBoxes}`)
+                          : `${boxNumber}/${totalBoxes}`;
+
+                        if (previewHasCts) {
+                          const compactOrigin = it.cts_origin_site
+                            ? String(it.cts_origin_site).replace(/MOBILECARE\s*-\s*/i, '')
+                            : '—';
+                          return (
+                            <tr key={i} className={i % 2 === 1 ? 'packing-table-row-alt' : ''}>
+                              <td style={{ textAlign: 'center', color: '#64748b', verticalAlign: 'middle' }}>{i + 1}</td>
+                              <td style={{ textAlign: 'left', paddingLeft: '8px', verticalAlign: 'middle' }}>
+                                <div style={{ fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)' }}>{it.part_number}</div>
+                                {(it.cts_model || it.iphone_model) && (
+                                  <div style={{ fontSize: '9.5px', color: '#475569', marginTop: '2px' }}>{it.cts_model || it.iphone_model}</div>
+                                )}
+                              </td>
+                              <td style={{ textAlign: 'left', paddingLeft: '8px', verticalAlign: 'middle' }}>
+                                <div style={{ color: '#0f172a', fontWeight: 500 }}>{it.cts_part_description || it.description}</div>
+                                {it.cts_stock_type && (
+                                  <div style={{ fontSize: '9.5px', color: '#0f766e', fontWeight: 700, marginTop: '2px' }}>
+                                    Type: {it.cts_stock_type}
+                                  </div>
+                                )}
+                              </td>
+                              <td style={{ textAlign: 'center', fontWeight: 700, color: '#0369a1', fontFamily: 'var(--font-sans)', verticalAlign: 'middle' }}>
+                                {it.serial_number}
+                              </td>
+                              <td style={{ textAlign: 'left', paddingLeft: '8px', fontSize: '9.5px', lineHeight: 1.45, color: '#1e293b', verticalAlign: 'middle' }}>
+                                {it.cts_repair_id && <div><strong>Repair:</strong> {it.cts_repair_id}</div>}
+                                {it.cts_co_number && <div><strong>CO:</strong> {it.cts_co_number}</div>}
+                                {it.cts_ar_number && <div><strong>AR:</strong> {it.cts_ar_number}</div>}
+                                {!it.cts_repair_id && !it.cts_co_number && !it.cts_ar_number && <span style={{ color: '#94a3b8' }}>—</span>}
+                              </td>
+                              <td style={{ textAlign: 'left', paddingLeft: '8px', fontSize: '9.5px', lineHeight: 1.45, color: '#334155', verticalAlign: 'middle' }}>
+                                <div style={{ fontWeight: 600 }}>{compactOrigin}</div>
+                                {it.cts_received_date && (
+                                  <div style={{ color: '#64748b' }}>Recv: {it.cts_received_date}</div>
+                                )}
+                              </td>
+                              <td style={{ textAlign: 'center', verticalAlign: 'middle', padding: '3px 4px' }}>
+                                <select
+                                  value={it.cts_seal_status || ''}
+                                  onChange={(e) => {
+                                    const nextStatus = e.target.value;
+                                    const targetSn = cleanSerialNumberInput(it.serial_number || it.serialNumber || '');
+                                    setCurrentShipment(prev => ({
+                                      ...prev,
+                                      items: (prev.items || []).map(row =>
+                                        cleanSerialNumberInput(row.serial_number || row.serialNumber || '') === targetSn
+                                          ? { ...row, cts_seal_status: nextStatus }
+                                          : row
+                                      )
+                                    }));
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '3px 4px',
+                                    borderRadius: '4px',
+                                    border: it.cts_seal_status === 'Opened'
+                                      ? '1px solid #f59e0b'
+                                      : it.cts_seal_status === 'Sealed'
+                                      ? '1px solid #0d9488'
+                                      : '1px solid #ef4444',
+                                    background: it.cts_seal_status === 'Opened'
+                                      ? '#fffbeb'
+                                      : it.cts_seal_status === 'Sealed'
+                                      ? '#f0fdfa'
+                                      : '#fef2f2',
+                                    color: it.cts_seal_status === 'Opened'
+                                      ? '#b45309'
+                                      : it.cts_seal_status === 'Sealed'
+                                      ? '#0f766e'
+                                      : '#b91c1c',
+                                    cursor: 'pointer'
+                                  }}
+                                  title="Physically check part: Select whether the CTS unit is Sealed (Unopened) or Opened"
+                                >
+                                  <option value="">Check...</option>
+                                  <option value="Sealed">Sealed (No)</option>
+                                  <option value="Opened">Opened (Yes)</option>
+                                </select>
+                              </td>
+                              <td style={{ textAlign: 'center', fontWeight: 700, verticalAlign: 'middle' }}>{itemBoxDisplay}</td>
+                              <td className="hide-on-print" style={{ textAlign: 'center', padding: '2px', verticalAlign: 'middle' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => handleRemoveItem(it.serial_number)}
+                                  title="Remove part from packing list & return to DC in-stock inventory"
+                                  style={{
+                                    background: 'transparent',
+                                    color: '#94a3b8',
+                                    border: 'none',
+                                    padding: '2px 4px',
+                                    borderRadius: '4px',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    transition: 'all 0.15s'
+                                  }}
+                                  onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
+                                  onMouseLeave={(e) => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return (
+                          <tr key={i} className={i % 2 === 1 ? 'packing-table-row-alt' : ''}>
+                            <td style={{ textAlign: 'center', color: '#64748b' }}>{i + 1}</td>
+                            <td style={{ textAlign: 'center', fontWeight: 700, fontFamily: 'var(--font-sans)' }}>{it.part_number}</td>
+                            <td style={{ textAlign: 'left', paddingLeft: '10px' }}>{it.description}</td>
+                            <td style={{ textAlign: 'center', fontFamily: 'var(--font-sans)' }}>{it.serial_number}</td>
+                            <td style={{ textAlign: 'center' }}>{itemBoxDisplay}</td>
+                            <td className="hide-on-print" style={{ textAlign: 'center', padding: '2px' }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => handleRemoveItem(it.serial_number)}
+                                title="Remove part from packing list & return to DC in-stock inventory"
+                                style={{
+                                  background: 'transparent',
+                                  color: '#94a3b8',
+                                  border: 'none',
+                                  padding: '2px 4px',
+                                  borderRadius: '4px',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  transition: 'all 0.15s'
+                                }}
+                                onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
+                                onMouseLeave={(e) => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'transparent'; }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
 
           {/* Remarks & Totals Block */}
           <div className="packing-summary-bar">
@@ -3480,7 +3822,44 @@ export default function ScanOutPacking() {
               <div className="packing-total-row">
                 <div className="packing-total-label">DECLARED VALUE</div>
                 <div className="packing-total-val">
-                  PHP {totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {(hydrateCtsItems(currentShipment.items || []).some(it => Boolean(it?.is_cts || isUnitCts(it))) ||
+                    /\bCTS\b/i.test(String(currentShipment?.remarks || '')) ||
+                    String(currentShipment?.remarks || '').toUpperCase().includes('CONVERT TO STOCK')) ? (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px', width: '100%' }}>
+                      <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '10.5px' }}>PHP</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="packing-inline-input"
+                        style={{
+                          width: '96px',
+                          textAlign: 'right',
+                          fontWeight: 700,
+                          color: '#0f766e',
+                          background: '#f0fdfa',
+                          border: '1px solid #99f6e4',
+                          borderRadius: '4px',
+                          padding: '1px 5px',
+                          fontSize: '11px'
+                        }}
+                        placeholder="Manual PHP..."
+                        value={currentShipment.manual_declared_value ?? ''}
+                        title="Manually enter verified Declared Value in PHP for CTS items"
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCurrentShipment(prev => ({
+                            ...prev,
+                            manual_declared_value: raw,
+                            declared_value: raw === '' ? 0 : (Number(raw) || 0),
+                            is_manual_declared_value: true
+                          }));
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    `PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  )}
                 </div>
               </div>
             </div>
@@ -3722,7 +4101,27 @@ export default function ScanOutPacking() {
                       </div>
                     </td>
                     <td className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>
-                      {s.invoice_ref || s.shipment_number}
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>{s.invoice_ref || s.shipment_number}</span>
+                        {(hydrateCtsItems(s.items || []).some(it => Boolean(it?.is_cts || isUnitCts(it))) || /\bCTS\b/i.test(String(s.remarks || ''))) && (
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#f0fdfa',
+                              color: '#0f766e',
+                              border: '1px solid #99f6e4',
+                              fontSize: '9.5px',
+                              fontWeight: 800,
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              letterSpacing: '0.03em'
+                            }}
+                            title="CTS (Convert to Stock) Packing List"
+                          >
+                            CTS PL
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <strong>{destSite.code}</strong> <span style={{ color: '#64748b', fontSize: '11.5px' }}>({destSite.name})</span>
@@ -3941,16 +4340,31 @@ export default function ScanOutPacking() {
                         <button
                           className="btn btn-primary btn-sm"
                           onClick={() => {
-                            setCurrentShipment(s);
+                            const resumedItems = hydrateCtsItems(s.items || []);
+                            const isResumedCts =
+                              resumedItems.some(it => Boolean(it?.is_cts || isUnitCts(it))) ||
+                              /\bCTS\b/i.test(String(s.remarks || '')) ||
+                              String(s.remarks || '').toUpperCase().includes('CONVERT TO STOCK');
+                            const hydratedShipment = {
+                              ...s,
+                              items: resumedItems,
+                              ...(isResumedCts ? {
+                                is_manual_declared_value: true,
+                                manual_declared_value: s.manual_declared_value !== undefined && s.manual_declared_value !== ''
+                                  ? s.manual_declared_value
+                                  : (s.is_manual_declared_value && s.declared_value > 0 ? s.declared_value : '')
+                              } : {})
+                            };
+                            setCurrentShipment(hydratedShipment);
                             if (s.site_id) setSelectedSiteId(s.site_id);
                             if (s.total_boxes) setTotalBoxes(s.total_boxes);
                             if (s.box_number) setBoxNumber(s.box_number);
                             try {
-                              localStorage.setItem(userDraftStorageKey, JSON.stringify(s));
-                              localStorage.setItem('mdc_active_pack_draft', JSON.stringify(s));
+                              localStorage.setItem(userDraftStorageKey, JSON.stringify(hydratedShipment));
+                              localStorage.setItem('mdc_active_pack_draft', JSON.stringify(hydratedShipment));
                             } catch (e) {}
-                            sendPresence(true, s.items || []);
-                            showToast(`Loaded draft ${s.invoice_ref || s.shipment_number} (${s.items?.length || 0} parts) into packing station`, 'info');
+                            sendPresence(true, resumedItems);
+                            showToast(`Loaded ${isResumedCts ? 'CTS ' : ''}draft ${s.invoice_ref || s.shipment_number} (${resumedItems.length} parts) into packing station`, 'info');
                             if (typeof window !== 'undefined') {
                               window.scrollTo({ top: 0, behavior: 'smooth' });
                             }

@@ -6647,14 +6647,33 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
   const shipmentDate = shipment.shipment_date || '';
   const createdDate = shipment.created_date || (shipment.created_at ? new Date(shipment.created_at).toLocaleDateString('en-US') : new Date().toLocaleDateString('en-US'));
   const totalBoxes = shipment.total_boxes || 1;
-  const remarks = shipment.remarks || 'KGB PARTS';
+  const isCtsExportItem = (it) => Boolean(
+    it && (
+      it.is_cts ||
+      /\bCTS\b/i.test(String(it.intake_assignment || it.assignment || '')) ||
+      String(it.intake_assignment || it.assignment || '').toUpperCase().includes('CONVERT TO STOCK') ||
+      it.cts_repair_id || it.cts_co_number || it.cts_ar_number || it.cts_stock_type || it.cts_origin_site
+    )
+  );
+  const hasCtsItems = (items || []).some(isCtsExportItem);
+  const lastColLetter = hasCtsItems ? 'Q' : 'I';
+  const rawRemarks = shipment.remarks || 'KGB PARTS';
+  const remarks = hasCtsItems
+    ? (rawRemarks === 'KGB PARTS'
+        ? 'CTS - CONVERT TO STOCK'
+        : (rawRemarks.toUpperCase().includes('CTS') ? rawRemarks : `${rawRemarks} • CTS - CONVERT TO STOCK`))
+    : rawRemarks;
 
-  const totalDeclaredValuePHP = (typeof shipment.declared_value === 'number' && shipment.declared_value > 0)
-    ? shipment.declared_value
-    : calculateDeclaredValuePHP(items, options.parts || options.partsCatalog);
+  const totalDeclaredValuePHP = hasCtsItems
+    ? (shipment.manual_declared_value !== undefined && shipment.manual_declared_value !== ''
+        ? (Number(shipment.manual_declared_value) || 0)
+        : (shipment.is_manual_declared_value ? (Number(shipment.declared_value) || 0) : (Number(shipment.declared_value) || 0)))
+    : ((typeof shipment.declared_value === 'number' && shipment.declared_value > 0)
+        ? shipment.declared_value
+        : calculateDeclaredValuePHP(items, options.parts || options.partsCatalog));
 
   // 1. Company Branding Banner
-  ws.mergeCells('A1:I1');
+  ws.mergeCells(`A1:${lastColLetter}1`);
   const title1 = ws.getCell('A1');
   title1.value = 'MOBILE CARE SERVICES PHILS. INC.';
   title1.font = { name: 'Arial', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -6662,7 +6681,7 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
   title1.alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(1).height = 26;
 
-  ws.mergeCells('A2:I2');
+  ws.mergeCells(`A2:${lastColLetter}2`);
   const title2 = ws.getCell('A2');
   title2.value = 'Business and Distribution Center — Corporate Packing List & Manifest';
   title2.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -6670,7 +6689,7 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
   title2.alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(2).height = 20;
 
-  ws.mergeCells('A3:I3');
+  ws.mergeCells(`A3:${lastColLetter}3`);
   const title3 = ws.getCell('A3');
   title3.value = '2/L Northeast Square, #47 Connecticut St. Northeast Greenhills, San Juan City, Metro Manila';
   title3.font = { name: 'Arial', size: 8.5, italic: true, color: { argb: 'FF64748B' } };
@@ -6738,7 +6757,8 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
     'Destination Site',
     'Price (USD)',
     'Declared Value (PHP)',
-    'Remarks'
+    'Remarks',
+    ...(hasCtsItems ? ['Model', 'Repair ID', 'CO Number', 'AR Number', 'Stock Type', 'Origin Site', 'Parts Received Date', 'Opened / Sealed'] : [])
   ];
   headerRow.height = 24;
   headerRow.eachCell((cell) => {
@@ -6761,16 +6781,27 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
     const pricePHP = priceUSD * DECLARED_VALUE_EXCHANGE_RATE;
     const boxNum = it.box_number ? (typeof it.box_number === 'number' ? it.box_number : parseInt(String(it.box_number).split('/')[0], 10) || 1) : 1;
 
+    const isCtsRow = isCtsExportItem(it);
     row.values = [
       idx + 1,
       it.part_number || it.partNumber || '',
-      it.description || it.partDescription || '',
+      it.cts_part_description || it.description || it.partDescription || '',
       it.serial_number || it.serialNumber || '',
       boxNum,
       siteCode,
       priceUSD,
       pricePHP,
-      remarks
+      isCtsRow ? 'CTS - Convert to Stock' : remarks,
+      ...(hasCtsItems ? (isCtsRow ? [
+        it.cts_model || it.iphone_model || '',
+        it.cts_repair_id || '',
+        it.cts_co_number || '',
+        it.cts_ar_number || '',
+        it.cts_stock_type || '',
+        it.cts_origin_site || '',
+        it.cts_received_date || '',
+        it.cts_seal_status || 'Unchecked'
+      ] : ['', '', '', '', '', '', '', '']) : [])
     ];
     row.height = 20;
 
@@ -6812,7 +6843,8 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
     '',
     '',
     totalDeclaredValuePHP,
-    ''
+    '',
+    ...(hasCtsItems ? ['', '', '', '', '', '', '', ''] : [])
   ];
   totalRow.height = 24;
   totalRow.eachCell((cell, colNumber) => {

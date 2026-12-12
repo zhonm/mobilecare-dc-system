@@ -216,6 +216,14 @@ export function resolvePartInfo(rawInput, partsCatalog = []) {
     if (pMatch) str = pMatch[1];
   }
   
+  const rawUpper = str.toUpperCase();
+  const index = getCatalogIndex(partsCatalog);
+  const { genuineParts, byPnGenuine, byPnAny, byDescLowerGenuine, byNormDescGenuine, bySuffix } = index;
+
+  // 0. Exact raw match first (preserves prefixed Apple PNs like ZP923-13786, ZM661-xxxxx, S4883Z/A)
+  const exactRawMatch = byPnGenuine.get(rawUpper) || byPnAny.get(rawUpper);
+  if (exactRawMatch) return exactRawMatch;
+
   // Clean P / 1P / ZP / PP prefixes for Apple barcodes (e.g. P661-30373 -> 661-30373, ZP661-30373 -> 661-30373)
   if (/^(?:1?P|ZP|PP|Z)[0-9]{3}-?[0-9]{4,6}$/i.test(str)) {
     str = str.replace(/^(?:1?P|ZP|PP|Z)/i, '');
@@ -234,9 +242,6 @@ export function resolvePartInfo(rawInput, partsCatalog = []) {
 
   const clean = str.toUpperCase();
   const normalizedInput = str.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-  const index = getCatalogIndex(partsCatalog);
-  const { genuineParts, byPnGenuine, byPnAny, byDescLowerGenuine, byNormDescGenuine, bySuffix } = index;
 
   // A. Canonicalize 660-xxxxx, 668-xxxxx, 662-xxxxx to canonical Apple 661-xxxxx
   if (/^66[0-9]-([0-9]{4,6})$/i.test(clean)) {
@@ -430,16 +435,30 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
       const rawPn = u.part_number || '';
       const rawDesc = u.description || '';
       const rawNotes = u.notes || '';
-      const rawAssignment = u.intake_assignment || (rawNotes.toUpperCase().includes('TRANSFER PARTS') ? 'Transfer Parts' : rawNotes.includes('SVNR') ? 'SVNR - Service Non-Repair' : rawNotes.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting');
-      const intakeAssignment = String(rawAssignment).toUpperCase().includes('TRANSFER PARTS') || String(rawAssignment).toUpperCase() === 'TRANSFER'
+      const rawNotesUpper = rawNotes.toUpperCase();
+      const rawAssignment = u.intake_assignment || (
+        /\bCTS\b/.test(rawNotesUpper) || rawNotesUpper.includes('CONVERT TO STOCK')
+          ? 'CTS - Convert to Stock'
+          : rawNotesUpper.includes('TRANSFER PARTS')
+          ? 'Transfer Parts'
+          : rawNotesUpper.includes('SVNR')
+          ? 'SVNR - Service Non-Repair'
+          : rawNotesUpper.includes('CRBR')
+          ? 'DC - CRBR'
+          : 'MDC - Forecasting'
+      );
+      const rawAssignUpper = String(rawAssignment).toUpperCase();
+      const intakeAssignment = /\bCTS\b/.test(rawAssignUpper) || rawAssignUpper.includes('CONVERT TO STOCK')
+        ? 'CTS - Convert to Stock'
+        : rawAssignUpper.includes('TRANSFER PARTS') || rawAssignUpper === 'TRANSFER'
         ? 'Transfer Parts'
-        : String(rawAssignment).includes('SVNR')
+        : rawAssignUpper.includes('SVNR')
         ? 'SVNR - Service Non-Repair'
-        : String(rawAssignment).includes('CRBR')
+        : rawAssignUpper.includes('CRBR')
         ? 'DC - CRBR'
         : 'MDC - Forecasting';
       const notes = u.intake_assignment
-        ? (rawNotes && !rawNotes.includes('CRBR') && !rawNotes.includes('SVNR') && !rawNotes.toUpperCase().includes('TRANSFER PARTS') && !rawNotes.includes('Forecasting') ? `${intakeAssignment} | ${rawNotes}` : intakeAssignment)
+        ? (rawNotes && !/\bCTS\b/.test(rawNotesUpper) && !rawNotesUpper.includes('CONVERT TO STOCK') && !rawNotes.includes('CRBR') && !rawNotes.includes('SVNR') && !rawNotesUpper.includes('TRANSFER PARTS') && !rawNotes.includes('Forecasting') ? `${intakeAssignment} | ${rawNotes}` : intakeAssignment)
         : (rawNotes || intakeAssignment);
 
       // 0. Primary Resolution: Match by part_id in catalog (e.g., from relational Supabase inventory_units)
