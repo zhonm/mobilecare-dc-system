@@ -37,6 +37,8 @@ import { resolveSerialFullDetails } from '../utils/serialTracker.js';
 import { syncFixablyTransfersToHistory, loadLocalTransferHistory } from '../services/transferHistoryService.js';
 import { executeKgbConsumptionSync } from '../utils/kgbConsumptionEngine.js';
 import SerialDossierModal from './SerialDossierModal.jsx';
+import PartDetailsModal from './PartDetailsModal.jsx';
+import { DECLARED_VALUE_EXCHANGE_RATE, resolveItemStockingPrice } from '../utils/shipmentHelpers.js';
 import MovementHistoryModal from './MovementHistoryModal.jsx';
 import {
   validateFixablyFile,
@@ -348,6 +350,7 @@ export default function FixablyInventoryDashboard({
   const [selectedSerialUnit, setSelectedSerialUnit] = useState(null);
   const [highlightedSerial, setHighlightedSerial] = useState(null);
   const [inspectedSerialDetails, setInspectedSerialDetails] = useState(null);
+  const [inspectedCatalogPart, setInspectedCatalogPart] = useState(null);
   const [isPartDropdownOpen, setIsPartDropdownOpen] = useState(false);
   const [highlightedPartIndex, setHighlightedPartIndex] = useState(-1);
   const [branchFilterQuery, setBranchFilterQuery] = useState('');
@@ -360,6 +363,41 @@ export default function FixablyInventoryDashboard({
       setSelectedSiteCode('');
     }
   }, [partSearchQuery]);
+
+  // Deep-link part lookup from PartDetailsModal Availability click (across tabs or while already on Multi-Site)
+  useEffect(() => {
+    const applyPartLookup = (rawPn) => {
+      const pn = String(rawPn || '').trim().toUpperCase();
+      if (!pn) return;
+      try {
+        sessionStorage.removeItem('mdc_multi_site_part_lookup');
+      } catch {
+        // Ignore storage restrictions
+      }
+      setViewMode('multi_site');
+      setSelectedSerialUnit(null);
+      setIsPartDropdownOpen(false);
+      setPartSearchInput(pn);
+      setPartSearchQuery(pn);
+      setTimeout(() => {
+        partSearchContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
+    };
+
+    try {
+      const pendingPn = sessionStorage.getItem('mdc_multi_site_part_lookup');
+      if (pendingPn) applyPartLookup(pendingPn);
+    } catch {
+      // Ignore storage restrictions
+    }
+
+    const handleLookupEvent = (e) => {
+      const pn = e?.detail?.partNumber;
+      if (pn) applyPartLookup(pn);
+    };
+    window.addEventListener('mdc:multi-site-part-lookup', handleLookupEvent);
+    return () => window.removeEventListener('mdc:multi-site-part-lookup', handleLookupEvent);
+  }, []);
 
   // Close autocomplete dropdown on click outside
   useEffect(() => {
@@ -2907,7 +2945,7 @@ export default function FixablyInventoryDashboard({
                                   title={
                                     hasSerialAnomaly
                                       ? `UNUSUAL SERIAL (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
-                                      : 'Click to inspect full Serial Dossier & Ownership History'
+                                      : 'Click to inspect full Serial Details & Ownership History'
                                   }
                                 >
                                   {hasSerialAnomaly && (
@@ -3686,7 +3724,7 @@ export default function FixablyInventoryDashboard({
                                         borderRadius: '5px',
                                         cursor: 'pointer'
                                       }}
-                                      title="Click to inspect full Serial Dossier & Ownership Trail"
+                                      title="Click to inspect full Serial Details & Ownership Trail"
                                     >
                                       {tr.serialNumber}
                                     </span>
@@ -4297,7 +4335,7 @@ export default function FixablyInventoryDashboard({
                           }}
                         >
                           <Zap size={14} color="#0284c7" />
-                          <span>Serial Dossier</span>
+                          <span>Serial Details</span>
                         </button>
                       </div>
                     </div>
@@ -4386,8 +4424,56 @@ export default function FixablyInventoryDashboard({
                           <span>{partStockBySite.totalNetworkUnits > 0 ? 'In Stock' : 'Out of Stock'}</span>
                         </span>
                       </div>
-                      <div style={{ fontSize: '14px', fontWeight: 500, color: '#334155', marginTop: '4px' }}>
-                        {partStockBySite.partDescription || 'Apple Genuine Service Part'}
+                      <div style={{ fontSize: '14px', fontWeight: 500, color: '#334155', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <span>{partStockBySite.partDescription || 'Apple Genuine Service Part'}</span>
+                        {(() => {
+                          const catalogMatch = (parts || []).find(
+                            p => String(p?.part_number || '').trim().toUpperCase() === String(partStockBySite.searchedPartNumber || '').trim().toUpperCase()
+                          );
+                          const usdPrice = Number(catalogMatch?.stocking_price) > 0
+                            ? Number(catalogMatch.stocking_price)
+                            : resolveItemStockingPrice({ part_number: partStockBySite.searchedPartNumber, description: partStockBySite.partDescription }, parts);
+                          const phpPrice = usdPrice * DECLARED_VALUE_EXCHANGE_RATE;
+                          return (
+                            <>
+                              {usdPrice > 0 && (
+                                <span
+                                  style={{
+                                    background: '#f0fdfa',
+                                    color: '#0f766e',
+                                    border: '1px solid #99f6e4',
+                                    fontSize: '11.5px',
+                                    fontWeight: 700,
+                                    padding: '2px 8px',
+                                    borderRadius: '6px'
+                                  }}
+                                >
+                                  PHP {phpPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · ${usdPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setInspectedCatalogPart(catalogMatch || {
+                                  part_number: partStockBySite.searchedPartNumber,
+                                  description: partStockBySite.partDescription || 'Apple Genuine Service Part',
+                                  stocking_price: usdPrice
+                                })}
+                                style={{
+                                  border: '1px solid #cbd5e1',
+                                  background: '#ffffff',
+                                  color: '#0369a1',
+                                  borderRadius: '6px',
+                                  padding: '2px 9px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                Part Details
+                              </button>
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -5908,7 +5994,7 @@ export default function FixablyInventoryDashboard({
                                                   if (sd) setInspectedSerialDetails(sd);
                                                 }}
                                                 style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#0284c7', padding: '1px' }}
-                                                title="View serial dossier"
+                                                title="View serial details"
                                               >
                                                 <Zap size={11} />
                                               </button>
@@ -6496,6 +6582,17 @@ export default function FixablyInventoryDashboard({
           )}
 
         </div>
+      )}
+
+      {/* Fixably-Style Instant Part Details Modal */}
+      {inspectedCatalogPart && (
+        <PartDetailsModal
+          part={inspectedCatalogPart}
+          parts={parts}
+          inventoryUnits={inventoryUnits}
+          fixablyItems={snapshot?.items || []}
+          onClose={() => setInspectedCatalogPart(null)}
+        />
       )}
 
       {/* Serial Dossier Intelligence Modal */}

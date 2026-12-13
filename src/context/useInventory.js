@@ -1626,14 +1626,16 @@ export function useInventory({
     const isDcDest = targetSiteId === 'site-dc' || targetSiteCode === 'DC-MDC' || targetSiteCode === 'DC';
     const normDest = normalizeSiteCode(targetSiteCode || targetSiteId || 'DC');
 
-    const activeSerialSet = new Set();
+    // Map existing non-N/A units by serial so returned branch/existing serials are NEVER skipped —
+    // instead they are cleanly transitioned to DC On Hold (CTS) while preserving movement history & ID.
+    const existingBySerial = new Map();
     (inventoryUnits || []).forEach(u => {
-      if (!u || u.is_deleted || u.status === 'deleted') return;
-      if (u.status !== 'in_stock' && u.status !== 'on_hold' && u.status) return;
+      if (!u) return;
       const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s) activeSerialSet.add(s);
+      if (s && s !== 'N/A') existingBySerial.set(s, u);
     });
 
+    const seenInThisBatch = new Set();
     const newPartsToAdd = [];
     const newUnits = [];
     const auditRecs = [];
@@ -1641,11 +1643,15 @@ export function useInventory({
 
     for (const row of rows) {
       const rawPN = String(row.part_number || '').trim();
-      const cleanSerial = String(row.serial_number || '').trim().toUpperCase();
-      if (!rawPN || !cleanSerial || activeSerialSet.has(cleanSerial)) {
+      const rawSerial = String(row.serial_number || '').trim().toUpperCase();
+      const isUnserializedNa = !rawSerial || rawSerial === 'N/A' || rawSerial === 'NA' || rawSerial === 'NONE' || rawSerial === '-';
+      const cleanSerial = isUnserializedNa ? 'N/A' : rawSerial;
+      if (!rawPN || (!isUnserializedNa && seenInThisBatch.has(cleanSerial))) {
         skippedCount++;
         continue;
       }
+      if (!isUnserializedNa) seenInThisBatch.add(cleanSerial);
+      const existingUnit = !isUnserializedNa ? (existingBySerial.get(cleanSerial) || null) : null;
 
       let part = resolvePartInfo(rawPN, parts);
       if (!part) {
@@ -1664,7 +1670,7 @@ export function useInventory({
         }
       }
 
-      const cleanCtsModel = String(row.cts_model || '').trim() || null;
+      const cleanCtsModel = String(row.cts_model || '').trim() || part.iphone_model || part.model || null;
       const cleanCtsRepairId = String(row.cts_repair_id || '').trim() || null;
       const cleanCtsCoNumber = String(row.cts_co_number || '').trim() || null;
       const cleanCtsArNumber = String(row.cts_ar_number || '').trim() || null;
@@ -1682,8 +1688,10 @@ export function useInventory({
         }
       }
 
+      const prevHistory = Array.isArray(existingUnit?.movement_history) ? existingUnit.movement_history : [];
       const newUnit = {
-        id: `unit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...(existingUnit || {}),
+        id: existingUnit?.id || `unit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         part_id: part.id || `part-${part.part_number}`,
         part_number: part.part_number,
         description: cleanCtsPartDesc || part.description,
@@ -1691,7 +1699,7 @@ export function useInventory({
         category_id: part.category_id,
         serial_number: cleanSerial,
         intake_assignment: 'CTS - Convert to Stock',
-        notes: row.remarks ? `CTS - Convert to Stock | ${row.remarks}` : 'CTS - Convert to Stock',
+        notes: cleanCtsRemarks ? `CTS - Convert to Stock | ${cleanCtsRemarks}` : 'CTS - Convert to Stock',
         work_order_number: cleanCtsRepairId || null,
         cts_model: cleanCtsModel,
         cts_repair_id: cleanCtsRepairId,
@@ -1724,21 +1732,23 @@ export function useInventory({
         stocking_price: Number(part.stocking_price) > 0 ? Number(part.stocking_price) : (Number(row.stocking_price) || 99),
         current_owner: formatSiteOwner(normDest),
         movement_history: [
+          ...prevHistory,
           {
             date: nowIso,
-            from_site: cleanCtsOriginSite || 'ORIGIN SITE',
+            from_site: cleanCtsOriginSite || existingUnit?.site_code || 'ORIGIN SITE',
             to_site: targetSiteCode,
             owner: formatSiteOwner(normDest),
             status: 'On Hold (CTS In-Transit to DC)',
             by: currentUser?.fullName || 'Warehouse Staff',
-            notes: 'Imported via CTS Site Packing List Center (On Hold pending DC arrival)'
+            notes: cleanCtsRemarks
+              ? `Imported via CTS Site Packing List Center (On Hold) — ${cleanCtsRemarks}`
+              : 'Imported via CTS Site Packing List Center (On Hold pending DC arrival)'
           }
         ],
-        transfer_count: 0,
+        transfer_count: (Number(existingUnit?.transfer_count) || 0) + (existingUnit ? 1 : 0),
         latest_transfer_date: nowIso
       };
 
-      activeSerialSet.add(cleanSerial);
       newUnits.push(newUnit);
       auditRecs.push(
         buildScanInAuditRecord(newUnit, {
@@ -1748,7 +1758,7 @@ export function useInventory({
           referenceNumber: cleanCtsCoNumber || cleanCtsRepairId || newUnit.id,
           intakeMethod: 'CTS Batch Import (On Hold)',
           recordSource: 'scan_in',
-          notes: [cleanCtsModel, cleanCtsRepairId && `Repair: ${cleanCtsRepairId}`, cleanCtsCoNumber && `CO: ${cleanCtsCoNumber}`, cleanCtsArNumber && `AR: ${cleanCtsArNumber}`, cleanCtsStockType].filter(Boolean).join(' • ')
+          notes: [cleanCtsModel, cleanCtsRepairId && `Repair: ${cleanCtsRepairId}`, cleanCtsCoNumber && `CO: ${cleanCtsCoNumber}`, cleanCtsArNumber && `AR: ${cleanCtsArNumber}`, cleanCtsStockType, cleanCtsRemarks && `Remarks: ${cleanCtsRemarks}`].filter(Boolean).join(' • ')
         })
       );
     }
@@ -1761,11 +1771,23 @@ export function useInventory({
       setParts(prev => [...newPartsToAdd, ...(prev || [])]);
     }
 
-    const importedSerialsSet = new Set(newUnits.map(u => u.serial_number));
-    unmarkDeletedSerials(Array.from(importedSerialsSet), { immediate: true });
+    const importedNonNaSerials = new Set(
+      newUnits
+        .map(u => String(u.serial_number || '').trim().toUpperCase())
+        .filter(s => s && s !== 'N/A')
+    );
+    const importedIds = new Set(newUnits.map(u => u.id));
+    if (importedNonNaSerials.size > 0) {
+      unmarkDeletedSerials(Array.from(importedNonNaSerials), { immediate: true });
+    }
 
     setInventoryUnits(prev => {
-      const filteredPrev = (prev || []).filter(u => !importedSerialsSet.has(String(u.serial_number || '').trim().toUpperCase()));
+      const filteredPrev = (prev || []).filter(u => {
+        if (importedIds.has(u.id)) return false;
+        const s = String(u.serial_number || '').trim().toUpperCase();
+        if (s && s !== 'N/A' && importedNonNaSerials.has(s)) return false;
+        return true;
+      });
       const normalized = normalizeInventoryUnits([...newUnits, ...filteredPrev], parts);
       try {
         localStorage.removeItem('mdc_is_cleared');
@@ -1812,7 +1834,12 @@ export function useInventory({
     const targetMap = new Map();
     targetUnits.forEach(u => {
       const s = String(u?.serial_number || '').trim().toUpperCase();
-      if (s) targetMap.set(s, u);
+      if (s && s !== 'N/A') {
+        targetMap.set(s, u);
+      } else {
+        const fallbackKey = `NA::${String(u?.cts_repair_id || '').trim().toUpperCase()}::${String(u?.part_number || '').trim().toUpperCase()}`;
+        targetMap.set(fallbackKey, u);
+      }
     });
 
     // Serials belonging to OTHER active shipments/inventory that must NEVER be overwritten
@@ -1821,7 +1848,7 @@ export function useInventory({
       if (!u || u.is_deleted || u.status === 'deleted') return;
       if (u.status !== 'in_stock' && u.status !== 'on_hold' && u.status) return;
       const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s && !targetMap.has(s)) otherActiveSerials.add(s);
+      if (s && s !== 'N/A' && !targetMap.has(s)) otherActiveSerials.add(s);
     });
 
     const newPartsToAdd = [];
@@ -1832,10 +1859,14 @@ export function useInventory({
 
     for (const row of rows) {
       const rawPN = String(row.part_number || '').trim();
-      const cleanSerial = String(row.serial_number || '').trim().toUpperCase();
-      if (!rawPN || !cleanSerial || seenInRevision.has(cleanSerial)) continue;
-      if (otherActiveSerials.has(cleanSerial)) continue;
-      seenInRevision.add(cleanSerial);
+      const rawSerial = String(row.serial_number || '').trim().toUpperCase();
+      const isUnserializedNa = !rawSerial || rawSerial === 'N/A' || rawSerial === 'NA' || rawSerial === 'NONE' || rawSerial === '-';
+      const cleanSerial = isUnserializedNa ? 'N/A' : rawSerial;
+      if (!rawPN) continue;
+      if (!isUnserializedNa) {
+        if (seenInRevision.has(cleanSerial) || otherActiveSerials.has(cleanSerial)) continue;
+        seenInRevision.add(cleanSerial);
+      }
 
       let part = resolvePartInfo(rawPN, parts);
       if (!part) {
@@ -1854,8 +1885,11 @@ export function useInventory({
         }
       }
 
-      const existing = targetMap.get(cleanSerial) || null;
-      const cleanCtsModel = String(row.cts_model || '').trim() || null;
+      const lookupKey = isUnserializedNa
+        ? `NA::${String(row.cts_repair_id || '').trim().toUpperCase()}::${rawPN.toUpperCase()}`
+        : cleanSerial;
+      const existing = targetMap.get(lookupKey) || null;
+      const cleanCtsModel = String(row.cts_model || '').trim() || part.iphone_model || part.model || null;
       const cleanCtsRepairId = String(row.cts_repair_id || '').trim() || null;
       const cleanCtsCoNumber = String(row.cts_co_number || '').trim() || null;
       const cleanCtsArNumber = String(row.cts_ar_number || '').trim() || null;

@@ -4247,6 +4247,27 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                                   )}
                                 </div>
                               )}
+                              {(() => {
+                                const remarkText = String(unit.cts_remarks || unit.remarks || '').trim();
+                                if (!remarkText) return null;
+                                return (
+                                  <div
+                                    style={{
+                                      marginTop: '4px',
+                                      fontSize: '11px',
+                                      color: '#475569',
+                                      background: '#fffbeb',
+                                      border: '1px solid #fde68a',
+                                      borderRadius: '4px',
+                                      padding: '2px 7px',
+                                      display: 'inline-block',
+                                      lineHeight: 1.35
+                                    }}
+                                  >
+                                    <strong style={{ color: '#92400e' }}>Remarks:</strong> {remarkText}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="font-mono col-nowrap" style={{ fontWeight: 600, color: '#0369a1', letterSpacing: '0.02em' }}>
                               <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -4413,6 +4434,27 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                             )}
                           </div>
                         )}
+                        {(() => {
+                          const remarkText = String(unit.cts_remarks || unit.remarks || '').trim();
+                          if (!remarkText) return null;
+                          return (
+                            <div
+                              style={{
+                                marginTop: '4px',
+                                fontSize: '11px',
+                                color: '#475569',
+                                background: '#fffbeb',
+                                border: '1px solid #fde68a',
+                                borderRadius: '4px',
+                                padding: '2px 7px',
+                                display: 'inline-block',
+                                lineHeight: 1.35
+                              }}
+                            >
+                              <strong style={{ color: '#92400e' }}>Remarks:</strong> {remarkText}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="col-nowrap">
                         <span className="badge" style={{ ...catBadge, fontSize: '10px', padding: '1px 6px' }}>

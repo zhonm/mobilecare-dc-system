@@ -6396,7 +6396,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                                   title={
                                     hasSerialAnomaly
                                       ? `UNUSUAL SERIAL (${serialAnomaly.label}): ${serialAnomaly.reason} — ${serialAnomaly.recommendation}`
-                                      : 'Click to view Serial Number Intelligence Dossier'
+                                      : 'Click to view Serial Details'
                                   }
                                 >
                                   {hasSerialAnomaly && (
@@ -6564,9 +6564,9 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                                 className="btn btn-secondary btn-sm"
                                 style={{ fontSize: '11px', padding: '3px 7px', color: '#0284c7', borderColor: '#bae6fd', background: '#f0f9ff', borderRadius: '5px', fontWeight: 600 }}
                                 onClick={() => setInspectedSerialDetails(serialDetails)}
-                                title="View complete Serial Intelligence Dossier"
+                                title="View complete Serial Details"
                               >
-                                <span>Dossier</span>
+                                <span>Serial Details</span>
                               </button>
                               <button
                                 type="button"
@@ -7081,7 +7081,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                               onClick={() => setInspectedSerialDetails(serialMatch)}
                             >
                               <History size={12} />
-                              <span>View Dossier</span>
+                              <span>Serial Details</span>
                             </button>
 
                             <button

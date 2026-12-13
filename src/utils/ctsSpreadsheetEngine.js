@@ -390,6 +390,46 @@ export async function parseCtsSpreadsheetFile(fileOrBuffer, { sites = [], parts 
   }
 }
 
+const PLACEHOLDER_TEXT_RE = /^(?:n\/a|na|none|null|-+|—+|tbd|unknown|not\s*applicable|no\s*serial|unserialized)$/i;
+const GENERIC_MODEL_ONLY_RE = /^(?:iphone|ipad|ipad\s+air|ipad\s+pro|ipad\s+mini|airpods|airpods\s+pro|airpods\s+max|macbook|macbook\s+air|macbook\s+pro|apple\s+watch|earpods|apple\s+hardware)$/i;
+
+function resolveCtsModelFromCatalog(rawModel, catalogHit) {
+  const cleanedRaw = String(rawModel || '').trim();
+  const catalogModel = String(catalogHit?.iphone_model || catalogHit?.model || '').trim();
+  if (!catalogModel) return { model: cleanedRaw, autoCompleted: false };
+
+  // 1. Missing or placeholder model -> auto-populate from Parts Catalog
+  if (!cleanedRaw || PLACEHOLDER_TEXT_RE.test(cleanedRaw)) {
+    return { model: catalogModel, autoCompleted: true };
+  }
+
+  // 2. Incomplete generic family-only model (e.g. "iPhone", "iPad", "MacBook Air") -> auto-complete from Parts Catalog
+  if (GENERIC_MODEL_ONLY_RE.test(cleanedRaw) && catalogModel.toLowerCase() !== cleanedRaw.toLowerCase()) {
+    return { model: catalogModel, autoCompleted: true };
+  }
+
+  // 3. Truncated prefix of the catalog's specific model (e.g. "MacBook Pro (16-inch" or "iPhone 14" when SKU is iPhone 14 Pro Max)
+  const rawLower = cleanedRaw.toLowerCase();
+  const catLower = catalogModel.toLowerCase();
+  if (catLower.startsWith(rawLower) && catalogModel.length > cleanedRaw.length + 1) {
+    return { model: catalogModel, autoCompleted: true };
+  }
+
+  return { model: cleanedRaw, autoCompleted: false };
+}
+
+function normalizeCtsSerialInput(rawSerialVal) {
+  const trimmed = String(rawSerialVal ?? '').trim();
+  if (!trimmed || PLACEHOLDER_TEXT_RE.test(trimmed)) {
+    return { serial: 'N/A', isNa: true };
+  }
+  const compact = trimmed.toUpperCase().replace(/\s+/g, '');
+  if (!compact || PLACEHOLDER_TEXT_RE.test(compact)) {
+    return { serial: 'N/A', isNa: true };
+  }
+  return { serial: compact, isNa: false };
+}
+
 function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory = [], fallbackOriginSite = '' } = {}) {
   const sheetName = workbook.SheetNames.find(n => /cts/i.test(n)) || workbook.SheetNames[0];
   if (!sheetName) {
@@ -436,12 +476,13 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
   const idxBox = findCol(['box #', 'box number', 'box']);
   const idxRemarks = findCol(['remarks', 'notes', 'comment']);
 
-  const existingSerialSet = new Set(
-    (existingInventory || [])
-      .filter(u => u && !u.is_deleted && String(u.status || '').toLowerCase() !== 'used')
-      .map(u => String(u.serial_number || '').trim().toUpperCase())
-      .filter(Boolean)
-  );
+  const existingSerialMap = new Map();
+  (existingInventory || [])
+    .filter(u => u && !u.is_deleted && String(u.status || '').toLowerCase() !== 'used')
+    .forEach(u => {
+      const s = String(u.serial_number || '').trim().toUpperCase();
+      if (s && s !== 'N/A') existingSerialMap.set(s, u);
+    });
   const existingRepairIds = new Set(
     (existingInventory || [])
       .map(u => String(u?.cts_repair_id || '').trim().toUpperCase())
@@ -470,14 +511,14 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
     const rawPn = getVal(idxPn).toUpperCase();
     const rawDesc = getVal(idxDesc);
     const rawStockType = getVal(idxStockType) || 'Seed Stock';
-    const rawSerial = getVal(idxSerial).toUpperCase().replace(/\s+/g, '');
+    const { serial: normalizedSerial, isNa: isSerialNa } = normalizeCtsSerialInput(getVal(idxSerial));
     const rawDateCell = idxDate >= 0 ? rawRow[idxDate] : '';
     const normalizedDate = normalizeCtsDate(rawDateCell) || todayIso;
     const rawBox = idxBox >= 0 ? parseInt(String(rawRow[idxBox] || '1'), 10) || 1 : 1;
     const rawRemarks = getVal(idxRemarks);
 
     // Auto-skip unmodified template example row
-    if (rawSerial === EXAMPLE_SERIAL_MARKER && rawRemarks.toUpperCase().includes('EXAMPLE ROW')) {
+    if (normalizedSerial === EXAMPLE_SERIAL_MARKER && rawRemarks.toUpperCase().includes('EXAMPLE ROW')) {
       skippedExampleRows++;
       continue;
     }
@@ -496,7 +537,7 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
         : gsxPriceUsd;
     const declaredValuePhp = Number((resolvedUsdPrice * DECLARED_VALUE_EXCHANGE_RATE).toFixed(2));
     const finalDesc = rawDesc || catalogHit?.description || '';
-    const finalModel = rawModel || catalogHit?.iphone_model || catalogHit?.model || '';
+    const { model: finalModel, autoCompleted: modelAutoCompleted } = resolveCtsModelFromCatalog(rawModel, catalogHit);
 
     const originResolved = resolveCtsOriginSite(rawOrigin, sites);
 
@@ -511,27 +552,32 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
     if (!finalPn) {
       errors.push('Missing Part Number');
     } else if (!isGsxVerified) {
-      warnings.push(`Part Number "${finalPn}" not found in Apple GSX iPhone/iPad/AirPods catalog — verify SKU & USD price`);
+      warnings.push(`Part Number "${finalPn}" not found in Apple GSX catalog — verify SKU & USD price`);
     }
     if (!finalDesc) errors.push('Missing Part Description');
     if (!rawStockType) errors.push('Missing Stock Type');
-    if (!rawSerial) {
-      errors.push('Missing Part Serial #');
-    } else {
-      const isLooksLikePn = /^(?:ZP|ZM|PP|1P|P)?[0-9]{3}-[0-9]{4,6}$/i.test(rawSerial);
-      const isValidCtsSerial = !isLooksLikePn && /^[A-Z0-9]{8,24}$/i.test(rawSerial);
+    if (!isSerialNa) {
+      const isLooksLikePn = /^(?:ZP|ZM|PP|1P|P)?[0-9]{3}-[0-9]{4,6}$/i.test(normalizedSerial);
+      const isValidCtsSerial = !isLooksLikePn && /^[A-Z0-9]{8,24}$/i.test(normalizedSerial);
       if (!isValidCtsSerial) {
         errors.push(
           isLooksLikePn
-            ? `Part Number entered in Serial # column (${rawSerial})`
-            : `Invalid CTS Serial # format (${rawSerial} — expected 8–24 alphanumeric characters)`
+            ? `Part Number entered in Serial # column (${normalizedSerial})`
+            : `Invalid CTS Serial # format (${normalizedSerial} — expected 8–24 alphanumeric characters)`
         );
-      } else if (seenSerialsInFile.has(rawSerial)) {
-        errors.push(`Duplicate Serial # in file (${rawSerial})`);
+      } else if (seenSerialsInFile.has(normalizedSerial)) {
+        errors.push(`Duplicate Serial # in file (${normalizedSerial})`);
       } else {
-        seenSerialsInFile.add(rawSerial);
-        if (existingSerialSet.has(rawSerial)) {
-          warnings.push('Serial # already exists in DC inventory (will still include in Site-to-DC Packing List)');
+        seenSerialsInFile.add(normalizedSerial);
+        const existingMatch = existingSerialMap.get(normalizedSerial);
+        if (existingMatch) {
+          const prevSite = String(existingMatch.site_code || existingMatch.site_name || '').trim();
+          const isDcSite = !prevSite || /^(DC|DC-MDC|MDC)$/i.test(prevSite);
+          warnings.push(
+            isDcSite
+              ? 'Serial # already in DC inventory — will be updated to On Hold & included in Site-to-DC Packing List'
+              : `Serial # currently in ${prevSite} branch stock — will be moved to DC On Hold & included in Site-to-DC Packing List`
+          );
         }
       }
     }
@@ -559,10 +605,11 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
       part_number: finalPn,
       description: finalDesc,
       cts_part_description: finalDesc,
-      serial_number: rawSerial,
+      serial_number: normalizedSerial,
       box_number: Math.max(1, rawBox),
       cts_model: finalModel,
       iphone_model: finalModel,
+      model_auto_completed: modelAutoCompleted,
       cts_repair_id: rawRepair,
       cts_co_number: rawCo,
       cts_ar_number: rawAr,

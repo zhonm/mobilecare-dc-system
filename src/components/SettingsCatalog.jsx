@@ -7,6 +7,8 @@ import { getCategoryForPart, isDefaultCategoryCode, normalizeCategoryCode } from
 import { formatTo12HourTime } from '../utils/dateUtils';
 import { resolveSafeRegion } from '../constants/config';
 import { enrichSiteWithDirectory } from '../constants/branchDirectory';
+import { DECLARED_VALUE_EXCHANGE_RATE } from '../utils/shipmentHelpers';
+import PartDetailsModal from './PartDetailsModal';
 import {
   Settings,
   Plus,
@@ -74,6 +76,8 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
     categories = [],
     sites = [],
     inventoryUnits = [],
+    fixablySnapshot = null,
+    setActiveTab: navigateAppTab,
     shipments = [],
     usersList = [],
     forecastItems = [],
@@ -116,6 +120,7 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
   const [partsPage, setPartsPage] = useState(1);
   const [isRefreshingGsx, setIsRefreshingGsx] = useState(false);
   const [gsxRefreshInfo, setGsxRefreshInfo] = useState(null);
+  const [inspectingPart, setInspectingPart] = useState(null);
 
   const isSuperadmin =
     currentUser?.role === 'superadmin' ||
@@ -1325,7 +1330,7 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                       <th style={{ textAlign: 'left', padding: '12px 14px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Description</th>
                       <th style={{ width: '140px', textAlign: 'left', padding: '12px 14px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>iPhone Model</th>
                       <th style={{ width: '130px', textAlign: 'center', padding: '12px 12px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Category</th>
-                      <th style={{ width: '120px', textAlign: 'right', padding: '12px 14px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Stock Price</th>
+                      <th style={{ width: '155px', textAlign: 'right', padding: '12px 14px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Stock Price (USD / PHP)</th>
                       <th style={{ width: '100px', textAlign: 'center', padding: '12px 10px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Status</th>
                       <th style={{ width: '100px', textAlign: 'center', padding: '12px 10px', color: '#475569', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Actions</th>
                     </tr>
@@ -1353,7 +1358,26 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                           </td>
                           <td className="font-mono" style={{ padding: '14px 14px', fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                              <span>{p.part_number}</span>
+                              <button
+                                type="button"
+                                onClick={() => setInspectingPart(p)}
+                                title="View full part details, USD/PHP pricing & live availability"
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  padding: 0,
+                                  cursor: 'pointer',
+                                  fontFamily: 'inherit',
+                                  fontWeight: 700,
+                                  fontSize: '13.5px',
+                                  color: '#0369a1',
+                                  textDecoration: 'underline',
+                                  textDecorationColor: '#bae6fd',
+                                  textUnderlineOffset: '3px'
+                                }}
+                              >
+                                {p.part_number}
+                              </button>
                               {isVariant && (
                                 <span
                                   style={{
@@ -1418,8 +1442,21 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                               <span>{badgeLabel}</span>
                             </span>
                           </td>
-                          <td style={{ textAlign: 'right', padding: '14px 14px', fontFamily: 'var(--font-sans)', fontWeight: 700, color: '#047857', fontSize: '14px' }}>
-                            ${parseFloat(p.stocking_price || 0).toFixed(2)}
+                          <td style={{ textAlign: 'right', padding: '12px 14px', fontFamily: 'var(--font-sans)' }}>
+                            {(() => {
+                              const usd = parseFloat(p.stocking_price || 0);
+                              const php = usd * DECLARED_VALUE_EXCHANGE_RATE;
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.25 }}>
+                                  <span style={{ fontWeight: 700, color: '#047857', fontSize: '13.5px' }}>
+                                    PHP {php.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                  <span style={{ fontWeight: 600, color: '#64748b', fontSize: '11.5px' }}>
+                                    ${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td style={{ textAlign: 'center', padding: '14px 10px' }}>
                             <span
@@ -3367,6 +3404,19 @@ CREATE TYPE shipment_status AS ENUM ('draft', 'packing', 'ready_for_dispatch', '
       )}
       </div>
     </div>
+      {inspectingPart && (
+        <PartDetailsModal
+          part={inspectingPart}
+          parts={parts}
+          inventoryUnits={inventoryUnits}
+          fixablyItems={fixablySnapshot?.items || []}
+          onNavigateTab={(tab) => {
+            setInspectingPart(null);
+            if (tab !== 'settings') navigateAppTab?.(tab);
+          }}
+          onClose={() => setInspectingPart(null)}
+        />
+      )}
     </div>
   );
 }

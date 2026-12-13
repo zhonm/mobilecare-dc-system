@@ -3,6 +3,8 @@ import { useApp } from '../context/AppContext';
 import { ALL_PAGES } from '../constants/navigation';
 import { searchSerialsWithFullDetails } from '../utils/serialTracker';
 import SerialDossierModal from './SerialDossierModal';
+import PartDetailsModal from './PartDetailsModal';
+import { DECLARED_VALUE_EXCHANGE_RATE, resolveItemStockingPrice } from '../utils/shipmentHelpers';
 import {
   Search,
   ArrowRight,
@@ -77,6 +79,7 @@ export default function CommandPalette({ isOpen, onClose }) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [inspectedSerialDetails, setInspectedSerialDetails] = useState(null);
+  const [inspectedPart, setInspectedPart] = useState(null);
   const inputRef = useRef(null);
 
   const userSiteObj = useMemo(() => {
@@ -111,6 +114,7 @@ export default function CommandPalette({ isOpen, onClose }) {
   const handleClose = useCallback(() => {
     setQuery('');
     setSelectedIndex(0);
+    setInspectedPart(null);
     onClose();
   }, [onClose]);
 
@@ -293,36 +297,42 @@ export default function CommandPalette({ isOpen, onClose }) {
       }
     });
 
-    // 3. Parts Catalog Lookup
+    // 3. Parts Catalog Lookup (Fixably-style instant lookup across all 6,600+ GSX SKUs with USD & PHP pricing)
     if (q) {
-      const matchedParts = (parts || []).filter(p =>
-        p.part_number?.toLowerCase().includes(q) ||
-        p.description?.toLowerCase().includes(q) ||
-        p.iphone_model?.toLowerCase().includes(q)
-      ).slice(0, 4);
+      const qUpper = q.toUpperCase();
+      const matchedParts = (parts || [])
+        .filter(p =>
+          p.part_number?.toLowerCase().includes(q) ||
+          p.description?.toLowerCase().includes(q) ||
+          p.iphone_model?.toLowerCase().includes(q)
+        )
+        .sort((a, b) => {
+          const aPn = String(a.part_number || '').toUpperCase();
+          const bPn = String(b.part_number || '').toUpperCase();
+          const aExact = aPn === qUpper ? 0 : aPn.startsWith(qUpper) ? 1 : aPn.includes(qUpper) ? 2 : 3;
+          const bExact = bPn === qUpper ? 0 : bPn.startsWith(qUpper) ? 1 : bPn.includes(qUpper) ? 2 : 3;
+          if (aExact !== bExact) return aExact - bExact;
+          return aPn.localeCompare(bPn);
+        })
+        .slice(0, 8);
 
       matchedParts.forEach(p => {
-        const hasFinancialAccess = canAccess('settings') || canAccess('forecast') || canAccess('orders');
+        const usd = Number(p.stocking_price) > 0
+          ? Number(p.stocking_price)
+          : resolveItemStockingPrice({ part_number: p.part_number, description: p.description }, parts);
+        const php = usd * DECLARED_VALUE_EXCHANGE_RATE;
+        const priceLabel = usd > 0
+          ? `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD · PHP ${php.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          : 'Price on request';
         list.push({
           type: 'part',
-          id: `part-${p.id}`,
+          id: `part-${p.id || p.part_number}`,
+          partObj: p,
           title: `${p.part_number} — ${p.description}`,
-          subtitle: hasFinancialAccess
-            ? `Stocking: $${parseFloat(p.stocking_price || 0).toFixed(2)}`
-            : `Apple Replacement Part • ${p.iphone_model || 'Hardware Module'}`,
+          subtitle: `${priceLabel} • ${p.iphone_model || 'Apple Hardware'}`,
           icon: Package,
           action: () => {
-            if (canAccess('settings')) {
-              setActiveTab('settings');
-            } else if (canAccess('forecast')) {
-              setActiveTab('forecast');
-            } else if (canAccess('request-parts')) {
-              setActiveTab('request-parts');
-              if (setPmgSubTab) setPmgSubTab('stock_on_hand');
-            } else if (canAccess('all-stocks')) {
-              setActiveTab('all-stocks');
-            }
-            handleClose();
+            setInspectedPart(p);
           }
         });
       });
@@ -701,7 +711,7 @@ export default function CommandPalette({ isOpen, onClose }) {
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     {isSelected && (
                       <span style={{ fontSize: '11.5px', color: '#38bdf8', fontWeight: 600 }}>
-                        Jump <ArrowRight size={12} style={{ display: 'inline', verticalAlign: 'middle' }} />
+                        {item.type === 'part' ? 'Details' : 'Jump'} <ArrowRight size={12} style={{ display: 'inline', verticalAlign: 'middle' }} />
                       </span>
                     )}
                   </div>
@@ -730,6 +740,22 @@ export default function CommandPalette({ isOpen, onClose }) {
           </div>
         </div>
       </div>
+
+      {/* Fixably-Style Instant Part Details Modal */}
+      {inspectedPart && (
+        <PartDetailsModal
+          part={inspectedPart}
+          parts={parts}
+          inventoryUnits={inventoryUnits}
+          fixablyItems={fixablySnapshot?.items || []}
+          canAccess={canAccess}
+          onNavigateTab={(tab) => {
+            setActiveTab(tab);
+            handleClose();
+          }}
+          onClose={() => setInspectedPart(null)}
+        />
+      )}
 
       {/* Serial Number Intelligence Dossier Modal */}
       {inspectedSerialDetails && (

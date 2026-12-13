@@ -1852,7 +1852,7 @@ export default function AuditTrail() {
                 </span>
               </div>
               <span style={{ fontSize: '11.5px', color: '#64748b' }}>
-                Click any row to inspect its immutable event dossier
+                Click any row to inspect its immutable event details
               </span>
             </div>
 
@@ -2003,7 +2003,7 @@ export default function AuditTrail() {
                   <th style={{ width: '215px', textAlign: 'left', padding: '12px 12px', fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Operator &amp; Role</th>
                   <th style={{ textAlign: 'left', padding: '12px 14px', fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Target Entity &amp; Details</th>
                   <th style={{ width: '110px', textAlign: 'center', padding: '12px 8px', fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</th>
-                  <th style={{ width: '96px', textAlign: 'center', padding: '12px 10px', fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Dossier</th>
+                  <th style={{ width: '96px', textAlign: 'center', padding: '12px 10px', fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -2247,7 +2247,7 @@ export default function AuditTrail() {
                               setSelectedEventForDossier(evt);
                             }}
                             className="audit-inspect-btn"
-                            title="Inspect complete event cryptographic dossier & metadata"
+                            title="Inspect complete event cryptographic details & metadata"
                           >
                             <Eye size={12} />
                             <span>Inspect</span>
@@ -3038,7 +3038,7 @@ export default function AuditTrail() {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: 700 }}
                   >
                     <ExternalLink size={13} />
-                    <span>Open Serial Dossier</span>
+                    <span>Open Serial Details</span>
                   </button>
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 700 }}>Current Location</div>
@@ -3599,7 +3599,7 @@ export default function AuditTrail() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <ShieldCheck size={20} color="#38bdf8" />
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800 }}>Audit Event Immutable Dossier</h3>
+                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800 }}>Audit Event Details</h3>
                   <span style={{ fontSize: '11px', color: '#94a3b8', fontFamily: 'var(--font-sans)' }}>
                     Ref: {selectedEventForDossier.id}
                   </span>
@@ -3742,7 +3742,7 @@ export default function AuditTrail() {
                 onClick={() => setSelectedEventForDossier(null)}
                 style={{ fontSize: '12px' }}
               >
-                Close Dossier
+                Close Details
               </button>
             </div>
           </div>

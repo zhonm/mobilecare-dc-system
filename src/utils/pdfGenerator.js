@@ -3850,23 +3850,19 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.6);
   doc.setTextColor(15, 118, 110);
-  doc.text('SHIP TO (DISTRIBUTION CENTER — NES RETURN ADDRESS):', margin + 4.4, shipToY + 3.8);
+  doc.text('SHIP TO (DISTRIBUTION CENTER — NES RETURN ADDRESS):', margin + 4.4, shipToY + 4.6);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.3);
   doc.setTextColor(15, 23, 42);
-  doc.text('MOBILE CARE SERVICES PHILS. INC. (DC-MDC)', margin + 4.4, shipToY + 7.5);
+  doc.text('MOBILE CARE SERVICES PHILS. INC. (DC-MDC)', margin + 4.4, shipToY + 8.8);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.1);
+  doc.setFontSize(7.2);
   doc.setTextColor(15, 118, 110);
-  doc.text('2/L Northeast Square (NES), #47 Connecticut St., Northeast Greenhills', margin + 4.4, shipToY + 10.9);
+  doc.text('2/L Northeast Square (NES), #47 Connecticut St., Northeast Greenhills', margin + 4.4, shipToY + 12.6);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.0);
+  doc.setFontSize(7.1);
   doc.setTextColor(30, 41, 59);
-  doc.text('San Juan City, Metro Manila, Philippines', margin + 4.4, shipToY + 14.1);
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(6.6);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Attn: Business & Distribution Center — CTS Stock Receiving', margin + 4.4, shipToY + 17.2);
+  doc.text('San Juan City, Metro Manila, Philippines', margin + 4.4, shipToY + 16.2);
 
   // ── CTS ITEMS TABLE (7 Clean Structured Columns) ───────────────────────────
   const tableStartY = shipToY + 23;
