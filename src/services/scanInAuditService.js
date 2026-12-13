@@ -142,30 +142,53 @@ export function buildScanInAuditRecord(unit = {}, options = {}) {
 
 function getAuditDedupKey(rec) {
   if (!rec) return '';
+  const cleanSerial = String(rec.serial_number || '').trim().toUpperCase();
+  if (cleanSerial) return `SN:${cleanSerial}`;
   if (rec.integrity_hash) return `H:${rec.integrity_hash}`;
   return [
     String(rec.part_number || '').trim().toUpperCase(),
-    String(rec.serial_number || '').trim().toUpperCase(),
     String(rec.scanned_at || '').slice(0, 19),
     String(rec.receiving_site_code || '').trim().toUpperCase()
   ].join('::');
 }
 
+function getAuditRecencyScore(rec) {
+  const tsRaw = rec?.created_at || rec?.recorded_at || rec?.scanned_at || '';
+  const tsMs = tsRaw ? new Date(tsRaw).getTime() : 0;
+  const safeMs = Number.isNaN(tsMs) ? 0 : tsMs;
+  const isBackfill = String(rec?.intake_method || '').toLowerCase().includes('backfill') || rec?.record_source === 'backfill';
+  return { ms: safeMs, isBackfill };
+}
+
+function isIncomingMoreRecent(existingRec, incomingRec) {
+  if (!existingRec) return true;
+  const a = getAuditRecencyScore(existingRec);
+  const b = getAuditRecencyScore(incomingRec);
+  // Real live scan/import always supersedes a synthetic Historical Backfill row for the same serial
+  if (a.isBackfill && !b.isBackfill) return true;
+  if (!a.isBackfill && b.isBackfill) return false;
+  if (b.ms !== a.ms) return b.ms > a.ms;
+  // Tie-breaker: newer scanned_at wins, or incoming replaces if audit_id differs
+  const sa = String(existingRec.scanned_at || '');
+  const sb = String(incomingRec.scanned_at || '');
+  if (sb !== sa) return sb > sa;
+  return incomingRec.audit_id !== existingRec.audit_id;
+}
+
 /**
- * Strictly append-only union merge for all scanned parts across all sites and transaction types.
- * Existing audit records are NEVER removed or mutated; only genuinely new records
- * are appended, sorted newest-first for display.
+ * Latest-per-serial union merge for all scanned parts across all sites and transaction types.
+ * Retains ONLY the most recent audit record per serial number so re-inserted or updated
+ * parts never accumulate duplicate audit trail entries.
  */
 export function mergeScanInAuditRecords(existing = [], incoming = []) {
   const byKey = new Map();
-  const byAuditId = new Map();
 
   for (const rec of (existing || [])) {
     if (!isValidAuditRecord(rec)) continue;
     const key = getAuditDedupKey(rec);
-    if (!byKey.has(key)) {
+    const prev = byKey.get(key);
+    if (!prev || isIncomingMoreRecent(prev, rec)) {
       byKey.set(key, rec);
-      if (rec.audit_id) byAuditId.set(rec.audit_id, true);
     }
   }
 
@@ -173,10 +196,12 @@ export function mergeScanInAuditRecords(existing = [], incoming = []) {
   for (const rec of (incoming || [])) {
     if (!isValidAuditRecord(rec)) continue;
     const key = getAuditDedupKey(rec);
-    if (byKey.has(key)) continue;
-    if (rec.audit_id && byAuditId.has(rec.audit_id)) continue;
+    const prev = byKey.get(key);
+    if (prev) {
+      if (prev.audit_id === rec.audit_id && prev.integrity_hash === rec.integrity_hash) continue;
+      if (!isIncomingMoreRecent(prev, rec)) continue;
+    }
     byKey.set(key, Object.freeze({ ...rec, immutable: true }));
-    if (rec.audit_id) byAuditId.set(rec.audit_id, true);
     addedCount += 1;
   }
 
@@ -218,11 +243,11 @@ export async function loadScanInAuditLedger() {
   try {
     const stored = await dbStorage.getItem(SCAN_IN_AUDIT_IDB_KEY);
     const raw = Array.isArray(stored) ? stored : (stored && Array.isArray(stored.records) ? stored.records : []);
-    const validRecords = raw.filter(isValidAuditRecord);
-    if (raw.length > validRecords.length) {
-      await persistAuditLedgerLocal(validRecords).catch(() => {});
+    const { merged: dedupedRecords } = mergeScanInAuditRecords(raw, []);
+    if (raw.length > dedupedRecords.length) {
+      await persistAuditLedgerLocal(dedupedRecords).catch(() => {});
     }
-    return validRecords;
+    return dedupedRecords;
   } catch (e) {
     console.warn('[ScanInAudit] IDB load notice:', e);
   }

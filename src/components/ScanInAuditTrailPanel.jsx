@@ -480,7 +480,7 @@ export default function ScanInAuditTrailPanel({
                 <thead>
                   <tr>
                     <th>Audit ID</th>
-                    <th>Date &amp; Time Scanned</th>
+                    <th>Date Scanned</th>
                     <th>Part Number</th>
                     <th>Part Description</th>
                     <th>Serial Number</th>
@@ -495,7 +495,6 @@ export default function ScanInAuditTrailPanel({
                   {filteredRecords.slice(0, displayLimit).map(rec => {
                     const iso = String(rec.scanned_at || '');
                     const datePart = iso ? iso.slice(0, 10) : '—';
-                    const timePart = iso ? (formatTo12HourTime ? formatTo12HourTime(iso) : iso.slice(11, 19)) : '';
                     const badgeStyle = getClassificationBadgeStyle(rec.classification);
                     return (
                       <tr key={rec.audit_id}>
@@ -505,7 +504,6 @@ export default function ScanInAuditTrailPanel({
                         </td>
                         <td className="font-mono" style={{ whiteSpace: 'nowrap' }}>
                           <div style={{ fontWeight: 700, color: '#0f172a' }}>{datePart}</div>
-                          <div style={{ fontSize: '10.5px', color: '#64748b' }}>{timePart}</div>
                         </td>
                         <td className="font-mono" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                           {rec.part_number}

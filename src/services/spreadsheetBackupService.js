@@ -134,12 +134,28 @@ function buildTimestampTag(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}`;
 }
 
+function isCtsBackupUnit(u) {
+  if (!u || typeof u !== 'object') return false;
+  const assign = String(u.intake_assignment || u.assignment || '').toUpperCase();
+  return Boolean(
+    u.is_cts ||
+    /\bCTS\b/.test(assign) ||
+    assign.includes('CONVERT TO STOCK') ||
+    u.cts_origin_site ||
+    u.cts_repair_id ||
+    u.cts_co_number ||
+    u.cts_ar_number ||
+    u.cts_stock_type
+  );
+}
+
 function formatUnitRow(u) {
+  const stockingUsd = toNum(u?.stocking_price, 0);
   return {
     serial_number: String(u?.serial_number || u?.serialNumber || '').trim(),
     part_number: String(u?.part_number || '').trim(),
     description: u?.description || '',
-    iphone_model: u?.iphone_model || '',
+    iphone_model: u?.iphone_model || u?.cts_model || '',
     status: u?.status || 'in_stock',
     intake_assignment: u?.intake_assignment || u?.assignment || 'MDC - Forecasting',
     current_site_id: u?.current_site_id || u?.site_id || '',
@@ -148,7 +164,22 @@ function formatUnitRow(u) {
     box_number: toNum(u?.box_number, 1),
     po_number: u?.po_number || '',
     work_order_number: u?.work_order_number || '',
+    stocking_price: stockingUsd,
+    declared_value_php: stockingUsd > 0 ? Number((stockingUsd * 100).toFixed(2)) : 0,
+    cts_origin_site: u?.cts_origin_site || '',
+    cts_model: u?.cts_model || '',
+    cts_part_description: u?.cts_part_description || '',
+    cts_repair_id: u?.cts_repair_id || '',
+    cts_co_number: u?.cts_co_number || '',
+    cts_ar_number: u?.cts_ar_number || '',
+    cts_stock_type: u?.cts_stock_type || '',
+    cts_received_date: u?.cts_received_date || '',
+    cts_imported_at: u?.cts_imported_at || '',
+    cts_remarks: u?.cts_remarks || u?.remarks || '',
+    created_at: u?.created_at || '',
     received_at: u?.received_at || '',
+    received_confirmed_at: u?.received_confirmed_at || '',
+    received_confirmed_by: u?.received_confirmed_by || '',
     updated_at: u?.updated_at || '',
     used_at: u?.used_at || '',
     usage_notes: u?.usage_notes || '',
@@ -174,7 +205,7 @@ function parseUnitRow(r, forceDc = false) {
     serial_number: serial,
     part_number: pn,
     description: r?.description || '',
-    iphone_model: r?.iphone_model || '',
+    iphone_model: r?.iphone_model || r?.cts_model || '',
     status: String(r?.status || 'in_stock').trim() || 'in_stock',
     intake_assignment: String(r?.intake_assignment || 'MDC - Forecasting').trim() || 'MDC - Forecasting',
     current_site_id: siteId || (forceDc ? 'site-dc' : ''),
@@ -185,6 +216,24 @@ function parseUnitRow(r, forceDc = false) {
     updated_at: r?.updated_at || new Date().toISOString(),
     notes: r?.notes || ''
   };
+  if (r?.created_at) unit.created_at = String(r.created_at).trim();
+  if (r?.received_confirmed_at) unit.received_confirmed_at = String(r.received_confirmed_at).trim();
+  if (r?.received_confirmed_by) unit.received_confirmed_by = String(r.received_confirmed_by).trim();
+  if (toNum(r?.stocking_price, 0) > 0) unit.stocking_price = toNum(r.stocking_price, 0);
+  if (r?.cts_origin_site) unit.cts_origin_site = String(r.cts_origin_site).trim();
+  if (r?.cts_model) unit.cts_model = String(r.cts_model).trim();
+  if (r?.cts_part_description) unit.cts_part_description = String(r.cts_part_description).trim();
+  if (r?.cts_repair_id) unit.cts_repair_id = String(r.cts_repair_id).trim();
+  if (r?.cts_co_number) unit.cts_co_number = String(r.cts_co_number).trim();
+  if (r?.cts_ar_number) unit.cts_ar_number = String(r.cts_ar_number).trim();
+  if (r?.cts_stock_type) unit.cts_stock_type = String(r.cts_stock_type).trim();
+  if (r?.cts_received_date) unit.cts_received_date = String(r.cts_received_date).trim();
+  if (r?.cts_imported_at) unit.cts_imported_at = String(r.cts_imported_at).trim();
+  if (r?.cts_remarks) {
+    unit.cts_remarks = String(r.cts_remarks).trim();
+    unit.remarks = unit.cts_remarks;
+  }
+  if (isCtsBackupUnit(unit)) unit.is_cts = true;
   if (r?.part_id) unit.part_id = String(r.part_id).trim();
   if (r?.po_number) unit.po_number = String(r.po_number).trim();
   if (r?.work_order_number) unit.work_order_number = String(r.work_order_number).trim();
@@ -223,6 +272,9 @@ export function buildSpreadsheetBackupTables(appState = {}, currentUser = null, 
   }));
 
   const dcStockRows = dcUnits.map(formatUnitRow);
+  const ctsStockUnits = (d.inventoryUnits || []).filter(isCtsBackupUnit);
+  const ctsStockRows = ctsStockUnits.map(formatUnitRow);
+  const ctsOnHoldCount = ctsStockUnits.filter(u => String(u?.status || '').toLowerCase() === 'on_hold').length;
   const branchStockRows = branchUnits.map(formatUnitRow);
 
   const sitesRows = (d.sites || []).map((s) => ({
@@ -443,6 +495,8 @@ export function buildSpreadsheetBackupTables(appState = {}, currentUser = null, 
     { field: 'parts_count', value: String(partsRows.length) },
     { field: 'dc_stock_count', value: String(dcStockRows.length) },
     { field: 'branch_stock_count', value: String(branchStockRows.length) },
+    { field: 'cts_stock_count', value: String(ctsStockRows.length) },
+    { field: 'cts_on_hold_count', value: String(ctsOnHoldCount) },
     { field: 'sites_count', value: String(sitesRows.length) },
     { field: 'categories_count', value: String(categoriesRows.length) },
     { field: 'users_count', value: String(usersRows.length) },
@@ -459,6 +513,7 @@ export function buildSpreadsheetBackupTables(appState = {}, currentUser = null, 
     Manifest: manifestRows,
     Parts_Catalog: partsRows,
     DC_Stock: dcStockRows,
+    CTS_Stock_Records: ctsStockRows,
     Branch_Stock: branchStockRows,
     Sites: sitesRows,
     Categories: categoriesRows,
@@ -666,15 +721,21 @@ function reconstructBackupPackageFromTables(tables = {}, format = 'XLSX') {
     .map((r) => parseUnitRow(r, true))
     .filter(Boolean);
 
+  const ctsUnits = filterNonEmpty(tables.CTS_Stock_Records)
+    .map((r) => parseUnitRow(r, true))
+    .filter(Boolean);
+
   const branchUnits = filterNonEmpty(tables.Branch_Stock)
     .map((r) => parseUnitRow(r, false))
     .filter(Boolean);
 
-  // Deduplicate inventory units by serial_number (DC_Stock takes precedence if duplicated)
+  // Deduplicate inventory units by serial_number (DC_Stock & CTS_Stock_Records take precedence)
   const invMap = new Map();
-  [...branchUnits, ...dcUnits].forEach((u) => {
+  [...branchUnits, ...dcUnits, ...ctsUnits].forEach((u) => {
     const key = String(u.serial_number || u.id || '').trim().toUpperCase();
-    if (key) invMap.set(key, u);
+    if (!key) return;
+    const prev = invMap.get(key);
+    invMap.set(key, prev ? { ...prev, ...u } : u);
   });
   const inventoryUnits = Array.from(invMap.values());
 
