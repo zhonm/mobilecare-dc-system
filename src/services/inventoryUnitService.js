@@ -45,7 +45,7 @@ export const executeSaveUnitsToSupabase = async ({
       });
     }
 
-    const VALID_DB_STATUSES = new Set(['in_stock', 'on_hold', 'allocated', 'packed', 'shipped', 'delivered', 'received', 'damaged', 'returned']);
+    const VALID_DB_STATUSES = new Set(['in_stock', 'on_hold', 'allocated', 'packed', 'shipped', 'delivered', 'received', 'damaged', 'returned', 'used']);
     const dbRows = units.map(u => {
       const pn = (u.part_number || 'UNKNOWN').toUpperCase();
       const partId = existingPartsMap.get(pn) || u.part_id;

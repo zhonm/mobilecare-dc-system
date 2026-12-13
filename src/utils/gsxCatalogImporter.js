@@ -123,6 +123,18 @@ export function classifyGsxDeviceStatus(productName) {
   return { excluded: false, reason: null };
 }
 
+export function isAllowedGsxDeviceFamily(productName, allowedFamilies = null) {
+  if (!Array.isArray(allowedFamilies) || allowedFamilies.length === 0) return true;
+  const lower = String(productName || '').toLowerCase();
+  return allowedFamilies.some((fam) => {
+    const f = String(fam || '').toLowerCase();
+    if (f === 'iphone') return lower.includes('iphone');
+    if (f === 'ipad') return lower.includes('ipad');
+    if (f === 'airpods' || f === 'airpod') return lower.includes('airpod');
+    return lower.includes(f);
+  });
+}
+
 function getModelPriorityScore(modelName) {
   const m = String(modelName || '');
   const match = m.match(/iPhone\s+(\d+)/i);
@@ -130,6 +142,13 @@ function getModelPriorityScore(modelName) {
   if (/iPhone Air/i.test(m)) return 175;
   if (/SE \(3rd/i.test(m)) return 135;
   if (/SE \(2nd/i.test(m)) return 115;
+  if (/iPad Pro/i.test(m)) return 90;
+  if (/iPad Air/i.test(m)) return 80;
+  if (/iPad mini/i.test(m)) return 70;
+  if (/iPad/i.test(m)) return 60;
+  if (/AirPods Max/i.test(m)) return 50;
+  if (/AirPods Pro/i.test(m)) return 40;
+  if (/AirPods/i.test(m)) return 30;
   return 0;
 }
 
@@ -141,6 +160,8 @@ function getModelPriorityScore(modelName) {
  */
 export function importGsxCatalogFromCsv(csvText, options = {}) {
   const categories = options.categories || DEFAULT_PART_CATEGORIES;
+  const allowedFamilies = options.allowedFamilies || null;
+  const gsxSourceName = options.gsxSource || 'GSX all Parts.csv';
   const rows = parseCsvRecords(csvText);
 
   const excludedDevicesMap = new Map();
@@ -174,6 +195,11 @@ export function importGsxCatalogFromCsv(csvText, options = {}) {
 
     if (!partNumber) {
       blankRows++;
+      continue;
+    }
+
+    if (!isAllowedGsxDeviceFamily(productName, allowedFamilies)) {
+      excludedObsoleteRows++;
       continue;
     }
 
@@ -225,7 +251,7 @@ export function importGsxCatalogFromCsv(csvText, options = {}) {
         _fallback_price: 0,
         is_gsx_current: true,
         is_active: true,
-        gsx_source: 'GSX all Parts.csv'
+        gsx_source: gsxSourceName
       };
       partsByPn.set(partNumber, entry);
     } else {
@@ -311,8 +337,8 @@ export function importGsxCatalogFromCsv(csvText, options = {}) {
   };
 }
 
-export const GSX_CATALOG_MIN_EXPECTED_PARTS = 4640;
-export const FULL_MERGED_CATALOG_MIN_PARTS = 4700;
+export const GSX_CATALOG_MIN_EXPECTED_PARTS = 6486;
+export const FULL_MERGED_CATALOG_MIN_PARTS = 6500;
 
 let _cachedGsxSeedParts = null;
 let _gsxSeedLoadPromise = null;
@@ -403,7 +429,7 @@ export function persistPartsCatalog(partsArray, dbStorageInstance = null) {
       return;
     }
   } catch {
-    // Full JSON exceeded remaining 5MB localStorage quota; try compact representation
+    // Full JSON exceeded remaining 5MB localStorage quota; try ultra-compact representation
     try {
       const compactParts = partsArray.map((p) => ({
         id: p.id,
@@ -411,11 +437,7 @@ export function persistPartsCatalog(partsArray, dbStorageInstance = null) {
         description: p.description,
         iphone_model: p.iphone_model,
         category_id: p.category_id,
-        stocking_price: p.stocking_price,
-        is_active: p.is_active ?? true,
-        ...(p.is_gsx_current ? { is_gsx_current: true } : {}),
-        ...(p.serialized_module ? { serialized_module: true } : {}),
-        ...(p.part_type && p.part_type !== 'Other' ? { part_type: p.part_type } : {})
+        stocking_price: p.stocking_price
       }));
       window.localStorage.removeItem('mdc_parts');
       window.localStorage.setItem('mdc_parts', JSON.stringify(compactParts));

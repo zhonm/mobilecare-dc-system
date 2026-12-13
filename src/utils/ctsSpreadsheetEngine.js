@@ -1,6 +1,8 @@
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import { resolvePartInfo } from './partResolver.js';
+import appleStockingPrices from '../data/appleStockingPrices.json' with { type: 'json' };
+import { DECLARED_VALUE_EXCHANGE_RATE } from './shipmentHelpers.js';
 
 export const CTS_DC_NES_ADDRESS = {
   companyName: 'MOBILE CARE SERVICES PHILS. INC.',
@@ -31,7 +33,6 @@ export const CTS_TEMPLATE_HEADERS = [
   'Stock Type',
   'Part Serial #',
   'Parts Received Date',
-  'Box #',
   'Remarks'
 ];
 
@@ -184,7 +185,7 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
   });
 
   // Corporate Banner
-  ws.mergeCells('A1:L1');
+  ws.mergeCells('A1:K1');
   const r1 = ws.getCell('A1');
   r1.value = 'MOBILE CARE SERVICES PHILS. INC. — CTS (CONVERT TO STOCK) SITE SUBMISSION TEMPLATE';
   r1.font = { name: 'Arial', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -192,7 +193,7 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
   r1.alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(1).height = 26;
 
-  ws.mergeCells('A2:L2');
+  ws.mergeCells('A2:K2');
   const r2 = ws.getCell('A2');
   r2.value = `Return Destination (DC): ${CTS_DC_NES_ADDRESS.facilityName} • ${CTS_DC_NES_ADDRESS.fullAddress}`;
   r2.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0F766E' } };
@@ -200,7 +201,7 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
   r2.alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(2).height = 20;
 
-  ws.mergeCells('A3:L3');
+  ws.mergeCells('A3:K3');
   const r3 = ws.getCell('A3');
   r3.value = 'Fill in one row per CTS unit/device starting on Row 5 (replace or delete the shaded example row). Return this file to DC for Packing List generation.';
   r3.font = { name: 'Arial', size: 8.5, italic: true, color: { argb: 'FF475569' } };
@@ -237,7 +238,6 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
     'Seed Stock',
     EXAMPLE_SERIAL_MARKER,
     '10/28/2026',
-    1,
     'EXAMPLE ROW — Replace with actual CTS unit'
   ];
   exampleRow.height = 21;
@@ -253,7 +253,7 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
   });
 
   // Column Widths
-  const widths = [32, 22, 16, 22, 16, 16, 44, 16, 22, 18, 9, 30];
+  const widths = [32, 22, 16, 22, 16, 16, 44, 16, 22, 18, 32];
   widths.forEach((w, idx) => {
     ws.getColumn(idx + 1).width = w;
   });
@@ -273,7 +273,7 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
 
   const guideRows = [
     ['DC Return Destination', CTS_DC_NES_ADDRESS.facilityName, CTS_DC_NES_ADDRESS.fullAddress],
-    ['Required Columns', 'Origin Site, Model, Repair ID, CO Number, AR Number, Part Number, Part Description, Stock Type, Part Serial #, Parts Received Date', 'Box # and Remarks are optional (Box # defaults to 1)'],
+    ['Required Columns', 'Origin Site, Model, Repair ID, CO Number, AR Number, Part Number, Part Description, Stock Type, Part Serial #, Parts Received Date', 'Remarks is optional'],
     ['Valid Stock Types', CTS_STOCK_TYPES.join(', '), 'Use the dropdown in Column H on the CTS Stock Entry sheet'],
     ['Date Format', 'MM/DD/YYYY or YYYY-MM-DD (e.g. 10/28/2026)', 'Parts Received Date when the CTS unit was received at site'],
     ['Whole Units / Devices', 'MacBooks, iPhones, iPads, AirPods, Enclosures, etc.', 'Enter exact Apple Part Number & Device/Part Serial #']
@@ -348,7 +348,6 @@ export function downloadCtsTemplateCSV(preselectedSite = '') {
     'Seed Stock',
     EXAMPLE_SERIAL_MARKER,
     '10/28/2026',
-    '1',
     'EXAMPLE ROW — Replace with actual CTS unit'
   ];
   const escapeCsv = (v) => {
@@ -483,9 +482,19 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
       continue;
     }
 
-    // Try resolving from parts catalog to auto-fill missing model/description
+    // Try resolving from parts catalog + Apple GSX stocking prices dictionary
     const catalogHit = rawPn ? resolvePartInfo(rawPn, parts) : null;
-    const finalPn = catalogHit?.part_number || rawPn;
+    const finalPn = (catalogHit?.part_number || rawPn || '').trim().toUpperCase();
+    const gsxPriceUsd =
+      finalPn && appleStockingPrices && Number(appleStockingPrices[finalPn]) > 0
+        ? Number(appleStockingPrices[finalPn])
+        : 0;
+    const isGsxVerified = Boolean(catalogHit || gsxPriceUsd > 0);
+    const resolvedUsdPrice =
+      Number(catalogHit?.stocking_price) > 0
+        ? Number(catalogHit.stocking_price)
+        : gsxPriceUsd;
+    const declaredValuePhp = Number((resolvedUsdPrice * DECLARED_VALUE_EXCHANGE_RATE).toFixed(2));
     const finalDesc = rawDesc || catalogHit?.description || '';
     const finalModel = rawModel || catalogHit?.iphone_model || catalogHit?.model || '';
 
@@ -501,8 +510,8 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
     if (!rawAr) errors.push('Missing AR Number');
     if (!finalPn) {
       errors.push('Missing Part Number');
-    } else if (!/^(?:[A-Z]{1,3})?[0-9]{3}-?[0-9]{4,6}(?:\/[A-Z])?$/i.test(finalPn) && !catalogHit) {
-      warnings.push(`Non-standard Part Number format (${finalPn})`);
+    } else if (!isGsxVerified) {
+      warnings.push(`Part Number "${finalPn}" not found in Apple GSX iPhone/iPad/AirPods catalog — verify SKU & USD price`);
     }
     if (!finalDesc) errors.push('Missing Part Description');
     if (!rawStockType) errors.push('Missing Stock Type');
@@ -564,7 +573,9 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
       origin_site_address: originResolved.address,
       cts_received_date: normalizedDate,
       remarks: rawRemarks,
-      stocking_price: catalogHit?.stocking_price || 100
+      gsx_verified: isGsxVerified,
+      stocking_price: resolvedUsdPrice > 0 ? resolvedUsdPrice : 100,
+      declared_value_php: declaredValuePhp > 0 ? declaredValuePhp : 100 * DECLARED_VALUE_EXCHANGE_RATE
     });
   }
 
@@ -619,7 +630,7 @@ export async function exportCtsStockXLSX(items = [], options = {}) {
     views: [{ state: 'frozen', ySplit: 4 }]
   });
 
-  ws.mergeCells('A1:L1');
+  ws.mergeCells('A1:K1');
   const r1 = ws.getCell('A1');
   r1.value = 'MOBILE CARE SERVICES PHILS. INC. — CTS (CONVERT TO STOCK) INVENTORY REPORT';
   r1.font = { name: 'Arial', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -627,7 +638,7 @@ export async function exportCtsStockXLSX(items = [], options = {}) {
   r1.alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(1).height = 26;
 
-  ws.mergeCells('A2:L2');
+  ws.mergeCells('A2:K2');
   const r2 = ws.getCell('A2');
   r2.value = `Exported: ${new Date().toLocaleString()} • Total CTS Units: ${items.length} • DC Return Address: ${CTS_DC_NES_ADDRESS.fullAddress}`;
   r2.font = { name: 'Arial', size: 8.5, bold: true, color: { argb: 'FF0F766E' } };
@@ -657,8 +668,7 @@ export async function exportCtsStockXLSX(items = [], options = {}) {
       sanitizeCell(it.cts_stock_type || 'Seed Stock'),
       sanitizeCell(it.serial_number || ''),
       sanitizeCell(it.cts_received_date || (it.received_at ? String(it.received_at).slice(0, 10) : '')),
-      it.box_number || 1,
-      sanitizeCell(it.remarks || 'CTS - Convert to Stock')
+      sanitizeCell(it.cts_remarks || it.remarks || '')
     ];
     row.height = 20;
     const rowBg = idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
@@ -674,7 +684,7 @@ export async function exportCtsStockXLSX(items = [], options = {}) {
     });
   });
 
-  const widths = [32, 22, 16, 22, 16, 16, 44, 16, 22, 18, 9, 28];
+  const widths = [32, 22, 16, 22, 16, 16, 44, 16, 22, 18, 30];
   widths.forEach((w, idx) => {
     ws.getColumn(idx + 1).width = w;
   });
@@ -708,8 +718,7 @@ export function exportCtsStockCSV(items = []) {
     it.cts_stock_type || 'Seed Stock',
     it.serial_number || '',
     it.cts_received_date || (it.received_at ? String(it.received_at).slice(0, 10) : ''),
-    it.box_number || 1,
-    it.remarks || 'CTS - Convert to Stock'
+    it.cts_remarks || it.remarks || ''
   ]);
   const csvContent = '\uFEFF' + [CTS_TEMPLATE_HEADERS, ...dataRows].map(r => r.map(escapeCsv).join(',')).join('\n');
   const dateStamp = new Date().toISOString().split('T')[0];

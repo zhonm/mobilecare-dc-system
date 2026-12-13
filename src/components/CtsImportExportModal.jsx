@@ -126,7 +126,8 @@ export default function CtsImportExportModal({
       originSiteName: group.siteName || group.originSiteLabel,
       originSiteCode: group.siteCode,
       originSiteAddress: group.siteAddress,
-      courier: 'Warehouse Team'
+      courier: 'Warehouse Team',
+      parts
     });
     showToast?.(`Generated Site-to-DC CTS Packing List PDF: ${fileName}`, 'success');
   };
@@ -493,8 +494,24 @@ export default function CtsImportExportModal({
                         </td>
                         <td style={{ padding: '6px 8px', fontWeight: 600 }}>{row.cts_origin_site || '—'}</td>
                         <td style={{ padding: '6px 8px' }}>
-                          <div style={{ fontWeight: 700 }}>{row.part_number || '—'}</div>
+                          <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                            <span>{row.part_number || '—'}</span>
+                            {row.gsx_verified ? (
+                              <span style={{ fontSize: '9.5px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', borderRadius: '4px', padding: '0 4px', fontWeight: 700 }}>
+                                GSX Verified
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '9.5px', background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', borderRadius: '4px', padding: '0 4px', fontWeight: 700 }}>
+                                Unverified
+                              </span>
+                            )}
+                          </div>
                           <div style={{ fontSize: '10.5px', color: '#64748b' }}>{row.cts_model || '—'}</div>
+                          {Number(row.stocking_price) > 0 && (
+                            <div style={{ fontSize: '10px', color: '#0f766e', fontWeight: 600, marginTop: '2px' }}>
+                              ${Number(row.stocking_price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD · PHP {Number(row.declared_value_php || row.stocking_price * 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </div>
+                          )}
                         </td>
                         <td style={{ padding: '6px 8px' }}>
                           <div>{row.cts_part_description || '—'}</div>

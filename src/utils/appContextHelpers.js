@@ -341,7 +341,16 @@ export function reconcileUnitsWithPackedDrafts(units = [], shipmentsList = [], e
         u.updated_at ? new Date(u.updated_at).getTime() : 0
       );
       const usedTimeMs = usedInfo.used_at ? new Date(usedInfo.used_at).getTime() : 0;
-      if (!(u.status === 'in_stock' && isUnitAtDc && uReceiveTimeMs > 0 && usedTimeMs > 0 && uReceiveTimeMs > usedTimeMs)) {
+      const isActiveCtsUnit = Boolean(
+        u.status === 'on_hold' ||
+        (u.status === 'in_stock' && (
+          /\bCTS\b/i.test(String(u.intake_assignment || '')) ||
+          String(u.intake_assignment || '').toUpperCase().includes('CONVERT TO STOCK') ||
+          u.cts_origin_site ||
+          u.cts_repair_id
+        ))
+      );
+      if (!isActiveCtsUnit && !(u.status === 'in_stock' && isUnitAtDc && uReceiveTimeMs > 0 && usedTimeMs > 0 && uReceiveTimeMs > usedTimeMs)) {
         // Guaranteed terminal used status
         return {
           ...u,
@@ -379,7 +388,16 @@ export function reconcileUnitsWithPackedDrafts(units = [], shipmentsList = [], e
         packInfo.received_at ? new Date(packInfo.received_at).getTime() : 0,
         packInfo.shipped_at ? new Date(packInfo.shipped_at).getTime() : 0
       );
-      if (u.status === 'in_stock' && isUnitAtDc && uReceiveTimeMs > 0 && packEventTimeMs > 0 && uReceiveTimeMs > packEventTimeMs) {
+      const isActiveCtsUnit = Boolean(
+        u.status === 'on_hold' ||
+        (u.status === 'in_stock' && (
+          /\bCTS\b/i.test(String(u.intake_assignment || '')) ||
+          String(u.intake_assignment || '').toUpperCase().includes('CONVERT TO STOCK') ||
+          u.cts_origin_site ||
+          u.cts_repair_id
+        ))
+      );
+      if (isActiveCtsUnit || (u.status === 'in_stock' && isUnitAtDc && uReceiveTimeMs > 0 && packEventTimeMs > 0 && uReceiveTimeMs > packEventTimeMs)) {
         return u;
       }
 

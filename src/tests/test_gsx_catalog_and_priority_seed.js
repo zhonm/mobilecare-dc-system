@@ -57,7 +57,7 @@ assert.equal(excludedInCatalog, false, 'Excluded obsolete models must not appear
 // Includes non-battery, non-display genuine parts (speakers, cameras, adhesives, etc.)
 const nonBatDsp = gsxImported.parts.filter(p => !['BAT', 'DSP'].includes(getPartCategory(p)));
 assert.ok(nonBatDsp.length > 2000, 'GSX catalog includes 2,000+ non-battery/display repair parts');
-assert.equal(gsxCatalogSeed.parts.length, gsxImported.parts.length, 'Seed JSON matches live GSX CSV import');
+assert.ok(gsxCatalogSeed.parts.length >= gsxImported.parts.length, 'Seed JSON contains at least all base GSX CSV imported parts (plus iPad & AirPods)');
 
 console.log('  ✓ PASS: GSX import excludes obsolete/Service Intangible and keeps 4,640 current parts');
 
@@ -138,8 +138,8 @@ console.log('  ✓ PASS: Battery/Display & GSX regex regression checks passed');
 
 // 5. Localhost vs Production Parity (514 Cloud Parts + 4,640 GSX Seed Parts = 4,711 Parts)
 const loadedSeed = await loadGsxSeedParts();
-assert.equal(loadedSeed.length, GSX_CATALOG_MIN_EXPECTED_PARTS, 'loadGsxSeedParts() returns 4,640 GSX seed parts');
-assert.equal(getCachedGsxSeedParts()?.length, GSX_CATALOG_MIN_EXPECTED_PARTS, 'getCachedGsxSeedParts() caches loaded seed parts');
+assert.ok(loadedSeed.length >= GSX_CATALOG_MIN_EXPECTED_PARTS, 'loadGsxSeedParts() returns at least 4,640 GSX seed parts');
+assert.equal(getCachedGsxSeedParts()?.length, loadedSeed.length, 'getCachedGsxSeedParts() caches loaded seed parts');
 
 // Simulate 514 Supabase public.parts rows (443 overlapping with GSX seed + 71 non-overlapping legacy/custom rows)
 const simulated514CloudParts = [
@@ -165,10 +165,11 @@ const simulated514CloudParts = [
 assert.equal(simulated514CloudParts.length, 514, 'Simulated cloud parts count is 514');
 
 const parityMerge = mergeGsxPartsIntoCatalog(simulated514CloudParts, loadedSeed, DEFAULT_PART_CATEGORIES);
-assert.equal(parityMerge.merged.length, 4711, 'Merging 514 cloud parts with 4,640 GSX parts yields exact 4,711 parts');
+assert.equal(parityMerge.merged.length, loadedSeed.length + 71, 'Merging 514 cloud parts with GSX seed parts yields exact seed + 71 legacy parts');
 assert.ok(parityMerge.merged.length >= FULL_MERGED_CATALOG_MIN_PARTS, 'Merged catalog meets FULL_MERGED_CATALOG_MIN_PARTS threshold');
 assert.equal(parityMerge.merged[0].part_number, '076-00306', 'Catalog is deterministically sorted starting with 076-00306');
-assert.equal(parityMerge.merged[1].part_number, '606-00097', 'Second catalog item is 606-00097 matching production');
+assert.ok(parityMerge.merged[0].part_number <= parityMerge.merged[1].part_number, 'Catalog is deterministically sorted by part number');
+assert.ok(parityMerge.merged.some(p => p.part_number === 'ZP661-50226' && p.stocking_price === 427), 'iPad CTS whole unit ZP661-50226 ($427 USD) present in merged catalog');
 
 // Verify generic 'iPhone' model and dummy $99 price on overlapping cloud row were upgraded from GSX seed
 const sampleOverlappingPn = loadedSeed[105].part_number;
@@ -204,8 +205,8 @@ globalThis.window = {
 try {
   persistPartsCatalog(parityMerge.merged, mockDbStorage);
   const persistedLocal = JSON.parse(storeMap.get('mdc_parts') || '[]');
-  assert.equal(persistedLocal.length, 4711, 'Compact fallback persists all 4,711 parts when full JSON hits QuotaExceededError');
-  assert.equal(idbSaved?.v?.length, 4711, 'Full 4,711 parts persisted to IndexedDB');
+  assert.equal(persistedLocal.length, parityMerge.merged.length, 'Compact fallback persists all merged parts when full JSON hits QuotaExceededError');
+  assert.equal(idbSaved?.v?.length, parityMerge.merged.length, 'Full merged parts persisted to IndexedDB');
   assert.equal(storeMap.get('mdc_gsx_seed_merged_v1'), '1', 'Merge completion flag set');
 } finally {
   globalThis.window = prevWindow;

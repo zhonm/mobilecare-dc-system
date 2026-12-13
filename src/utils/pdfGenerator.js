@@ -465,7 +465,7 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.4);
       doc.setTextColor(15, 118, 110); // Teal 700
-      doc.text('CTS — CONVERT TO STOCK DISPATCH MANIFEST', margin + 4.5, tableStartY + 4.0);
+      doc.text('CTS — CONVERT TO STOCK DISPATCH PACKING LIST', margin + 4.5, tableStartY + 4.0);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.8);
       doc.setTextColor(71, 85, 105);
@@ -3735,13 +3735,26 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
   const originSiteCode = options.originSiteCode || items[0]?.origin_site_code || 'SITE';
   const originSiteAddress = options.originSiteAddress || items[0]?.origin_site_address || '';
   const courier = 'Warehouse Team';
-  const nowDate = new Date();
-  const dateStamp = `${String(nowDate.getMonth() + 1).padStart(2, '0')}${String(nowDate.getDate()).padStart(2, '0')}${String(nowDate.getFullYear()).slice(-2)}`;
+  // Permanently anchor the packing list date & reference # to the immutable import date (never changes on re-download)
+  const resolveAnchorDate = () => {
+    const candidates = [
+      options.createdAt,
+      ...(Array.isArray(items) ? items.map((it) => it?.cts_imported_at || it?.created_at).filter(Boolean) : [])
+    ].filter(Boolean);
+    let earliestMs = Infinity;
+    for (const raw of candidates) {
+      const ms = new Date(raw).getTime();
+      if (!Number.isNaN(ms) && ms > 0 && ms < earliestMs) {
+        earliestMs = ms;
+      }
+    }
+    return Number.isFinite(earliestMs) ? new Date(earliestMs) : new Date();
+  };
+  const anchorDate = resolveAnchorDate();
+  const dateStamp = `${String(anchorDate.getMonth() + 1).padStart(2, '0')}${String(anchorDate.getDate()).padStart(2, '0')}${String(anchorDate.getFullYear()).slice(-2)}`;
   const cleanCode = String(originSiteCode).replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
   const manifestRef = options.manifestRef || `CTS-${cleanCode}-${dateStamp}`;
-  const createdDateStr = nowDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
-  const maxBox = items.reduce((mx, it) => Math.max(mx, parseInt(it?.box_number, 10) || 1), 1);
-  const totalBoxes = Math.max(1, options.totalBoxes || maxBox);
+  const createdDateStr = anchorDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
   const formatDateDisp = (rawDate) => {
     if (!rawDate) return '—';
@@ -3752,32 +3765,30 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
   };
 
   // ── HEADER ──────────────────────────────────────────────────────────────────
-  // Top Teal Accent Bar
-  doc.setFillColor(15, 118, 110);
-  doc.rect(0, 0, pageWidth, 3.5, 'F');
-
-  // Logo + Title
+  // Logo + Title (vertically aligned cleanly without top accent bar)
+  const logoY = 8;
+  const logoH = 13;
   try {
-    doc.addImage(MDC_DC_LOGO_NO_BG_BASE64, 'PNG', margin, 8, 42, 13.5);
+    doc.addImage(MDC_DC_LOGO_NO_BG_BASE64, 'PNG', margin, logoY, 42, logoH);
   } catch {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(13);
     doc.setTextColor(15, 23, 42);
-    doc.text('MOBILE CARE DC', margin, 16);
+    doc.text('MOBILE CARE DC', margin, logoY + 8);
   }
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
-  doc.text('CTS STOCK PACKING LIST', pageWidth / 2 + 12, 13, { align: 'center' });
+  doc.text('CTS STOCK PACKING LIST', pageWidth / 2 + 12, logoY + 6.2, { align: 'center' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(15, 118, 110);
-  doc.text('SITE-TO-DC CONVERT TO STOCK RETURN MANIFEST', pageWidth / 2 + 12, 17.8, { align: 'center' });
+  doc.text('SITE-TO-DC CONVERT TO STOCK RETURN PACKING LIST', pageWidth / 2 + 12, logoY + 10.8, { align: 'center' });
 
   // Right Metadata Box (aligned flush with Ship From + Ship To cards on the left: 12.2 + 1.4 + 19.4 = 33.0mm)
   const metaX = pageWidth - margin - 64;
-  const metaY = 23;
+  const metaY = 22.5;
   const metaW = 64;
   const metaH = 33;
   doc.setFillColor(248, 250, 252);
@@ -3791,7 +3802,7 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
     ['SHIP DATE:', '__________________', false],
     ['COURIER:', courier, false],
     ['WAYBILL #:', '__________________', false],
-    ['QTY / BOXES:', `${items.length} unit${items.length === 1 ? '' : 's'}  /  ${totalBoxes} box${totalBoxes === 1 ? '' : 'es'}`, true]
+    ['TOTAL QTY:', `${items.length} unit${items.length === 1 ? '' : 's'}`, true]
   ];
   metaRows.forEach(([lbl, val, isBold], idx) => {
     const ry = metaY + 5.2 + idx * 5.0;
@@ -3878,8 +3889,11 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
     const refCell = refLines.length > 0 ? refLines.join('\n') : '—';
 
     const recvLine = item.cts_received_date ? `Recv: ${formatDateDisp(item.cts_received_date)}` : '';
-    const remarksLine = item.remarks ? String(item.remarks).slice(0, 36) : '';
-    const recvRemarksCell = [recvLine, remarksLine].filter(Boolean).join('\n') || '—';
+    const rawRemarks = String(item.cts_remarks || item.remarks || '').trim();
+    const remarksLine = rawRemarks ? rawRemarks.slice(0, 65) : '';
+    const recvRemarksCell = remarksLine
+      ? [recvLine, remarksLine].filter(Boolean).join('\n')
+      : (recvLine || '—');
 
     const sealText = item.cts_seal_status === 'Opened'
       ? 'OPENED'
@@ -3887,23 +3901,20 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
       ? 'SEALED'
       : '[ ] Opened\n[ ] Sealed';
 
-    const itemBox = `${parseInt(item.box_number, 10) || 1}/${totalBoxes}`;
-
-    return [idx + 1, partModelCell, descCell, serial, refCell, recvRemarksCell, sealText, itemBox];
+    return [idx + 1, partModelCell, descCell, serial, refCell, recvRemarksCell, sealText];
   });
 
   const c0 = 6;
-  const c1 = 28;
-  const c3 = 30;
-  const c4 = 36;
-  const c5 = 24;
-  const c6 = 15;
-  const c7 = 9;
-  const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7;
+  const c1 = 29;
+  const c3 = 31;
+  const c4 = 38;
+  const c5 = 25;
+  const c6 = 16;
+  const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6;
 
   autoTable(doc, {
     startY: tableStartY,
-    head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'RECV / REMARKS', 'OPENED?', 'BOX']],
+    head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'RECV / REMARKS', 'OPENED?']],
     body: tableRows,
     theme: 'grid',
     headStyles: {
@@ -3933,14 +3944,37 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
       2: { halign: 'left', cellWidth: c2 },
       3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161] },
       4: { halign: 'left', cellWidth: c4, fontSize: 6.5, textColor: [30, 41, 59] },
-      5: { halign: 'left', cellWidth: c5, fontSize: 6.5, textColor: [51, 65, 85] },
-      6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.4 },
-      7: { halign: 'center', cellWidth: c7, fontStyle: 'bold' }
+      5: { halign: 'left', cellWidth: c5, fontSize: 5.9, textColor: [51, 65, 85] },
+      6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.4 }
     },
     margin: { left: margin, right: margin }
   });
 
-  let afterTableY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : tableStartY + 25) + 6;
+  // ── TOTAL DECLARED VALUE BAR (USD × 100 PHP) ──────────────────────────────
+  const totalDeclaredValuePHP = calculateDeclaredValuePHP(items, options.parts || options.partsCatalog);
+  let declaredBarY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : tableStartY + 25) + 2.5;
+  if (declaredBarY > pageHeight - 68) {
+    doc.addPage();
+    declaredBarY = 16;
+  }
+  doc.setFillColor(240, 253, 250);
+  doc.setDrawColor(13, 148, 136);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(margin, declaredBarY, tableWidth, 7.2, 1.2, 1.2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(15, 118, 110);
+  doc.text('TOTAL DECLARED VALUE (GSX USD × 100 PHP):', margin + 3, declaredBarY + 4.8);
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `PHP ${Number(totalDeclaredValuePHP || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    pageWidth - margin - 3,
+    declaredBarY + 4.8,
+    { align: 'right' }
+  );
+
+  let afterTableY = declaredBarY + 10.2;
   if (afterTableY > pageHeight - 58) {
     doc.addPage();
     afterTableY = 18;

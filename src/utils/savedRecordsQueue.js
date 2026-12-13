@@ -138,6 +138,45 @@ export function ensureSavedRecordPeriodFields(payload) {
 }
 
 /**
+ * Strips historical `used`/`deleted`/`unit-kgb-*` rows and null/empty bloat keys from
+ * live operational inventory snapshots (`live_master_dc_inventory` & `master_branch_inventory_registry`)
+ * so they never balloon into 40+ MB TOAST blobs that freeze Safari or overload Postgres.
+ */
+export function sanitizeInventorySnapshotPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const id = String(payload.id || '').trim();
+  if (id !== 'live_master_dc_inventory' && id !== 'master_branch_inventory_registry') {
+    return payload;
+  }
+  const units = payload?.snapshot_data?.units;
+  if (!Array.isArray(units) || units.length === 0) return payload;
+
+  const compactUnits = [];
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (!u || typeof u !== 'object') continue;
+    const st = String(u.status || '').toLowerCase();
+    if (st === 'used' || st === 'deleted' || u.is_deleted) continue;
+    if (String(u.id || '').startsWith('unit-kgb-')) continue;
+    const clean = {};
+    for (const [k, v] of Object.entries(u)) {
+      if (v !== null && v !== undefined && v !== '') {
+        clean[k] = v;
+      }
+    }
+    compactUnits.push(clean);
+  }
+
+  return {
+    ...payload,
+    snapshot_data: {
+      ...payload.snapshot_data,
+      units: compactUnits
+    }
+  };
+}
+
+/**
  * Core internal worker that executes the Supabase upsert sequentially
  */
 async function executeSequentialUpsert(recordId) {
@@ -154,7 +193,7 @@ async function executeSequentialUpsert(recordId) {
     return { success: false, error: 'Supabase client not configured' };
   }
 
-  const payload = ensureSavedRecordPeriodFields(rawPayload);
+  const payload = sanitizeInventorySnapshotPayload(ensureSavedRecordPeriodFields(rawPayload));
   const fingerprint = computeSavedRecordFingerprint(payload);
   const previousFingerprint = lastPersistedFingerprints.get(recordId);
 

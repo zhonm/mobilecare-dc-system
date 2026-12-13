@@ -327,14 +327,17 @@ export function resolvePartInfo(rawInput, partsCatalog = []) {
     }
   }
 
-  // H. Partial substring match in genuine catalog
-  found = genuineParts.find(p => {
-    if (!p.description) return false;
-    const pDesc = p.description.toLowerCase();
+  // H. Partial substring match in genuine catalog (skip O(N) scan for SKU-shaped codes that already missed exact maps)
+  const looksLikeSkuCode = /^(?:[A-Z]{1,3})?[0-9]{3}-?[0-9]{4,6}(?:\/[A-Z])?$/i.test(clean);
+  if (!looksLikeSkuCode) {
     const sLower = str.toLowerCase();
-    return pDesc.includes(sLower) || sLower.includes(pDesc);
-  });
-  if (found) return found;
+    found = genuineParts.find(p => {
+      if (!p.description) return false;
+      const pDesc = p.description.toLowerCase();
+      return pDesc.includes(sLower) || sLower.includes(pDesc);
+    });
+    if (found) return found;
+  }
 
   // I. Fallback to any exact match in catalog
   found = byPnAny.get(clean);
@@ -432,6 +435,10 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
       return true;
     })
     .map(u => {
+      // O(1) fast-path for historical `used` records that already carry a valid part number & description
+      if (String(u.status || '').toLowerCase() === 'used' && u.part_number && u.description) {
+        return enrichUnitWithOwnership(u, u);
+      }
       const rawPn = u.part_number || '';
       const rawDesc = u.description || '';
       const rawNotes = u.notes || '';

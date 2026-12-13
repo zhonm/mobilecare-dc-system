@@ -49,6 +49,9 @@ import RequestParts from './RequestParts';
 import ScanInAuditTrailPanel from './ScanInAuditTrailPanel';
 import { loadScanInAuditLedger, subscribeScanInAuditSync } from '../services/scanInAuditService';
 import CtsImportExportModal from './CtsImportExportModal';
+import { generateCtsSiteToDcPackingListPDF } from '../utils/pdfGenerator';
+import { resolveCtsOriginSite } from '../utils/ctsSpreadsheetEngine';
+import { calculateDeclaredValuePHP } from '../utils/shipmentHelpers';
 
 // Pure category & assignment classification helpers
 function isUnitCts(u) {
@@ -83,6 +86,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   const {
     addScanInUnit,
     deleteScanInUnit,
+    batchImportCtsUnits,
     confirmCtsUnitsReceived,
     clearSiteParts,
     updateUnitAssignment,
@@ -1724,8 +1728,37 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       if (!groups.has(origin)) groups.set(origin, []);
       groups.get(origin).push(u);
     });
-    return Array.from(groups.entries()).map(([origin, units]) => ({ origin, units }));
-  }, [onHoldCtsUnits]);
+    return Array.from(groups.entries())
+      .map(([origin, units]) => ({
+        origin,
+        units,
+        declaredValuePhp: calculateDeclaredValuePHP(units, parts),
+        importedAt: units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || null
+      }))
+      .sort((a, b) => a.origin.localeCompare(b.origin));
+  }, [onHoldCtsUnits, parts]);
+
+  const handleDownloadOnHoldCtsPdf = (origin, units) => {
+    if (!Array.isArray(units) || units.length === 0) return;
+    try {
+      const originResolved = resolveCtsOriginSite(origin, sites);
+      const immutableCreatedAt = units
+        .map((u) => u?.cts_imported_at || u?.created_at)
+        .filter(Boolean)
+        .sort()[0] || null;
+      const { fileName } = generateCtsSiteToDcPackingListPDF(units, {
+        originSiteName: originResolved.name || origin,
+        originSiteCode: originResolved.code || 'SITE',
+        originSiteAddress: originResolved.address || '',
+        courier: 'Warehouse Team',
+        createdAt: immutableCreatedAt,
+        parts
+      });
+      showToast?.(`Downloaded CTS Packing List PDF: ${fileName}`, 'success');
+    } catch (err) {
+      showToast?.(`Failed to generate Packing List PDF: ${err?.message || err}`, 'error');
+    }
+  };
 
   const handleConfirmCtsReceipt = async () => {
     if (!ctsConfirmModal?.units?.length || !confirmCtsUnitsReceived) return;
@@ -1826,6 +1859,24 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       return true;
     }).sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || '')));
   }, [activeReceiveTab, enrichedReceivedUnits, isPmgUser, pmgViewMode, isDcStockUnit, canViewUnitSerial, isUnitAddedByCurrentUser, assignmentFilter, categoryFilter, tableSearch]);
+
+  const displayedOnHoldByOrigin = useMemo(() => {
+    if (isPmgUser || assignmentFilter !== 'ON_HOLD') return [];
+    const groups = new Map();
+    (displayedUnits || []).forEach(u => {
+      const origin = String(u.cts_origin_site || 'Origin Site').trim() || 'Origin Site';
+      if (!groups.has(origin)) groups.set(origin, []);
+      groups.get(origin).push(u);
+    });
+    return Array.from(groups.entries())
+      .map(([origin, units]) => ({
+        origin,
+        units,
+        declaredValuePhp: calculateDeclaredValuePHP(units, parts),
+        importedAt: units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || null
+      }))
+      .sort((a, b) => a.origin.localeCompare(b.origin));
+  }, [isPmgUser, assignmentFilter, displayedUnits, parts]);
 
   // Aggregated Designated Sites Summary Table (Part Numbers & Quantities Only - Zero Serial Visibility)
   const pmgSiteSummaryRows = useMemo(() => {
@@ -3240,8 +3291,23 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   {isPmgUser ? `${activeReceivingSite?.code || 'Branch'} Received Stock & Inventory Table` : 'Received DC Stock & Intake History'}
                 </h3>
                 <span className="badge badge-success" style={{ fontSize: '11.5px', padding: '2px 8px' }}>
-                  {availableInStockUnits.length} in-stock
+                  {isPmgUser ? availableInStockUnits.length : Math.max(0, assignmentCounts.all - assignmentCounts.onHold)} in-stock
                 </span>
+                {!isPmgUser && assignmentCounts.onHold > 0 && (
+                  <span
+                    className="badge"
+                    style={{
+                      background: '#fef3c7',
+                      color: '#b45309',
+                      border: '1px solid #f59e0b',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '2px 8px'
+                    }}
+                  >
+                    {assignmentCounts.onHold} On Hold
+                  </span>
+                )}
                 {!isPmgUser && (
                   <span className="badge" style={{ background: '#e0f2fe', color: '#0369a1', fontSize: '11px', padding: '2px 8px' }}>
                     {assignmentCounts.all} Total Units
@@ -3679,14 +3745,14 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           </div>
         )}
 
-        {/* CTS In-Transit / On Hold Confirmation Banner */}
+        {/* CTS In-Transit / On Hold Summary Bar (Clean, uncluttered — site-level controls live on each site card below) */}
         {!isPmgUser && onHoldCtsUnits.length > 0 && (
           <div
             style={{
-              background: 'linear-gradient(90deg, #fffbeb 0%, #fef3c7 100%)',
+              background: assignmentFilter === 'ON_HOLD' ? '#fffbeb' : 'linear-gradient(90deg, #fffbeb 0%, #fef3c7 100%)',
               border: '1px solid #f59e0b',
               borderRadius: '8px',
-              padding: '12px 14px',
+              padding: '10px 14px',
               marginBottom: '12px',
               display: 'flex',
               alignItems: 'center',
@@ -3695,68 +3761,58 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
               flexWrap: 'wrap'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: '1 1 320px' }}>
-              <PackageCheck size={20} color="#d97706" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 320px' }}>
+              <PackageCheck size={18} color="#d97706" style={{ flexShrink: 0 }} />
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: '#92400e' }}>
-                  {onHoldCtsUnits.length} CTS Part{onHoldCtsUnits.length === 1 ? '' : 's'} Currently On Hold (In-Transit to DC)
+                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#92400e', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>
+                    {onHoldCtsUnits.length} CTS Unit{onHoldCtsUnits.length === 1 ? '' : 's'} On Hold across {onHoldCtsByOrigin.length} Site{onHoldCtsByOrigin.length === 1 ? '' : 's'}
+                  </span>
+                  <span
+                    style={{
+                      background: '#ffffff',
+                      color: '#0f766e',
+                      border: '1px solid #99f6e4',
+                      borderRadius: '4px',
+                      padding: '1px 6px',
+                      fontSize: '11px',
+                      fontWeight: 700
+                    }}
+                  >
+                    Total Declared: PHP {calculateDeclaredValuePHP(onHoldCtsUnits, parts).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
                 </div>
-                <div style={{ fontSize: '11.5px', color: '#78350f', marginTop: '2px' }}>
-                  These imported CTS parts are held from available stock until they physically arrive at DC. Confirm receipt once verified without issues.
+                <div style={{ fontSize: '11px', color: '#78350f', marginTop: '1px' }}>
+                  {assignmentFilter === 'ON_HOLD'
+                    ? 'Parts are grouped by originating site below. Download each site’s Packing List PDF or confirm receipt once arrived at DC.'
+                    : 'These imported CTS parts are held from packable DC stock until physically confirmed at DC.'}
                 </div>
-                {onHoldCtsByOrigin.length > 0 && (
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
-                    {onHoldCtsByOrigin.map(({ origin, units }) => (
-                      <button
-                        key={origin}
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setCtsConfirmModal({
-                          title: `Confirm CTS Parts Received from ${origin}`,
-                          subtitle: `Confirm all ${units.length} On Hold CTS unit(s) from ${origin} have arrived at DC without issues and move them to In Stock.`,
-                          units
-                        })}
-                        style={{
-                          padding: '5px 11px',
-                          fontSize: '11.5px',
-                          fontWeight: 700,
-                          background: '#059669',
-                          color: '#ffffff',
-                          border: '1px solid #047857',
-                          borderRadius: '6px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <CheckCircle2 size={13} />
-                        <span>Confirm {origin} ({units.length})</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-              {assignmentFilter !== 'ON_HOLD' && (
+              {assignmentFilter !== 'ON_HOLD' ? (
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-sm"
                   onClick={() => setAssignmentFilter('ON_HOLD')}
                   style={{
-                    padding: '6px 10px',
+                    padding: '6px 12px',
                     fontSize: '11.5px',
-                    fontWeight: 600,
-                    background: '#ffffff',
-                    color: '#92400e',
-                    borderColor: '#f59e0b'
+                    fontWeight: 700,
+                    background: '#d97706',
+                    color: '#ffffff',
+                    border: '1px solid #b45309',
+                    borderRadius: '6px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    cursor: 'pointer'
                   }}
                 >
-                  View On Hold ({onHoldCtsUnits.length})
+                  <span>View Grouped by Site ({onHoldCtsUnits.length})</span>
+                  <ArrowRight size={13} />
                 </button>
-              )}
-              {onHoldCtsByOrigin.length > 1 && (
+              ) : onHoldCtsByOrigin.length > 1 ? (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -3780,7 +3836,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   <CheckCircle2 size={14} />
                   <span>Confirm All Sites ({onHoldCtsUnits.length})</span>
                 </button>
-              )}
+              ) : null}
             </div>
           </div>
         )}
@@ -3992,6 +4048,272 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
               </button>
             )}
           </div>
+        ) : !isPmgUser && assignmentFilter === 'ON_HOLD' ? (
+          /* Organized Site-Grouped View for On Hold CTS Transfers */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {displayedOnHoldByOrigin.map(({ origin, units: siteUnits, declaredValuePhp, importedAt }) => {
+              const importedDateLabel = importedAt
+                ? new Date(importedAt).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
+                : null;
+              return (
+                <div
+                  key={origin}
+                  style={{
+                    border: '1px solid #cbd5e1',
+                    borderLeft: '4px solid #0d9488',
+                    borderRadius: '8px',
+                    background: '#ffffff',
+                    overflow: 'hidden',
+                    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)'
+                  }}
+                >
+                  {/* Site Group Header */}
+                  <div
+                    style={{
+                      background: 'linear-gradient(90deg, #f8fafc 0%, #f0fdfa 100%)',
+                      borderBottom: '1px solid #e2e8f0',
+                      padding: '10px 14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ background: '#ccfbf1', color: '#0f766e', padding: '6px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <Building2 size={16} />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>{origin}</span>
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#fef3c7',
+                              color: '#b45309',
+                              border: '1px solid #f59e0b',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              padding: '1px 7px'
+                            }}
+                          >
+                            {siteUnits.length} Unit{siteUnits.length === 1 ? '' : 's'} On Hold
+                          </span>
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#ecfdf5',
+                              color: '#047857',
+                              border: '1px solid #a7f3d0',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              padding: '1px 7px'
+                            }}
+                          >
+                            PHP {declaredValuePhp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                          CTS Stock Transfer to DC (NES){importedDateLabel ? ` · Imported ${importedDateLabel}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleDownloadOnHoldCtsPdf(origin, siteUnits)}
+                        style={{
+                          padding: '5px 11px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          background: '#ffffff',
+                          color: '#0f766e',
+                          border: '1px solid #0d9488',
+                          borderRadius: '6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          cursor: 'pointer'
+                        }}
+                        title={`Download Site-to-DC CTS Packing List PDF for ${origin}`}
+                      >
+                        <Download size={13} />
+                        <span>Packing List PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setCtsConfirmModal({
+                          title: `Confirm CTS Parts Received from ${origin}`,
+                          subtitle: `Confirm all ${siteUnits.length} On Hold CTS unit(s) from ${origin} have arrived at DC without issues and move them to In Stock.`,
+                          units: siteUnits
+                        })}
+                        style={{
+                          padding: '5px 12px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          background: '#059669',
+                          color: '#ffffff',
+                          border: '1px solid #047857',
+                          borderRadius: '6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <CheckCircle2 size={13} />
+                        <span>Confirm Received ({siteUnits.length})</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Site Parts Table */}
+                  <div className="table-container scanin-table-container" style={{ border: 'none', borderRadius: 0 }}>
+                    <table className="data-table scanin-data-table">
+                      <thead>
+                        <tr>
+                          <th className="col-nowrap" style={{ width: '36px', textAlign: 'center' }}>#</th>
+                          <th className="col-nowrap">Part Number</th>
+                          <th className="col-desc">Description / Model &amp; CTS Refs</th>
+                          <th className="col-nowrap">Serial Number</th>
+                          <th className="col-nowrap">Site Received</th>
+                          <th className="col-nowrap">Status</th>
+                          <th className="col-nowrap" style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {siteUnits.map((unit, idx) => (
+                          <tr key={unit.id || `${unit.serial_number}-${idx}`}>
+                            <td className="col-nowrap" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '11px' }}>
+                              {idx + 1}
+                            </td>
+                            <td className="font-mono col-nowrap" style={{ fontWeight: 700, color: '#0f172a' }}>
+                              {unit.part_number}
+                            </td>
+                            <td className="col-desc">
+                              <div className="desc-title">{unit.cts_part_description || unit.description}</div>
+                              {(unit.cts_model || unit.iphone_model) && (
+                                <div className="desc-model">Model: <strong>{unit.cts_model || unit.iphone_model}</strong></div>
+                              )}
+                              {(unit.cts_repair_id || unit.cts_co_number || unit.cts_ar_number || unit.cts_stock_type) && (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px', fontSize: '10.5px' }}>
+                                  {unit.cts_repair_id && (
+                                    <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                      Repair ID: {unit.cts_repair_id}
+                                    </span>
+                                  )}
+                                  {unit.cts_co_number && (
+                                    <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                      CO: {unit.cts_co_number}
+                                    </span>
+                                  )}
+                                  {unit.cts_ar_number && (
+                                    <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                      AR: {unit.cts_ar_number}
+                                    </span>
+                                  )}
+                                  {unit.cts_stock_type && (
+                                    <span style={{ background: '#ecfeff', color: '#155e75', border: '1px solid #a5f3fc', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                      {unit.cts_stock_type}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="font-mono col-nowrap" style={{ fontWeight: 600, color: '#0369a1', letterSpacing: '0.02em' }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <span>{unit.serial_number}</span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    if (e && e.preventDefault) e.preventDefault();
+                                    handleCopySerial(unit.serial_number);
+                                  }}
+                                  style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#94a3b8', padding: '1px' }}
+                                  title="Copy Serial Number"
+                                >
+                                  <Copy size={11} />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="font-mono col-nowrap" style={{ fontSize: '11.5px', color: '#475569' }}>
+                              <div>{formatPartDate(unit)}</div>
+                              <div style={{ fontFamily: 'inherit', fontSize: '9.5px', fontWeight: 600, color: '#b45309', marginTop: '2px' }}>
+                                Site Received
+                              </div>
+                            </td>
+                            <td className="col-nowrap">
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '10.5px',
+                                  padding: '2px 7px',
+                                  background: '#fef3c7',
+                                  color: '#b45309',
+                                  border: '1px solid #f59e0b',
+                                  fontWeight: 700
+                                }}
+                              >
+                                On Hold
+                              </span>
+                            </td>
+                            <td className="col-nowrap" style={{ textAlign: 'right' }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setMovementModalPart(unit)}
+                                  style={{
+                                    padding: '3px 7px',
+                                    fontSize: '11px',
+                                    color: '#0284c7',
+                                    borderColor: '#bae6fd',
+                                    background: '#f0f9ff',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    borderRadius: '4px'
+                                  }}
+                                  title="View stock ownership & transfer movement history"
+                                >
+                                  <History size={11} />
+                                  <span>Trail</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setUnitToDelete(unit)}
+                                  style={{
+                                    padding: '3px 7px',
+                                    fontSize: '11px',
+                                    color: '#ef4444',
+                                    borderColor: '#fca5a5',
+                                    background: '#fff',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    borderRadius: '4px'
+                                  }}
+                                  title={`Delete part #${unit.part_number} (${unit.serial_number})`}
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="table-container scanin-table-container">
             <table className="data-table scanin-data-table">
@@ -4134,15 +4456,35 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                             <Building2 size={11} color="#16a34a" />
                             <span>{unit.site_code || activeReceivingSite.code} Stock</span>
                           </span>
+                        ) : (unit.status === 'on_hold' || isCts) ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: badgeBg,
+                              color: badgeColor,
+                              border: badgeBorder,
+                              fontWeight: 700,
+                              fontSize: '11px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              cursor: 'default',
+                              padding: '3px 8px',
+                              borderRadius: '4px'
+                            }}
+                            title="Locked: CTS stock assignment cannot be changed"
+                          >
+                            <Layers size={11} />
+                            <span>{badgeLabel}</span>
+                            <Lock size={10} style={{ opacity: 0.65, marginLeft: '2px' }} />
+                          </span>
                         ) : (
                           <button
                             type="button"
                             onClick={async () => {
                               let newDest = 'MDC - Forecasting';
-                              if (isCts) {
+                              if (isTransferParts) {
                                 newDest = 'MDC - Forecasting';
-                              } else if (isTransferParts) {
-                                newDest = 'CTS - Convert to Stock';
                               } else if (isSvnr) {
                                 newDest = 'Transfer Parts';
                               } else if (isCrbr) {
@@ -4179,7 +4521,22 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                         )}
                       </td>
                       <td className="font-mono col-nowrap" style={{ fontSize: '11.5px', color: '#475569' }}>
-                        {formatPartDate(unit)}
+                        <div>{formatPartDate(unit)}</div>
+                        {unit.status === 'on_hold' && (
+                          <div
+                            style={{
+                              fontFamily: 'inherit',
+                              fontSize: '9.5px',
+                              fontWeight: 600,
+                              color: '#b45309',
+                              marginTop: '2px',
+                              whiteSpace: 'nowrap'
+                            }}
+                            title={`Date received at origin site (${unit.cts_origin_site || 'Branch'}) — still On Hold, not yet received at DC`}
+                          >
+                            Site Received
+                          </div>
+                        )}
                       </td>
                       <td className="col-nowrap">
                         {unit.status === 'on_hold' ? (
@@ -5414,6 +5771,20 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           currentUser={currentUser}
           showToast={showToast}
           onImportCtsRows={async (validRows) => {
+            if (batchImportCtsUnits) {
+              const res = await batchImportCtsUnits(validRows, {
+                targetSiteId: activeReceivingSite?.id || 'site-dc',
+                targetSiteCode: activeReceivingSite?.code || 'DC-MDC',
+                targetSiteName: activeReceivingSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center'
+              });
+              if (res?.importedCount > 0) {
+                setAssignmentFilter('ON_HOLD');
+              }
+              return {
+                importedCount: res?.importedCount || 0,
+                skippedCount: res?.skippedCount || 0
+              };
+            }
             let importedCount = 0;
             let skippedCount = 0;
             for (const row of validRows) {
