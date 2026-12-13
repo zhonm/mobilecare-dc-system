@@ -1794,6 +1794,209 @@ export function useInventory({
     };
   };
 
+  const updateExistingCtsShipment = async (rows = [], targetUnits = [], options = {}) => {
+    if (!Array.isArray(rows) || rows.length === 0 || !Array.isArray(targetUnits) || targetUnits.length === 0) {
+      return { updatedCount: 0, addedCount: 0, removedCount: 0, resultingUnits: [] };
+    }
+
+    const nowIso = new Date().toISOString();
+    const targetSiteId = options.targetSiteId || targetUnits[0]?.current_site_id || currentUser?.siteId || 'site-dc';
+    const targetSiteCode = options.targetSiteCode || targetUnits[0]?.site_code || 'DC-MDC';
+    const targetSiteName = options.targetSiteName || targetUnits[0]?.site_name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center';
+    const normDest = normalizeSiteCode(targetSiteCode || targetSiteId || 'DC');
+
+    // Preserve the original shipment's immutable import date so CTS REF # & GENERATED date never shift
+    const originalImportedAt =
+      targetUnits.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || nowIso;
+
+    const targetMap = new Map();
+    targetUnits.forEach(u => {
+      const s = String(u?.serial_number || '').trim().toUpperCase();
+      if (s) targetMap.set(s, u);
+    });
+
+    // Serials belonging to OTHER active shipments/inventory that must NEVER be overwritten
+    const otherActiveSerials = new Set();
+    (inventoryUnits || []).forEach(u => {
+      if (!u || u.is_deleted || u.status === 'deleted') return;
+      if (u.status !== 'in_stock' && u.status !== 'on_hold' && u.status) return;
+      const s = String(u.serial_number || '').trim().toUpperCase();
+      if (s && !targetMap.has(s)) otherActiveSerials.add(s);
+    });
+
+    const newPartsToAdd = [];
+    const upsertedUnits = [];
+    const seenInRevision = new Set();
+    let updatedCount = 0;
+    let addedCount = 0;
+
+    for (const row of rows) {
+      const rawPN = String(row.part_number || '').trim();
+      const cleanSerial = String(row.serial_number || '').trim().toUpperCase();
+      if (!rawPN || !cleanSerial || seenInRevision.has(cleanSerial)) continue;
+      if (otherActiveSerials.has(cleanSerial)) continue;
+      seenInRevision.add(cleanSerial);
+
+      let part = resolvePartInfo(rawPN, parts);
+      if (!part) {
+        const cleanPN = rawPN.toUpperCase();
+        part = {
+          id: `part-${cleanPN}`,
+          part_number: cleanPN,
+          description: row.cts_part_description?.trim() || row.description?.trim() || `Apple Genuine Part (${cleanPN})`,
+          category_id: 'cat-other',
+          iphone_model: row.cts_model?.trim() || 'iPhone Model',
+          stocking_price: Number(row.stocking_price) > 0 ? Number(row.stocking_price) : 100,
+          is_active: true
+        };
+        if (!newPartsToAdd.some(p => p.part_number === cleanPN)) {
+          newPartsToAdd.push(part);
+        }
+      }
+
+      const existing = targetMap.get(cleanSerial) || null;
+      const cleanCtsModel = String(row.cts_model || '').trim() || null;
+      const cleanCtsRepairId = String(row.cts_repair_id || '').trim() || null;
+      const cleanCtsCoNumber = String(row.cts_co_number || '').trim() || null;
+      const cleanCtsArNumber = String(row.cts_ar_number || '').trim() || null;
+      const cleanCtsStockType = String(row.cts_stock_type || '').trim() || null;
+      const cleanCtsOriginSite = String(row.cts_origin_site || existing?.cts_origin_site || '').trim() || null;
+      const cleanCtsPartDesc = String(row.cts_part_description || '').trim() || null;
+      const cleanCtsReceivedDate = String(row.cts_received_date || '').trim() || null;
+      const cleanCtsRemarks = String(row.cts_remarks || row.remarks || '').trim() || null;
+
+      let effectiveReceivedAt = existing?.received_at || nowIso;
+      if (cleanCtsReceivedDate) {
+        const parsedCtsDate = new Date(cleanCtsReceivedDate.includes('T') ? cleanCtsReceivedDate : `${cleanCtsReceivedDate}T00:00:00`);
+        if (!Number.isNaN(parsedCtsDate.getTime())) {
+          effectiveReceivedAt = parsedCtsDate.toISOString();
+        }
+      }
+
+      const prevHistory = Array.isArray(existing?.movement_history) ? existing.movement_history : [];
+      const unitObj = {
+        ...(existing || {}),
+        id: existing?.id || `unit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        part_id: part.id || `part-${part.part_number}`,
+        part_number: part.part_number,
+        description: cleanCtsPartDesc || part.description,
+        iphone_model: cleanCtsModel || part.iphone_model || part.model || null,
+        category_id: part.category_id,
+        serial_number: cleanSerial,
+        intake_assignment: 'CTS - Convert to Stock',
+        notes: cleanCtsRemarks ? `CTS - Convert to Stock | ${cleanCtsRemarks}` : 'CTS - Convert to Stock',
+        work_order_number: cleanCtsRepairId || null,
+        cts_model: cleanCtsModel,
+        cts_repair_id: cleanCtsRepairId,
+        cts_co_number: cleanCtsCoNumber,
+        cts_ar_number: cleanCtsArNumber,
+        cts_stock_type: cleanCtsStockType,
+        cts_origin_site: cleanCtsOriginSite,
+        cts_received_date: cleanCtsReceivedDate,
+        cts_imported_at: existing?.cts_imported_at || existing?.created_at || originalImportedAt,
+        cts_remarks: cleanCtsRemarks,
+        remarks: cleanCtsRemarks,
+        cts_part_description: cleanCtsPartDesc,
+        current_site_id: targetSiteId,
+        site_code: targetSiteCode,
+        site_name: targetSiteName,
+        status: existing?.status || 'on_hold',
+        is_deleted: false,
+        box_number: 1,
+        received_at: effectiveReceivedAt,
+        created_at: existing?.created_at || originalImportedAt,
+        updated_at: nowIso,
+        received_by: existing?.received_by || currentUser?.fullName || 'Warehouse Staff',
+        stocking_price: Number(part.stocking_price) > 0 ? Number(part.stocking_price) : (Number(row.stocking_price) || 99),
+        current_owner: existing?.current_owner || formatSiteOwner(normDest),
+        movement_history: [
+          ...prevHistory,
+          {
+            date: nowIso,
+            from_site: cleanCtsOriginSite || 'ORIGIN SITE',
+            to_site: targetSiteCode,
+            owner: existing?.current_owner || formatSiteOwner(normDest),
+            status: existing ? 'Revised via Resubmitted CTS XLSX' : 'Added via Resubmitted CTS XLSX',
+            by: currentUser?.fullName || 'Warehouse Staff',
+            notes: cleanCtsRemarks || 'Updated existing On Hold CTS shipment'
+          }
+        ],
+        latest_transfer_date: nowIso
+      };
+
+      if (existing) updatedCount++;
+      else addedCount++;
+      upsertedUnits.push(unitObj);
+    }
+
+    // Identify serials that belonged ONLY to the selected target shipment and were removed in the revised XLSX
+    const removedSerials = [];
+    targetMap.forEach((_, sn) => {
+      if (!seenInRevision.has(sn)) {
+        removedSerials.push(sn);
+      }
+    });
+
+    if (newPartsToAdd.length > 0 && setParts) {
+      setParts(prev => [...newPartsToAdd, ...(prev || [])]);
+    }
+
+    const upsertedSet = new Set(upsertedUnits.map(u => u.serial_number));
+    const removedSet = new Set(removedSerials);
+    if (upsertedSet.size > 0) {
+      unmarkDeletedSerials(Array.from(upsertedSet), { immediate: true });
+    }
+
+    setInventoryUnits(prev => {
+      const keptPrev = (prev || []).filter(u => {
+        const s = String(u?.serial_number || '').trim().toUpperCase();
+        return !upsertedSet.has(s) && !removedSet.has(s);
+      });
+      const normalized = normalizeInventoryUnits([...upsertedUnits, ...keptPrev], parts);
+      try {
+        saveInventoryToLocalStorage(normalized);
+        localStorage.setItem('mdc_live_inventory_updated_at', nowIso);
+        localStorage.setItem('mdc_last_inventory_write_time', String(Date.now()));
+      } catch (e) {}
+      dbStorage.setItem('mdc_inventory', normalized);
+      dbStorage.setItem('mdc_live_dc_inventory_units', normalized.filter(u => u && String(u.status || '').toLowerCase() !== 'used' && !String(u.id || '').startsWith('unit-kgb-')), { skipLocalStorage: true });
+      dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
+      return normalized;
+    });
+
+    if (upsertedUnits.length > 0) {
+      await saveUnitsToSupabase(upsertedUnits, { immediate: true });
+    }
+
+    if (removedSerials.length > 0 && supabase) {
+      try {
+        await supabase
+          .from('inventory_units')
+          .update({ is_deleted: true, status: 'deleted', updated_at: nowIso })
+          .in('serial_number', removedSerials);
+      } catch (e) {
+        console.warn('[useInventory] updateExistingCtsShipment remove sync warning:', e?.message || e);
+      }
+    }
+
+    if (logAuditEvent) {
+      logAuditEvent({
+        action: 'UPDATE_CTS_SHIPMENT',
+        module: 'Receive Scan-In',
+        details: `Updated On Hold CTS shipment (${targetUnits[0]?.cts_origin_site || 'Site'}): ${updatedCount} updated, ${addedCount} added, ${removedSerials.length} removed.`
+      });
+    }
+
+    barcodeAudio.playSuccess();
+    return {
+      updatedCount,
+      addedCount,
+      removedCount: removedSerials.length,
+      resultingUnits: upsertedUnits,
+      originalImportedAt
+    };
+  };
+
   const confirmCtsUnitsReceived = async (serialNumbers = []) => {
     const rawList = Array.isArray(serialNumbers) ? serialNumbers : [serialNumbers];
     const targetSet = new Set(rawList.map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
@@ -4064,6 +4267,7 @@ export function useInventory({
     addScanInUnit,
     deleteScanInUnit,
     batchImportCtsUnits,
+    updateExistingCtsShipment,
     confirmCtsUnitsReceived,
     updateUnitAssignment,
     updateUnitDetails,

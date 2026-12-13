@@ -941,6 +941,7 @@ export function AppProvider({ children }) {
         addScanInUnit: inventory.addScanInUnit,
         deleteScanInUnit: inventory.deleteScanInUnit,
         batchImportCtsUnits: inventory.batchImportCtsUnits,
+        updateExistingCtsShipment: inventory.updateExistingCtsShipment,
         confirmCtsUnitsReceived: inventory.confirmCtsUnitsReceived,
         clearSiteParts: inventory.clearSiteParts,
         updateUnitAssignment: inventory.updateUnitAssignment,

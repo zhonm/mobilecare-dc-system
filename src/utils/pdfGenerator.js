@@ -3890,9 +3890,8 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
 
     const recvLine = item.cts_received_date ? `Recv: ${formatDateDisp(item.cts_received_date)}` : '';
     const rawRemarks = String(item.cts_remarks || item.remarks || '').trim();
-    const remarksLine = rawRemarks ? rawRemarks.slice(0, 65) : '';
-    const recvRemarksCell = remarksLine
-      ? [recvLine, remarksLine].filter(Boolean).join('\n')
+    const recvRemarksCell = rawRemarks
+      ? [recvLine, rawRemarks].filter(Boolean).join('\n')
       : (recvLine || '—');
 
     const sealText = item.cts_seal_status === 'Opened'

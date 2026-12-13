@@ -29,8 +29,11 @@ export default function CtsImportExportModal({
   parts = [],
   existingInventory = [],
   currentCtsUnits = [],
+  onHoldShipments = [],
+  initialTargetBatchKey = '',
   currentUser = null,
   onImportCtsRows,
+  onUpdateCtsShipment,
   showToast
 }) {
   const fileInputRef = useRef(null);
@@ -40,6 +43,34 @@ export default function CtsImportExportModal({
   const [isParsing, setIsParsing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [importMode, setImportMode] = useState(initialTargetBatchKey ? 'update' : 'new');
+  const [selectedBatchKey, setSelectedBatchKey] = useState(initialTargetBatchKey || (onHoldShipments[0]?.batchKey || ''));
+
+  const selectedTargetShipment = useMemo(() => {
+    if (importMode !== 'update') return null;
+    return (onHoldShipments || []).find(s => s.batchKey === selectedBatchKey) || null;
+  }, [importMode, onHoldShipments, selectedBatchKey]);
+
+  const updateDiffSummary = useMemo(() => {
+    if (importMode !== 'update' || !selectedTargetShipment || !parsedResult?.validRows) return null;
+    const targetSerials = new Set(
+      (selectedTargetShipment.units || []).map(u => String(u?.serial_number || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const revisedSerials = new Set(
+      parsedResult.validRows.map(r => String(r?.serial_number || '').trim().toUpperCase()).filter(Boolean)
+    );
+    let toUpdate = 0;
+    let toAdd = 0;
+    revisedSerials.forEach(sn => {
+      if (targetSerials.has(sn)) toUpdate++;
+      else toAdd++;
+    });
+    let toRemove = 0;
+    targetSerials.forEach(sn => {
+      if (!revisedSerials.has(sn)) toRemove++;
+    });
+    return { toUpdate, toAdd, toRemove };
+  }, [importMode, selectedTargetShipment, parsedResult]);
 
   const branchSites = useMemo(() => {
     return (sites || [])
@@ -120,22 +151,23 @@ export default function CtsImportExportModal({
     }
   };
 
-  const handleGenerateSitePdf = (group) => {
+  const handleGenerateSitePdf = (group, overrideCreatedAt = null) => {
     if (!group || !group.items || group.items.length === 0) return;
     const { fileName } = generateCtsSiteToDcPackingListPDF(group.items, {
       originSiteName: group.siteName || group.originSiteLabel,
       originSiteCode: group.siteCode,
       originSiteAddress: group.siteAddress,
       courier: 'Warehouse Team',
+      createdAt: overrideCreatedAt || selectedTargetShipment?.importedAt || null,
       parts
     });
     showToast?.(`Generated Site-to-DC CTS Packing List PDF: ${fileName}`, 'success');
   };
 
-  const handleGenerateAllSitePdfs = () => {
+  const handleGenerateAllSitePdfs = (overrideCreatedAt = null) => {
     if (!parsedResult?.siteGroups?.length) return;
     parsedResult.siteGroups.forEach(group => {
-      handleGenerateSitePdf(group);
+      handleGenerateSitePdf(group, overrideCreatedAt);
     });
   };
 
@@ -143,6 +175,21 @@ export default function CtsImportExportModal({
     if (!parsedResult?.validRows?.length) return;
     setIsImporting(true);
     try {
+      if (importMode === 'update' && selectedTargetShipment && onUpdateCtsShipment) {
+        const outcome = await onUpdateCtsShipment(parsedResult.validRows, selectedTargetShipment);
+        handleGenerateAllSitePdfs(outcome?.originalImportedAt || selectedTargetShipment.importedAt || null);
+        showToast?.(
+          `Updated ${selectedTargetShipment.origin} (${selectedTargetShipment.dateLabel}): ` +
+            `${outcome?.updatedCount || 0} updated` +
+            (outcome?.addedCount ? `, ${outcome.addedCount} added` : '') +
+            (outcome?.removedCount ? `, ${outcome.removedCount} removed` : '') +
+            ' & regenerated Packing List PDF.',
+          'success'
+        );
+        onClose();
+        return;
+      }
+
       let importedCount = 0;
       let skippedCount = 0;
       if (onImportCtsRows) {
@@ -309,6 +356,101 @@ export default function CtsImportExportModal({
               </div>
             </div>
           </div>
+
+          {/* Import Mode Selector: New Shipment vs Update Specific Existing On Hold Shipment */}
+          {onHoldShipments.length > 0 && (
+            <div
+              style={{
+                background: importMode === 'update' ? '#eff6ff' : '#f8fafc',
+                border: `1px solid ${importMode === 'update' ? '#3b82f6' : '#e2e8f0'}`,
+                borderRadius: '10px',
+                padding: '12px 14px',
+                marginBottom: '14px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>
+                  Import Action Mode
+                </div>
+                <div style={{ display: 'inline-flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('new')}
+                    className="btn btn-sm"
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      borderRadius: '6px',
+                      border: importMode === 'new' ? '1px solid #0d9488' : '1px solid #cbd5e1',
+                      background: importMode === 'new' ? '#0d9488' : '#ffffff',
+                      color: importMode === 'new' ? '#ffffff' : '#475569'
+                    }}
+                  >
+                    New Shipment (On Hold)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportMode('update');
+                      if (!selectedBatchKey && onHoldShipments[0]) {
+                        setSelectedBatchKey(onHoldShipments[0].batchKey);
+                      }
+                    }}
+                    className="btn btn-sm"
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      borderRadius: '6px',
+                      border: importMode === 'update' ? '1px solid #2563eb' : '1px solid #cbd5e1',
+                      background: importMode === 'update' ? '#2563eb' : '#ffffff',
+                      color: importMode === 'update' ? '#ffffff' : '#475569'
+                    }}
+                  >
+                    Update Existing On Hold Shipment
+                  </button>
+                </div>
+              </div>
+
+              {importMode === 'update' && (
+                <div style={{ marginTop: '10px' }}>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#1e40af', marginBottom: '4px' }}>
+                    Select Shipment to Update (other sites &amp; shipments will NOT be changed):
+                  </label>
+                  <select
+                    className="form-select"
+                    value={selectedBatchKey}
+                    onChange={(e) => setSelectedBatchKey(e.target.value)}
+                    style={{ width: '100%', height: '34px', fontSize: '12px', borderColor: '#93c5fd', fontWeight: 600 }}
+                  >
+                    {onHoldShipments.map(sh => (
+                      <option key={sh.batchKey} value={sh.batchKey}>
+                        {sh.origin} · Imported {sh.dateLabel} ({sh.units.length} unit{sh.units.length === 1 ? '' : 's'} On Hold)
+                      </option>
+                    ))}
+                  </select>
+                  {updateDiffSummary && (
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px', fontSize: '11px', fontWeight: 700 }}>
+                      <span style={{ background: '#dbeafe', color: '#1d4ed8', padding: '2px 8px', borderRadius: '5px' }}>
+                        {updateDiffSummary.toUpdate} To Update
+                      </span>
+                      {updateDiffSummary.toAdd > 0 && (
+                        <span style={{ background: '#dcfce7', color: '#15803d', padding: '2px 8px', borderRadius: '5px' }}>
+                          +{updateDiffSummary.toAdd} New Unit{updateDiffSummary.toAdd === 1 ? '' : 's'}
+                        </span>
+                      )}
+                      {updateDiffSummary.toRemove > 0 && (
+                        <span style={{ background: '#fee2e2', color: '#b91c1c', padding: '2px 8px', borderRadius: '5px' }}>
+                          -{updateDiffSummary.toRemove} Removed from Shipment
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Step 2: Upload Returned Site File */}
           <div
@@ -585,24 +727,30 @@ export default function CtsImportExportModal({
 
             <button
               type="button"
-              disabled={!parsedResult?.validRows?.length || isImporting}
+              disabled={!parsedResult?.validRows?.length || isImporting || (importMode === 'update' && !selectedTargetShipment)}
               onClick={handleImportAndGeneratePdfs}
               className="btn btn-primary btn-sm"
               style={{
-                background: '#0d9488',
-                borderColor: '#0f766e',
+                background: importMode === 'update' ? '#2563eb' : '#0d9488',
+                borderColor: importMode === 'update' ? '#1d4ed8' : '#0f766e',
                 fontWeight: 700,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
                 opacity: !parsedResult?.validRows?.length ? 0.5 : 1
               }}
-              title="Import all valid CTS rows as On Hold (In-Transit to DC) and download Site-to-DC Packing List PDF(s)"
+              title={
+                importMode === 'update'
+                  ? 'Update ONLY the selected On Hold CTS shipment with this revised spreadsheet and regenerate its Packing List PDF'
+                  : 'Import all valid CTS rows as On Hold (In-Transit to DC) and download Site-to-DC Packing List PDF(s)'
+              }
             >
               <Package size={14} />
               <span>
                 {isImporting
-                  ? 'Importing...'
+                  ? (importMode === 'update' ? 'Updating Shipment...' : 'Importing...')
+                  : importMode === 'update'
+                  ? `Update Selected Shipment (${parsedResult?.summary?.valid || 0}) & Generate PDF`
                   : `Import ${parsedResult?.summary?.valid || 0} CTS Unit(s) (On Hold) & Generate PDF`}
               </span>
             </button>

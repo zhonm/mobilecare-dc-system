@@ -87,6 +87,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     addScanInUnit,
     deleteScanInUnit,
     batchImportCtsUnits,
+    updateExistingCtsShipment,
     confirmCtsUnitsReceived,
     clearSiteParts,
     updateUnitAssignment,
@@ -323,6 +324,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   const [ctsOriginSite, setCtsOriginSite] = useState('');
   const [ctsReceivedDate, setCtsReceivedDate] = useState(todayIsoDate);
   const [isCtsImportModalOpen, setIsCtsImportModalOpen] = useState(false);
+  const [ctsModalTargetBatchKey, setCtsModalTargetBatchKey] = useState('');
   const [ctsConfirmModal, setCtsConfirmModal] = useState(null);
   const [isConfirmingCts, setIsConfirmingCts] = useState(false);
 
@@ -1721,22 +1723,34 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     return (enrichedReceivedUnits || []).filter(u => u.status === 'on_hold');
   }, [isPmgUser, activeReceiveTab, enrichedReceivedUnits]);
 
-  const onHoldCtsByOrigin = useMemo(() => {
+  const buildOnHoldShipmentGroups = useCallback((unitsList) => {
     const groups = new Map();
-    onHoldCtsUnits.forEach(u => {
+    (unitsList || []).forEach(u => {
       const origin = String(u.cts_origin_site || 'Origin Site').trim() || 'Origin Site';
-      if (!groups.has(origin)) groups.set(origin, []);
-      groups.get(origin).push(u);
+      const rawImportTs = u?.cts_imported_at || u?.created_at || '';
+      const dateObj = rawImportTs ? new Date(rawImportTs) : null;
+      const dateKey = dateObj && !Number.isNaN(dateObj.getTime())
+        ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`
+        : 'undated';
+      const dateLabel = dateObj && !Number.isNaN(dateObj.getTime())
+        ? dateObj.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
+        : '—';
+      const batchKey = `${origin}::${dateKey}`;
+      if (!groups.has(batchKey)) {
+        groups.set(batchKey, { batchKey, origin, dateKey, dateLabel, units: [] });
+      }
+      groups.get(batchKey).units.push(u);
     });
-    return Array.from(groups.entries())
-      .map(([origin, units]) => ({
-        origin,
-        units,
-        declaredValuePhp: calculateDeclaredValuePHP(units, parts),
-        importedAt: units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || null
+    return Array.from(groups.values())
+      .map(g => ({
+        ...g,
+        declaredValuePhp: calculateDeclaredValuePHP(g.units, parts),
+        importedAt: g.units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || null
       }))
-      .sort((a, b) => a.origin.localeCompare(b.origin));
-  }, [onHoldCtsUnits, parts]);
+      .sort((a, b) => a.origin.localeCompare(b.origin) || b.dateKey.localeCompare(a.dateKey));
+  }, [parts]);
+
+  const onHoldCtsByOrigin = useMemo(() => buildOnHoldShipmentGroups(onHoldCtsUnits), [buildOnHoldShipmentGroups, onHoldCtsUnits]);
 
   const handleDownloadOnHoldCtsPdf = (origin, units) => {
     if (!Array.isArray(units) || units.length === 0) return;
@@ -1862,21 +1876,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
   const displayedOnHoldByOrigin = useMemo(() => {
     if (isPmgUser || assignmentFilter !== 'ON_HOLD') return [];
-    const groups = new Map();
-    (displayedUnits || []).forEach(u => {
-      const origin = String(u.cts_origin_site || 'Origin Site').trim() || 'Origin Site';
-      if (!groups.has(origin)) groups.set(origin, []);
-      groups.get(origin).push(u);
-    });
-    return Array.from(groups.entries())
-      .map(([origin, units]) => ({
-        origin,
-        units,
-        declaredValuePhp: calculateDeclaredValuePHP(units, parts),
-        importedAt: units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || null
-      }))
-      .sort((a, b) => a.origin.localeCompare(b.origin));
-  }, [isPmgUser, assignmentFilter, displayedUnits, parts]);
+    return buildOnHoldShipmentGroups(displayedUnits);
+  }, [isPmgUser, assignmentFilter, displayedUnits, buildOnHoldShipmentGroups]);
 
   // Aggregated Designated Sites Summary Table (Part Numbers & Quantities Only - Zero Serial Visibility)
   const pmgSiteSummaryRows = useMemo(() => {
@@ -4051,13 +4052,11 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         ) : !isPmgUser && assignmentFilter === 'ON_HOLD' ? (
           /* Organized Site-Grouped View for On Hold CTS Transfers */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            {displayedOnHoldByOrigin.map(({ origin, units: siteUnits, declaredValuePhp, importedAt }) => {
-              const importedDateLabel = importedAt
-                ? new Date(importedAt).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
-                : null;
+            {displayedOnHoldByOrigin.map(({ batchKey, origin, dateLabel, units: siteUnits, declaredValuePhp }) => {
+              const importedDateLabel = dateLabel && dateLabel !== '—' ? dateLabel : null;
               return (
                 <div
-                  key={origin}
+                  key={batchKey}
                   style={{
                     border: '1px solid #cbd5e1',
                     borderLeft: '4px solid #0d9488',
@@ -4120,7 +4119,32 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setCtsModalTargetBatchKey(batchKey);
+                          setIsCtsImportModalOpen(true);
+                        }}
+                        style={{
+                          padding: '5px 11px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          background: '#eff6ff',
+                          color: '#1d4ed8',
+                          border: '1px solid #93c5fd',
+                          borderRadius: '6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          cursor: 'pointer'
+                        }}
+                        title={`Upload a revised XLSX to update ONLY this ${origin} (${dateLabel}) shipment`}
+                      >
+                        <UploadCloud size={13} />
+                        <span>Update via XLSX</span>
+                      </button>
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -5762,14 +5786,30 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
       {isCtsImportModalOpen && (
         <CtsImportExportModal
+          key={ctsModalTargetBatchKey || 'new-cts'}
           isOpen={isCtsImportModalOpen}
-          onClose={() => setIsCtsImportModalOpen(false)}
+          onClose={() => {
+            setIsCtsImportModalOpen(false);
+            setCtsModalTargetBatchKey('');
+          }}
           sites={sites}
           parts={parts}
           existingInventory={inventoryUnits}
           currentCtsUnits={(enrichedReceivedUnits || []).filter(isUnitCts)}
+          onHoldShipments={onHoldCtsByOrigin}
+          initialTargetBatchKey={ctsModalTargetBatchKey}
           currentUser={currentUser}
           showToast={showToast}
+          onUpdateCtsShipment={async (validRows, targetShipment) => {
+            if (!updateExistingCtsShipment) return { updatedCount: 0, addedCount: 0, removedCount: 0 };
+            const res = await updateExistingCtsShipment(validRows, targetShipment.units, {
+              targetSiteId: activeReceivingSite?.id || 'site-dc',
+              targetSiteCode: activeReceivingSite?.code || 'DC-MDC',
+              targetSiteName: activeReceivingSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center'
+            });
+            setAssignmentFilter('ON_HOLD');
+            return res;
+          }}
           onImportCtsRows={async (validRows) => {
             if (batchImportCtsUnits) {
               const res = await batchImportCtsUnits(validRows, {
