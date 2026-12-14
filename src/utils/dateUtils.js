@@ -188,7 +188,7 @@ export function formatPartDate(input) {
 
   const isPlainObj = typeof input === 'object' && !(input instanceof Date);
   const rawDate = isPlainObj
-    ? (input.received_at || input.dateReceived || input.lastReceivedDate || input.dateKey || input.created_at || input.timestamp)
+    ? (input.cts_received_date || input.received_at || input.dateReceived || input.lastReceivedDate || input.dateKey || input.created_at || input.timestamp)
     : input;
 
   if (!rawDate) {

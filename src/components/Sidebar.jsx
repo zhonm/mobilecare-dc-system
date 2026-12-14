@@ -156,8 +156,8 @@ export default function Sidebar() {
     { id: 'shipments', label: 'Outbound Shipments', icon: Truck, section: 'Operations & Logistics' },
     {
       id: 'parts-group',
-      label: 'Parts Request & Stock',
-      icon: Inbox,
+      label: 'Multi-Site & Stock',
+      icon: Building2,
       badge: pendingRequestsCount,
       section: 'Operations & Logistics',
       isDropdown: true,

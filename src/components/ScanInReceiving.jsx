@@ -587,9 +587,17 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       if (!isSiteMatch) return; // Completely ignore other sites to avoid false cross-site conflicts
 
       if (isDcMode) {
+        const isCtsUnit = Boolean(
+          String(u.status || '').toLowerCase() === 'on_hold' ||
+          u.is_cts ||
+          u.cts_origin_site ||
+          u.cts_repair_id ||
+          u.cts_imported_at ||
+          String(u.intake_assignment || '').toUpperCase().includes('CTS')
+        );
         const recvDate = (u.received_at || '').substring(0, 10);
-        if (recvDate && recvDate < '2026-09-01') return;
-        if (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number)) return;
+        if (!isCtsUnit && recvDate && recvDate < '2026-09-01') return;
+        if (!isCtsUnit && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return;
       }
 
       // Only check active units that are currently in stock, allocated, or packed

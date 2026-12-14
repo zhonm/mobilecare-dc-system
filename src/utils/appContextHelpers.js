@@ -2004,12 +2004,21 @@ export function filterAvailableDcInStockUnits({
       cleanSerial.startsWith('FIX-DC-')
     );
 
-    // Exclude outdated non-Fixably legacy parts prior to September 2026 (while preserving 100% of Fixably Inventory Value.csv DC stock of any age)
+    const isCtsUnit = Boolean(
+      String(u.status || '').toLowerCase() === 'on_hold' ||
+      u.is_cts ||
+      u.cts_origin_site ||
+      u.cts_repair_id ||
+      u.cts_imported_at ||
+      String(u.intake_assignment || '').toUpperCase().includes('CTS')
+    );
+
+    // Exclude outdated non-Fixably legacy parts prior to September 2026 (while preserving 100% of Fixably DC stock & CTS units of any site-received age)
     const recvDate = (u.received_at || u.created_at || u.intake_date || '').substring(0, 10);
-    if (!isFixablyAuthoritative && recvDate && recvDate < '2026-09-01') return false;
+    if (!isFixablyAuthoritative && !isCtsUnit && recvDate && recvDate < '2026-09-01') return false;
 
     // Exclude virtual / PO items that belong strictly to PO history tracking, not active physical warehouse inventory
-    if (!isFixablyAuthoritative && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
+    if (!isFixablyAuthoritative && !isCtsUnit && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
 
     return true;
   });

@@ -78,14 +78,22 @@ export function useInventory({
         baseUnits = parsed;
       }
 
-      // Filter out deleted serials and pre-September DC stock units (delivered to sites prior to September)
+      // Filter out deleted serials and pre-September legacy DC stock units (always preserving CTS / On Hold units of any site-received age)
       const filtered = baseUnits.filter(u => {
         const s = String(u.serial_number || '').trim().toUpperCase();
         if (s && deletedSerialsSet.has(s)) return false;
         const isDc = u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC' || (!u.current_site_id && !u.site_code);
+        const isCtsUnit = Boolean(
+          String(u.status || '').toLowerCase() === 'on_hold' ||
+          u.is_cts ||
+          u.cts_origin_site ||
+          u.cts_repair_id ||
+          u.cts_imported_at ||
+          String(u.intake_assignment || '').toUpperCase().includes('CTS')
+        );
         const recvDate = (u.received_at || '').substring(0, 10);
-        if (isDc && recvDate && recvDate < '2026-09-01') return false;
-        if (isDc && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
+        if (isDc && !isCtsUnit && recvDate && recvDate < '2026-09-01') return false;
+        if (isDc && !isCtsUnit && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
         return true;
       });
 
@@ -128,9 +136,17 @@ export function useInventory({
         const s = String(u.serial_number || '').trim().toUpperCase();
         if (s && deletedSerialsSet.has(s)) return false;
         const isDc = u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC' || (!u.current_site_id && !u.site_code);
+        const isCtsUnit = Boolean(
+          String(u.status || '').toLowerCase() === 'on_hold' ||
+          u.is_cts ||
+          u.cts_origin_site ||
+          u.cts_repair_id ||
+          u.cts_imported_at ||
+          String(u.intake_assignment || '').toUpperCase().includes('CTS')
+        );
         const recvDate = (u.received_at || '').substring(0, 10);
-        if (isDc && recvDate && recvDate < '2026-09-01') return false;
-        if (isDc && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
+        if (isDc && !isCtsUnit && recvDate && recvDate < '2026-09-01') return false;
+        if (isDc && !isCtsUnit && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
         return true;
       });
 
@@ -1682,9 +1698,14 @@ export function useInventory({
 
       let effectiveReceivedAt = nowIso;
       if (cleanCtsReceivedDate) {
-        const parsedCtsDate = new Date(cleanCtsReceivedDate.includes('T') ? cleanCtsReceivedDate : `${cleanCtsReceivedDate}T00:00:00`);
-        if (!Number.isNaN(parsedCtsDate.getTime())) {
-          effectiveReceivedAt = parsedCtsDate.toISOString();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cleanCtsReceivedDate)) {
+          // Anchor literal calendar date at UTC noon so it never shifts -1 day across UTC+8 / UTC-X timezones
+          effectiveReceivedAt = `${cleanCtsReceivedDate}T12:00:00.000Z`;
+        } else {
+          const parsedCtsDate = new Date(cleanCtsReceivedDate);
+          if (!Number.isNaN(parsedCtsDate.getTime())) {
+            effectiveReceivedAt = parsedCtsDate.toISOString();
+          }
         }
       }
 
@@ -1901,9 +1922,14 @@ export function useInventory({
 
       let effectiveReceivedAt = existing?.received_at || nowIso;
       if (cleanCtsReceivedDate) {
-        const parsedCtsDate = new Date(cleanCtsReceivedDate.includes('T') ? cleanCtsReceivedDate : `${cleanCtsReceivedDate}T00:00:00`);
-        if (!Number.isNaN(parsedCtsDate.getTime())) {
-          effectiveReceivedAt = parsedCtsDate.toISOString();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cleanCtsReceivedDate)) {
+          // Anchor literal calendar date at UTC noon so it never shifts -1 day across UTC+8 / UTC-X timezones
+          effectiveReceivedAt = `${cleanCtsReceivedDate}T12:00:00.000Z`;
+        } else {
+          const parsedCtsDate = new Date(cleanCtsReceivedDate);
+          if (!Number.isNaN(parsedCtsDate.getTime())) {
+            effectiveReceivedAt = parsedCtsDate.toISOString();
+          }
         }
       }
 

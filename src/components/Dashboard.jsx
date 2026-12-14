@@ -1415,9 +1415,27 @@ export default function Dashboard() {
           }}
           title="Click to view all iPhone Top Parts"
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <span className="kpi-title">Total Parts Used</span>
-            <div style={{ padding: '8px', background: '#dcfce7', borderRadius: '8px', color: '#10b981' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span className="kpi-title">Total Parts Used</span>
+              <span
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  background: '#ecfdf5',
+                  color: '#047857',
+                  border: '1px solid #a7f3d0',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                iPhone Only
+              </span>
+            </div>
+            <div style={{ padding: '8px', background: '#dcfce7', borderRadius: '8px', color: '#10b981', flexShrink: 0 }}>
               <TrendingUp size={20} />
             </div>
           </div>

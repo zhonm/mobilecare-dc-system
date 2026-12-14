@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T08:09:36.561Z",
+  "generatedAt": "2026-12-14T08:10:58.793Z",
   "stats": {
     "sourceFile": "parts_12_12_26 04_30 PM_data.csv",
     "totalCsvRows": 422791,
@@ -8,7 +8,7 @@
     "excludedObsoleteRows": 11093,
     "excludedServiceIntangibleRows": 4758,
     "keptDevicesCount": 136,
-    "importedUniquePartsCount": 6491,
+    "importedUniquePartsCount": 6497,
     "familyUniquePartCounts": {
       "iphone": 5139,
       "ipad": 1259,
@@ -4353,6 +4353,26 @@
       "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
     },
     {
+      "id": "part-661-17058",
+      "part_number": "661-17058",
+      "description": "Logic Board , M1, 8-core, 8GB, 512GB",
+      "iphone_model": "MacBook Pro (13-inch, M1, 2020)",
+      "compatible_models": [
+        "MacBook Pro (13-inch, M1, 2020)"
+      ],
+      "category_id": "cat-other",
+      "part_type": "Module",
+      "component_group": "5",
+      "serialized_module": true,
+      "substitute_part": null,
+      "secondary_part": null,
+      "stocking_price": 879,
+      "exchange_price": 527,
+      "is_gsx_current": true,
+      "is_active": true,
+      "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
+    },
+    {
       "id": "part-661-17173",
       "part_number": "661-17173",
       "description": "AirPods Pro 1st gen Wireless Charging Case, Set",
@@ -5553,6 +5573,27 @@
       "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
     },
     {
+      "id": "part-661-17548",
+      "part_number": "661-17548",
+      "description": "Display Assembly, Space Gray, MBP (13-in, 2020)",
+      "iphone_model": "MacBook Pro (13-inch, M1, 2020)",
+      "compatible_models": [
+        "MacBook Pro (13-inch, M1, 2020)",
+        "MacBook Pro (13-inch, M2, 2022)"
+      ],
+      "category_id": "cat-display",
+      "part_type": "Module",
+      "component_group": "2",
+      "serialized_module": true,
+      "substitute_part": null,
+      "secondary_part": null,
+      "stocking_price": 527,
+      "exchange_price": 439,
+      "is_gsx_current": true,
+      "is_active": true,
+      "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
+    },
+    {
       "id": "part-661-17555",
       "part_number": "661-17555",
       "description": "Power Adapter, USB-C, 20W",
@@ -5763,6 +5804,27 @@
       "secondary_part": null,
       "stocking_price": 199,
       "exchange_price": 151,
+      "is_gsx_current": true,
+      "is_active": true,
+      "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
+    },
+    {
+      "id": "part-661-18346",
+      "part_number": "661-18346",
+      "description": "Touch ID, MBP (13-in, 2020)",
+      "iphone_model": "MacBook Pro (13-inch, M1, 2020)",
+      "compatible_models": [
+        "MacBook Pro (13-inch, M1, 2020)",
+        "MacBook Pro (13-inch, M2, 2022)"
+      ],
+      "category_id": "cat-other",
+      "part_type": "Module",
+      "component_group": "5",
+      "serialized_module": false,
+      "substitute_part": null,
+      "secondary_part": null,
+      "stocking_price": 87,
+      "exchange_price": 61,
       "is_gsx_current": true,
       "is_active": true,
       "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
@@ -8298,6 +8360,26 @@
       "secondary_part": null,
       "stocking_price": 1585,
       "exchange_price": 579,
+      "is_gsx_current": true,
+      "is_active": true,
+      "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
+    },
+    {
+      "id": "part-661-26143",
+      "part_number": "661-26143",
+      "description": "Touch ID, MBA (M2, 2022)",
+      "iphone_model": "MacBook Air (M2, 2022)",
+      "compatible_models": [
+        "MacBook Air (M2, 2022)"
+      ],
+      "category_id": "cat-other",
+      "part_type": "Module",
+      "component_group": "5",
+      "serialized_module": false,
+      "substitute_part": null,
+      "secondary_part": null,
+      "stocking_price": 87,
+      "exchange_price": 61,
       "is_gsx_current": true,
       "is_active": true,
       "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
@@ -82241,6 +82323,27 @@
       "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
     },
     {
+      "id": "part-T661-27530",
+      "part_number": "T661-27530",
+      "description": "Space Gray, Top Case, ISO, Italian, MBP (13-in, M2, 2022)",
+      "iphone_model": "MacBook Pro (13-inch, M1, 2020)",
+      "compatible_models": [
+        "MacBook Pro (13-inch, M1, 2020)",
+        "MacBook Pro (13-inch, M2, 2022)"
+      ],
+      "category_id": "cat-other",
+      "part_type": "Module",
+      "component_group": "4",
+      "serialized_module": true,
+      "substitute_part": null,
+      "secondary_part": null,
+      "stocking_price": 527,
+      "exchange_price": 439,
+      "is_gsx_current": true,
+      "is_active": true,
+      "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
+    },
+    {
       "id": "part-ta661-35490",
       "part_number": "TA661-35490",
       "description": "Black, iPhone 15 Plus, 128GB, ROW, CI/AR, Taiwan",
@@ -128184,6 +128287,26 @@
       "secondary_part": null,
       "stocking_price": 1567,
       "exchange_price": 693,
+      "is_gsx_current": true,
+      "is_active": true,
+      "gsx_source": "parts_12_12_26 04_30 PM_data.csv"
+    },
+    {
+      "id": "part-ZP661-50607",
+      "part_number": "ZP661-50607",
+      "description": "Apple Watch Series 11, GPS, ROW, 46mm, Aluminum, Silver, CI/AR, VN",
+      "iphone_model": "Watch Series 11 (GPS) Aluminum 46MM",
+      "compatible_models": [
+        "Watch Series 11 (GPS) Aluminum 46MM"
+      ],
+      "category_id": "cat-other",
+      "part_type": "Module",
+      "component_group": "W",
+      "serialized_module": true,
+      "substitute_part": null,
+      "secondary_part": null,
+      "stocking_price": 352,
+      "exchange_price": 278,
       "is_gsx_current": true,
       "is_active": true,
       "gsx_source": "parts_12_12_26 04_30 PM_data.csv"

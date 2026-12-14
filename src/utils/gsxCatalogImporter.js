@@ -337,7 +337,7 @@ export function importGsxCatalogFromCsv(csvText, options = {}) {
   };
 }
 
-export const GSX_CATALOG_MIN_EXPECTED_PARTS = 6491;
+export const GSX_CATALOG_MIN_EXPECTED_PARTS = 6497;
 export const FULL_MERGED_CATALOG_MIN_PARTS = 6500;
 
 let _cachedGsxSeedParts = null;

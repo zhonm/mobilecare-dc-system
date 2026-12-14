@@ -3964,9 +3964,17 @@ export function useCloudSync({
             if (Array.isArray(rec.items)) {
               rec.items.forEach(u => {
                 const s = String(u.serial_number || '').trim().toUpperCase();
-                // Exclude outdated pre-September entries (delivered to sites prior to September period)
+                // Exclude outdated pre-September legacy entries (always preserving CTS / On Hold units of any site-received age)
+                const isCtsUnit = Boolean(
+                  String(u.status || '').toLowerCase() === 'on_hold' ||
+                  u.is_cts ||
+                  u.cts_origin_site ||
+                  u.cts_repair_id ||
+                  u.cts_imported_at ||
+                  String(u.intake_assignment || '').toUpperCase().includes('CTS')
+                );
                 const recvDate = (u.received_at || rec.intake_date || '').substring(0, 10);
-                if (recvDate && recvDate < '2026-09-01') return;
+                if (!isCtsUnit && recvDate && recvDate < '2026-09-01') return;
                 if (s && !deletedSerialsSet.has(s)) {
                   if (map.has(s)) {
                     const existing = map.get(s);
@@ -4118,9 +4126,17 @@ export function useCloudSync({
           const mergedRaw = Array.from(map.values())
             .filter(u => {
               const isDc = u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC' || (!u.current_site_id && !u.site_code);
+              const isCtsUnit = Boolean(
+                String(u.status || '').toLowerCase() === 'on_hold' ||
+                u.is_cts ||
+                u.cts_origin_site ||
+                u.cts_repair_id ||
+                u.cts_imported_at ||
+                String(u.intake_assignment || '').toUpperCase().includes('CTS')
+              );
               const recvDate = (u.received_at || '').substring(0, 10);
-              if (isDc && recvDate && recvDate < '2026-09-01') return false;
-              if (isDc && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
+              if (isDc && !isCtsUnit && recvDate && recvDate < '2026-09-01') return false;
+              if (isDc && !isCtsUnit && (u.is_generated || String(u.id || '').startsWith('unit-mdc') || (recvDate === '2026-09-01' && u.po_number))) return false;
               return true;
             })
             .sort((a, b) => {
