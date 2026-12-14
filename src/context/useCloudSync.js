@@ -1148,7 +1148,7 @@ export function useCloudSync({
 
           const fetchChangedLightweightDocs = () => fetchChangedDocSet(LIGHTWEIGHT_SYSTEM_DOC_IDS);
 
-          const [resSystem, resHeavyHeaders, resStockHeader, resShipments] = await Promise.all([
+          const [resSystem, resHeavyHeaders, resStockHeader, resShipments, resIntakeBatches] = await Promise.all([
             fetchChangedLightweightDocs(),
             // Bandwidth Egress Defense: Check updated_at timestamps first for multi-megabyte JSON trees
             supabase.from('saved_records')
@@ -1156,11 +1156,20 @@ export function useCloudSync({
               .in('id', HEAVY_DOC_IDS),
             Promise.resolve({ data: null }),
             // Self-healing: load recent active operational shipment documents (<60 days) incrementally
-            fetchIncrementalShipments()
+            fetchIncrementalShipments(),
+            // Historical Parts Saved History batches stored as individual intake_batch docs in saved_records
+            supabase.from('saved_records')
+              .select('*')
+              .eq('record_type', 'intake_batch')
+              .eq('is_deleted', false)
+              .not('id', 'ilike', 'test-probe-%')
+              .order('updated_at', { ascending: false })
+              .limit(200)
           ]);
           const systemRows = resSystem.data || [];
           const heavyHeaders = resHeavyHeaders?.data || [];
           const shipmentRows = resShipments?.data || [];
+          const intakeBatchRows = resIntakeBatches?.data || [];
 
 
           // Fetch all conditional heavy documents in parallel rather than sequentially
@@ -1666,17 +1675,17 @@ export function useCloudSync({
             })()
           ]);
 
-          return { data: [...systemRows, ...shipmentRows] };
+          return { data: [...systemRows, ...shipmentRows, ...intakeBatchRows] };
         })() : Promise.resolve({ data: null }),
-        // DC Intakes: PMG branch users do not manage Central DC intakes; Central DC pulls active rolling window (<60 days)
+        // DC Intakes: PMG branch users do not manage Central DC intakes; Central DC loads all historical saved intake batches
         shouldFetch('dc_intake_records') ? (
           isSiteRestrictedPmg
             ? Promise.resolve({ data: [] })
             : supabase.from('dc_intake_records')
                 .select('*')
-                .or(`intake_date.gte.${archiveCutoffIsoDate},created_at.gte.${archiveCutoffIsoTimestamp}`)
-                .order('created_at', { ascending: false })
-                .limit(60)
+                .eq('is_deleted', false)
+                .order('intake_date', { ascending: false })
+                .limit(500)
         ) : Promise.resolve({ data: null }),
         // In-Stock Inventory Units: PMG branch users have network-wide ASP branch visibility (Central DC excluded by RLS & UI)
         shouldFetch('inventory_units') ? (
@@ -3036,7 +3045,7 @@ export function useCloudSync({
 
         // 3. Individual batch documents in saved_records
         (dbSavedRecords || []).forEach(r => {
-          if (r.id && (r.id.startsWith('INTAKE-') || r.id.startsWith('saved-batch-') || r.id.startsWith('MDC') || r.record_type === 'intake_batch')) {
+          if (r.id && !String(r.id).toLowerCase().startsWith('test-probe-') && (r.id.startsWith('INTAKE-') || r.id.startsWith('saved-batch-') || r.id.startsWith('MDC') || r.record_type === 'intake_batch')) {
             const cleanId = String(r.id).trim().toUpperCase();
             if (!deletedIntakeIdsSet.has(cleanId)) {
               const snap = r.snapshot_data || {};

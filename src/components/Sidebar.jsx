@@ -156,24 +156,17 @@ export default function Sidebar() {
     { id: 'shipments', label: 'Outbound Shipments', icon: Truck, section: 'Operations & Logistics' },
     {
       id: 'parts-group',
-      label: 'Parts Requests & Stock',
+      label: 'Parts Request & Stock',
       icon: Inbox,
       badge: pendingRequestsCount,
       section: 'Operations & Logistics',
       isDropdown: true,
       children: [
         {
-          id: 'request-parts',
-          subTab: 'requests_table',
-          label: 'Parts Requests',
-          icon: Inbox,
-          badge: pendingRequestsCount
-        },
-        {
-          id: 'request-parts',
-          subTab: 'stock_on_hand',
-          label: 'Branch Stock',
-          icon: Package
+          id: 'multi-site',
+          subTab: 'multi_site',
+          label: 'Multi-Site Dashboard',
+          icon: Building2
         },
         {
           id: 'all-stocks',
@@ -182,16 +175,23 @@ export default function Sidebar() {
           icon: Globe
         },
         {
-          id: 'multi-site',
-          subTab: 'multi_site',
-          label: 'Multi-Site Dashboard',
-          icon: Building2
-        },
-        {
           id: 'request-parts',
           subTab: 'usage_history',
           label: 'Used Parts History',
           icon: History
+        },
+        {
+          id: 'request-parts',
+          subTab: 'stock_on_hand',
+          label: 'Branch Stock',
+          icon: Package
+        },
+        {
+          id: 'request-parts',
+          subTab: 'requests_table',
+          label: 'Parts Requests',
+          icon: Inbox,
+          badge: pendingRequestsCount
         }
       ]
     },

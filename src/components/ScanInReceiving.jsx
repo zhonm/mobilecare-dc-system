@@ -1742,12 +1742,21 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
       groups.get(batchKey).units.push(u);
     });
     return Array.from(groups.values())
-      .map(g => ({
-        ...g,
-        declaredValuePhp: calculateDeclaredValuePHP(g.units, parts),
-        importedAt: g.units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || null
-      }))
-      .sort((a, b) => a.origin.localeCompare(b.origin) || b.dateKey.localeCompare(a.dateKey));
+      .map(g => {
+        const timestamps = g.units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort();
+        return {
+          ...g,
+          declaredValuePhp: calculateDeclaredValuePHP(g.units, parts),
+          importedAt: timestamps[0] || null,
+          latestImportedAt: timestamps[timestamps.length - 1] || null
+        };
+      })
+      .sort((a, b) => {
+        const timeB = b.latestImportedAt ? new Date(b.latestImportedAt).getTime() : 0;
+        const timeA = a.latestImportedAt ? new Date(a.latestImportedAt).getTime() : 0;
+        if (timeB !== timeA) return timeB - timeA;
+        return b.dateKey.localeCompare(a.dateKey) || a.origin.localeCompare(b.origin);
+      });
   }, [parts]);
 
   const onHoldCtsByOrigin = useMemo(() => buildOnHoldShipmentGroups(onHoldCtsUnits), [buildOnHoldShipmentGroups, onHoldCtsUnits]);
