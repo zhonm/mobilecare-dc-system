@@ -23,7 +23,8 @@ import {
   reconcileShipmentsAndDrafts,
   resolveSite,
   saveInventoryToLocalStorage,
-  readInventoryFromLocalStorage
+  readInventoryFromLocalStorage,
+  isProtectedCtsUnit
 } from '../utils/appContextHelpers';
 import {
   INITIAL_USERS,
@@ -1134,7 +1135,8 @@ export function useCloudSync({
             'master_kgb_upload_history_registry',
             'master_dashboard_kgb_intelligence',
             'cleared_sites_registry',
-            'master_fixably_inventory_snapshot'
+            'master_fixably_inventory_snapshot',
+            'master_cts_stock_registry'
           ];
           const HEAVY_DOC_IDS = [
             LIVE_MASTER_RECORD_ID,
@@ -3475,6 +3477,11 @@ export function useCloudSync({
           }
 
           const map = new Map();
+          const getSyncMapKey = (unitObj, explicitSerial) => {
+            const s = String(explicitSerial ?? unitObj?.serial_number ?? '').trim().toUpperCase();
+            if (s && s !== 'N/A') return s;
+            return unitObj?.id ? `ID:${unitObj.id}` : s;
+          };
 
           const allAvailableParts = [
             ...(dbParts || []),
@@ -3515,7 +3522,8 @@ export function useCloudSync({
               return true;
             }).forEach(dbU => {
               const cleanSerial = String(dbU.serial_number || '').trim().toUpperCase();
-              if (cleanSerial) {
+              const dbMapKey = getSyncMapKey(dbU, cleanSerial);
+              if (cleanSerial && dbMapKey) {
                 let meta = null;
                 if (dbU.notes && typeof dbU.notes === 'string' && dbU.notes.includes('__META__:')) {
                   try {
@@ -3524,7 +3532,31 @@ export function useCloudSync({
                   } catch (e) {}
                 }
 
-                const rawRecvInfo = receivedShipmentsMap.get(cleanSerial);
+                const dbNotesPrefix = dbU.notes && typeof dbU.notes === 'string' && dbU.notes.includes('__META__:')
+                  ? dbU.notes.split('__META__:')[0]
+                  : (dbU.notes || '');
+                const rawAssignSource = String(dbU.intake_assignment || meta?.intake_assignment || dbNotesPrefix || '').toUpperCase();
+                const assign = /\bCTS\b/.test(rawAssignSource) || rawAssignSource.includes('CONVERT TO STOCK')
+                  ? 'CTS - Convert to Stock'
+                  : rawAssignSource.includes('TRANSFER PARTS') || rawAssignSource === 'TRANSFER'
+                  ? 'Transfer Parts'
+                  : rawAssignSource.includes('SVNR')
+                  ? 'SVNR - Service Non-Repair'
+                  : rawAssignSource.includes('CRBR')
+                  ? 'DC - CRBR'
+                  : 'MDC - Forecasting';
+
+                const isDbCtsUnit = Boolean(
+                  assign === 'CTS - Convert to Stock' ||
+                  dbU.status === 'on_hold' ||
+                  meta?.lifecycle_status === 'on_hold' ||
+                  meta?.cts_origin_site ||
+                  meta?.cts_repair_id ||
+                  meta?.cts_co_number ||
+                  meta?.cts_ar_number
+                );
+
+                const rawRecvInfo = isDbCtsUnit ? null : receivedShipmentsMap.get(cleanSerial);
                 const dbUReceiveMs = Math.max(
                   dbU.received_at ? new Date(dbU.received_at).getTime() : 0,
                   dbU.updated_at ? new Date(dbU.updated_at).getTime() : 0
@@ -3543,42 +3575,33 @@ export function useCloudSync({
                   dbU.sites?.is_dc ||
                   dbU.sites?.code === 'DC-MDC' ||
                   dbU.sites?.code === 'DC';
-                const isNewlyReceivedAtDcAfterShipment = (dbU.status === 'in_stock' || meta?.lifecycle_status === 'in_stock') &&
+                const isNewlyReceivedAtDcAfterShipment = (dbU.status === 'in_stock' || dbU.status === 'on_hold' || meta?.lifecycle_status === 'in_stock' || meta?.lifecycle_status === 'on_hold') &&
                   isDbAtDc &&
                   dbUReceiveMs > 0;
 
-                const recvInfo = (rawRecvInfo && !(isNewlyReceivedAtDcAfterShipment && recvEventMs > 0 && dbUReceiveMs > recvEventMs))
+                const recvInfo = (!isDbCtsUnit && rawRecvInfo && !(isNewlyReceivedAtDcAfterShipment && recvEventMs > 0 && dbUReceiveMs > recvEventMs))
                   ? rawRecvInfo
                   : null;
-                const isPackedOrShipped = !recvInfo &&
+                const isPackedOrShipped = !isDbCtsUnit && !recvInfo &&
                   shippedOrPackedSerials.has(cleanSerial) &&
                   !(isNewlyReceivedAtDcAfterShipment && packedEventMs > 0 && dbUReceiveMs > packedEventMs);
 
                 const isDbLifecycle = dbU.status === 'used' || dbU.status === 'outtake' || dbU.status === 'transferred' || Boolean(dbU.used_at);
                 const targetStatus = isDbLifecycle
                   ? dbU.status
-                  : (recvInfo
-                      ? 'in_stock'
-                      : (isPackedOrShipped
-                          ? (dbU.status === 'shipped' ? 'shipped' : 'packed')
-                          : (dbU.status || 'in_stock')));
+                  : (isDbCtsUnit
+                      ? (dbU.status || 'on_hold')
+                      : (recvInfo
+                          ? 'in_stock'
+                          : (isPackedOrShipped
+                              ? (dbU.status === 'shipped' ? 'shipped' : 'packed')
+                              : (dbU.status || 'in_stock'))));
 
                 const effectiveStatus = (meta?.lifecycle_status)
                   ? meta.lifecycle_status
                   : targetStatus;
 
-                const rawAssignSource = String(dbU.intake_assignment || meta?.intake_assignment || dbU.notes || '').toUpperCase();
-                const assign = /\bCTS\b/.test(rawAssignSource) || rawAssignSource.includes('CONVERT TO STOCK')
-                  ? 'CTS - Convert to Stock'
-                  : rawAssignSource.includes('TRANSFER PARTS') || rawAssignSource === 'TRANSFER'
-                  ? 'Transfer Parts'
-                  : rawAssignSource.includes('SVNR')
-                  ? 'SVNR - Service Non-Repair'
-                  : rawAssignSource.includes('CRBR')
-                  ? 'DC - CRBR'
-                  : 'MDC - Forecasting';
-
-                const targetSiteId = recvInfo ? recvInfo.site_id : (dbU.current_site_id || 'site-dc');
+                const targetSiteId = isDbCtsUnit ? (dbU.current_site_id || 'site-dc') : (recvInfo ? recvInfo.site_id : (dbU.current_site_id || 'site-dc'));
                 const siteJoined = sitesLookupMap.get(targetSiteId) || dbU.sites || null;
                 const partJoined = dbU.parts || null;
                 const rawPn = meta?.part_number || dbU.part_number || partJoined?.part_number;
@@ -3590,7 +3613,7 @@ export function useCloudSync({
                   ? dbU.notes.split(' | __META__:')[0]
                   : dbU.notes;
 
-                map.set(cleanSerial, {
+                map.set(dbMapKey, {
                   id: dbU.id || `unit-${cleanSerial}`,
                   part_id: hasMetaPartOverride ? (partObj?.id || `part-${effectivePn}`) : (partJoined?.id || partObj?.id || dbU.part_id),
                   part_number: hasMetaPartOverride ? effectivePn : (partJoined?.part_number || effectivePn),
@@ -3600,6 +3623,8 @@ export function useCloudSync({
                   stocking_price: partJoined?.stocking_price || partObj?.stocking_price || dbU.stocking_price || 99,
                   serial_number: cleanSerial,
                   intake_assignment: assign,
+                  is_cts: isDbCtsUnit,
+                  ...(isDbCtsUnit ? { is_fixably_synced: false, source: 'cts_stock' } : {}),
                   notes: rawNotesWithoutMeta && !/\bCTS\b/i.test(rawNotesWithoutMeta) && !rawNotesWithoutMeta.toUpperCase().includes('CONVERT TO STOCK') && !rawNotesWithoutMeta.includes('CRBR') && !rawNotesWithoutMeta.includes('SVNR') && !rawNotesWithoutMeta.includes('Forecasting') && !rawNotesWithoutMeta.toUpperCase().includes('TRANSFER PARTS') ? `${assign} | ${rawNotesWithoutMeta}` : (rawNotesWithoutMeta || assign),
                   cts_model: meta?.cts_model || dbU.cts_model || null,
                   cts_repair_id: meta?.cts_repair_id || dbU.cts_repair_id || null,
@@ -3631,8 +3656,8 @@ export function useCloudSync({
                   allocated_by: dbU.allocated_by || null,
                   allocated_site_id: dbU.allocated_site_id || null,
                   is_deleted: false,
-                  created_at: dbU.created_at || meta?.cts_imported_at || null,
-                  cts_imported_at: meta?.cts_imported_at || dbU.created_at || null,
+                  created_at: dbU.created_at || (isDbCtsUnit ? meta?.cts_imported_at : null) || null,
+                  cts_imported_at: isDbCtsUnit ? (meta?.cts_imported_at || dbU.created_at || null) : null,
                   updated_at: dbU.updated_at || new Date().toISOString()
                 });
               }
@@ -3647,11 +3672,23 @@ export function useCloudSync({
             if (!doc?.snapshot_data?.units || !Array.isArray(doc.snapshot_data.units)) return;
             doc.snapshot_data.units.forEach(u => {
               const s = String(u.serial_number || '').trim().toUpperCase();
-              if (s && !deletedSerialsSet.has(s)) {
-                if (!map.has(s)) {
-                  map.set(s, u);
+              const mapKey = getSyncMapKey(u, s);
+              if (s && mapKey && !deletedSerialsSet.has(s)) {
+                if (!map.has(mapKey)) {
+                  map.set(mapKey, u);
                 } else {
-                  const existing = map.get(s);
+                  const existing = map.get(mapKey);
+
+                  // Protected CTS units must NEVER be overwritten by any non-CTS snapshot record
+                  // (e.g. master_branch_inventory_registry or Fixably Inventory Value syncs).
+                  if (isProtectedCtsUnit(existing) && !isProtectedCtsUnit(u)) {
+                    return;
+                  }
+                  // Conversely, a protected CTS unit in a snapshot takes precedence over a Fixably branch record
+                  if (!isProtectedCtsUnit(existing) && isProtectedCtsUnit(u)) {
+                    map.set(mapKey, { ...u, is_cts: true, is_fixably_synced: false, source: 'cts_stock' });
+                    return;
+                  }
 
                   // Compare timestamps: if existing (from authoritative inventory_units table) has newer or equal updated_at, its assignment takes precedence
                   const existingTime = Math.max(
@@ -3686,7 +3723,7 @@ export function useCloudSync({
                           ? existing?.status || u.status || 'in_stock'
                           : u.status || existing?.status || 'in_stock';
 
-                  map.set(s, {
+                  map.set(mapKey, {
                     ...u,
                     ...existing,
                     status: resolvedStatus,
@@ -3718,6 +3755,51 @@ export function useCloudSync({
 
           overlaySnapshotDoc(liveMasterInvDoc);
           overlaySnapshotDoc(branchMasterInvDoc);
+
+          // Authoritative Independent CTS Stock Registry (completely decoupled from Inventory Value imports)
+          const ctsRegistryDoc = dbSavedRecords?.find(r => r.id === 'master_cts_stock_registry');
+          let permanentCtsUnits = Array.isArray(ctsRegistryDoc?.snapshot_data?.units)
+            ? ctsRegistryDoc.snapshot_data.units.filter(isProtectedCtsUnit)
+            : [];
+          try {
+            try { localStorage.removeItem('mdc_cts_stock_registry'); } catch (e) {}
+            const rawLocalCts = localStorage.getItem('mdc_cts_stock_registry_v2');
+            if (rawLocalCts) {
+              const parsedLocalCts = JSON.parse(rawLocalCts);
+              if (Array.isArray(parsedLocalCts) && parsedLocalCts.length > 0) {
+                const ctsUnion = new Map();
+                permanentCtsUnits.forEach(u => {
+                  const k = getSyncMapKey(u);
+                  if (k) ctsUnion.set(k, u);
+                });
+                parsedLocalCts.filter(isProtectedCtsUnit).forEach(u => {
+                  const k = getSyncMapKey(u);
+                  if (k && !ctsUnion.has(k)) ctsUnion.set(k, u);
+                });
+                permanentCtsUnits = Array.from(ctsUnion.values());
+              }
+            }
+          } catch (e) {}
+          permanentCtsUnits.forEach(ctsU => {
+            if (!ctsU || ctsU.is_deleted || ctsU.status === 'deleted') return;
+            const s = String(ctsU.serial_number || '').trim().toUpperCase();
+            if (s && s !== 'N/A' && deletedSerialsSet.has(s)) return;
+            const k = getSyncMapKey(ctsU, s);
+            if (!k) return;
+            const existing = map.get(k);
+            // Only skip if existing is already a newer protected CTS unit (e.g. just confirmed in_stock)
+            if (existing && isProtectedCtsUnit(existing)) {
+              const exMs = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+              const regMs = ctsU.updated_at ? new Date(ctsU.updated_at).getTime() : 0;
+              if (exMs > regMs) return;
+            }
+            map.set(k, {
+              ...ctsU,
+              is_cts: true,
+              is_fixably_synced: false,
+              source: 'cts_stock'
+            });
+          });
 
           // Overlay Fixably Master Inventory Snapshot for Retail Branches
           const fixablyDoc = dbSavedRecords?.find(r => r.id === 'master_fixably_inventory_snapshot');
@@ -3798,6 +3880,11 @@ export function useCloudSync({
                   : `${rawSiteCode} Stock`;
 
                 const existing = map.get(s);
+                // CTS stock does not depend on or merge with Fixably Inventory Value data:
+                // never overwrite or alter any protected CTS unit during Fixably snapshot overlay.
+                if (existing && isProtectedCtsUnit(existing)) {
+                  return;
+                }
                 const existingMs = existing
                   ? Math.max(
                       existing.updated_at ? new Date(existing.updated_at).getTime() : 0,
@@ -3845,9 +3932,11 @@ export function useCloudSync({
             });
 
             // If Fixably Snapshot includes DC stock, prune stale previously-synced Fixably DC in_stock units absent from the latest snapshot
+            // (NEVER remove protected CTS units — CTS stock is independent of Inventory Value files)
             if (hasFixablyDcInSnapshot) {
               for (const [sn, unitVal] of map.entries()) {
                 if (activeFixablySerials.has(sn)) continue;
+                if (isProtectedCtsUnit(unitVal)) continue;
                 const uCode = String(unitVal?.site_code || '').toUpperCase();
                 const uSiteId = String(unitVal?.current_site_id || '').toLowerCase();
                 const isUnitAtDc = uCode === 'DC-MDC' || uCode === 'DC' || uSiteId === 'site-dc' || (dcSiteJoinedGlobal?.id && unitVal?.current_site_id === dcSiteJoinedGlobal.id);
@@ -4072,15 +4161,19 @@ export function useCloudSync({
 
           allLocalSources.forEach(u => {
             const s = String(u.serial_number || '').trim().toUpperCase();
-            if (s && !deletedSerialsSet.has(s) && !u.is_deleted && u.status !== 'deleted') {
-              if (!map.has(s)) {
+            const localKey = getSyncMapKey(u, s);
+            if (s && localKey && !deletedSerialsSet.has(s) && !u.is_deleted && u.status !== 'deleted') {
+              if (!map.has(localKey)) {
                 // Unit exists in local state but not yet returned by cloud query: preserve optimistic addition / imported dataset
-                map.set(s, u);
+                map.set(localKey, u);
               } else if (u.isSessionDraft) {
-                const cloudUnit = map.get(s);
-                map.set(s, { ...cloudUnit, ...u });
+                const cloudUnit = map.get(localKey);
+                map.set(localKey, { ...cloudUnit, ...u });
               } else {
-                const cloudUnit = map.get(s);
+                const cloudUnit = map.get(localKey);
+                if (isProtectedCtsUnit(cloudUnit) && !isProtectedCtsUnit(u)) {
+                  return;
+                }
                 const localTime = Math.max(
                   u.updated_at ? new Date(u.updated_at).getTime() : 0,
                   u.received_at ? new Date(u.received_at).getTime() : 0
@@ -4093,11 +4186,11 @@ export function useCloudSync({
                 const isLocalLifecycle = u.status === 'used' || u.status === 'outtake' || u.status === 'transferred' || Boolean(u.used_at);
                 const isCloudStaleInStock = cloudUnit.status === 'in_stock' && !cloudUnit.used_at && !cloudUnit.outtake_at && !cloudUnit.transferred_at;
 
-                if (localTime > cloudTime || (isLocalLifecycle && isCloudStaleInStock)) {
+                if (localTime > cloudTime || (isLocalLifecycle && isCloudStaleInStock) || (isProtectedCtsUnit(u) && !isProtectedCtsUnit(cloudUnit))) {
                   const isLocalNewerDcInStock = u.status === 'in_stock' && localTime > cloudTime &&
                     (u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC');
-                  const isCloudPackedOrShipped = (cloudUnit.status === 'packed' || cloudUnit.status === 'shipped') && !isLocalNewerDcInStock;
-                  map.set(s, {
+                  const isCloudPackedOrShipped = !isProtectedCtsUnit(u) && (cloudUnit.status === 'packed' || cloudUnit.status === 'shipped') && !isLocalNewerDcInStock;
+                  map.set(localKey, {
                     ...cloudUnit,
                     ...u,
                     current_site_id: isCloudPackedOrShipped ? cloudUnit.current_site_id : (u.current_site_id || cloudUnit.current_site_id),

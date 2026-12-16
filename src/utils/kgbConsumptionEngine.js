@@ -14,7 +14,7 @@
 
 import { normalizeSite, normalizeDate } from './siteTransfersReconciler.js';
 import { extractTextContent, parseDelimitedLine } from './fixablyInventoryEngine.js';
-import { saveInventoryToLocalStorage } from './appContextHelpers.js';
+import { saveInventoryToLocalStorage, isProtectedCtsUnit } from './appContextHelpers.js';
 import { scanKgbMasterlistData } from './rawMasterlistScanner.js';
 import dbStorage from './dbStorage.js';
 
@@ -460,6 +460,10 @@ export function matchAndReconcileKgbConsumption({
       const existingSiteCode = String(existingUnit.site_code || '').toUpperCase();
       const isExistingDc = existingSiteCode === 'DC-MDC' || existingSiteCode === 'DC' || existingUnit.current_site_id === 'site-dc';
       const existingRecvDate = String(existingUnit.received_at || existingUnit.lastReceivedDate || '').substring(0, 10);
+      // Protect active CTS stock units from ever being marked used by KGB repair consumption
+      if (isProtectedCtsUnit(existingUnit)) {
+        continue;
+      }
       // Protect Central DC warehouse units that were received/returned on or after an older KGB repair date
       if (isExistingDc && existingRecvDate && dateUsedString && existingRecvDate >= dateUsedString) {
         continue;

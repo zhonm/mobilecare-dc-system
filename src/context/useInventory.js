@@ -15,7 +15,8 @@ import {
   consolidatePurchaseOrdersList,
   consolidateDcIntakeRecordsList,
   saveInventoryToLocalStorage,
-  readInventoryFromLocalStorage
+  readInventoryFromLocalStorage,
+  isProtectedCtsUnit
 } from '../utils/appContextHelpers';
 import { getPartCategory, resolvePartCategoryUUID } from '../utils/categoryFilter';
 import { queuedSavedRecordsUpsert, flushSavedRecordsQueue } from '../utils/savedRecordsQueue';
@@ -690,6 +691,66 @@ export function useInventory({
     fallbackPartId: null
   });
 
+  // Dedicated permanent CTS Stock Registry helpers (completely independent of Fixably Inventory Value syncs)
+  const readLocalCtsRegistry = () => {
+    try {
+      try { localStorage.removeItem('mdc_cts_stock_registry'); } catch (e) {}
+      const raw = localStorage.getItem('mdc_cts_stock_registry_v2');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter(isProtectedCtsUnit) : [];
+    } catch (e) {
+      return [];
+    }
+  };
+
+  const persistCtsRegistry = (unitsList, { immediate = false } = {}) => {
+    try {
+      const ctsOnly = (Array.isArray(unitsList) ? unitsList : [])
+        .filter(u => isProtectedCtsUnit(u) && !u.is_deleted && String(u.status || '').toLowerCase() !== 'deleted')
+        .map(u => ({
+          ...u,
+          is_cts: true,
+          is_fixably_synced: false,
+          source: 'cts_stock'
+        }));
+      try {
+        localStorage.removeItem('mdc_cts_stock_registry');
+        localStorage.setItem('mdc_cts_stock_registry_v2', JSON.stringify(ctsOnly));
+      } catch (e) {}
+      dbStorage.setItem('mdc_cts_stock_registry_v2', ctsOnly);
+      if (supabase) {
+        const nowIso = new Date().toISOString();
+        queuedSavedRecordsUpsert({
+          id: 'master_cts_stock_registry',
+          record_type: 'cts_registry',
+          period_label: 'Master CTS Stock Registry',
+          period_year: new Date().getFullYear(),
+          period_month: new Date().getMonth() + 1,
+          period_week: 1,
+          notes: 'Permanent CTS (Convert to Stock) inventory registry — independent of Inventory Value imports',
+          saved_by_name: currentUser?.fullName || 'Warehouse Staff',
+          snapshot_data: { units: ctsOnly },
+          updated_at: nowIso
+        }, { debounceMs: 500, immediate: Boolean(immediate) });
+      }
+    } catch (e) {
+      console.warn('[useInventory] persistCtsRegistry notice:', e?.message || e);
+    }
+  };
+
+  // Seed or heal permanent CTS registry automatically on boot if CTS stock exists in inventoryUnits
+  useEffect(() => {
+    if (!Array.isArray(inventoryUnits) || inventoryUnits.length === 0) return;
+    const currentCts = inventoryUnits.filter(u => isProtectedCtsUnit(u) && !u.is_deleted && String(u.status || '').toLowerCase() !== 'deleted');
+    if (currentCts.length === 0) return;
+    const existingReg = readLocalCtsRegistry();
+    if (existingReg.length !== currentCts.length) {
+      persistCtsRegistry(inventoryUnits, { immediate: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inventoryUnits?.length]);
+
   const saveUnitsToSupabase = async (units, options = {}) => {
     if (!supabase || !units || units.length === 0) return;
     // Start unmarkDeletedSerials immediately (its localStorage cleanup runs synchronously on first tick, and only hits Supabase if serial was actually deleted)
@@ -711,18 +772,43 @@ export function useInventory({
       // BEFORE running multi-step table queries so a quick page refresh never loses newly scanned parts!
       try {
         let currentInv = [];
+        let idbInv = [];
+        let lsInv = [];
         try {
-          currentInv = readInventoryFromLocalStorage();
+          const rawIdb = await dbStorage.getItem('mdc_inventory');
+          if (Array.isArray(rawIdb) && rawIdb.length > 0) idbInv = rawIdb;
         } catch (e) {}
-        if ((!Array.isArray(currentInv) || currentInv.length === 0) && Array.isArray(inventoryUnits) && inventoryUnits.length > 0) {
-          currentInv = inventoryUnits;
+        try {
+          const rawLs = readInventoryFromLocalStorage();
+          if (Array.isArray(rawLs) && rawLs.length > 0) lsInv = rawLs;
+        } catch (e) {}
+        const memInv = Array.isArray(inventoryUnits) ? inventoryUnits : [];
+        if (idbInv.length >= memInv.length && idbInv.length >= lsInv.length && idbInv.length > 0) {
+          currentInv = idbInv;
+        } else if (memInv.length >= lsInv.length && memInv.length > 0) {
+          currentInv = memInv;
+        } else {
+          currentInv = lsInv;
         }
-        if (!Array.isArray(currentInv) || currentInv.length === 0) {
-          try {
-            const idbInv = await dbStorage.getItem('mdc_inventory');
-            if (Array.isArray(idbInv) && idbInv.length > 0) currentInv = idbInv;
-          } catch (e) {}
-        }
+        // Always union any protected CTS units present in memory, IndexedDB, or localStorage
+        // so a truncated cache tier can never drop CTS stock during an Inventory Value sync.
+        const getPoolKey = (item) => {
+          const s = String(item?.serial_number || '').trim().toUpperCase();
+          if (s && s !== 'N/A') return s;
+          return item?.id ? `ID:${item.id}` : '';
+        };
+        const ctsRegInv = readLocalCtsRegistry();
+        const currentInvKeys = new Set(currentInv.map(getPoolKey).filter(Boolean));
+        [memInv, idbInv, lsInv, ctsRegInv].forEach(sourceArr => {
+          sourceArr.forEach(item => {
+            if (!isProtectedCtsUnit(item)) return;
+            const k = getPoolKey(item);
+            if (k && !currentInvKeys.has(k)) {
+              currentInvKeys.add(k);
+              currentInv = [...currentInv, item];
+            }
+          });
+        });
         const isDcCheck = (item) => {
           const sId = String(item.current_site_id || item.site_id || item.siteId || '').toLowerCase();
           const sCode = String(item.site_code || item.siteCode || '').toUpperCase();
@@ -735,7 +821,7 @@ export function useInventory({
         };
         if (options.replaceExistingBranchStock || options.replaceExistingDcStock) {
           currentInv = (currentInv || []).filter(item => {
-            if (isTerminalUnit(item)) return true;
+            if (isTerminalUnit(item) || isProtectedCtsUnit(item)) return true;
             const unitIsDc = isDcCheck(item);
             if (unitIsDc && options.replaceExistingDcStock) return false;
             if (!unitIsDc && options.replaceExistingBranchStock) return false;
@@ -744,16 +830,21 @@ export function useInventory({
         }
         const mergedMap = new Map();
         currentInv.forEach(u => {
-          const s = String(u.serial_number || '').toUpperCase();
-          if (s) mergedMap.set(s, u);
+          const k = getPoolKey(u);
+          if (k) mergedMap.set(k, u);
         });
         const nowIso = new Date().toISOString();
         units.forEach(u => {
-          const s = String(u.serial_number || '').toUpperCase();
-          if (s) {
+          const k = getPoolKey(u);
+          if (k) {
+            const prevEntry = mergedMap.get(k) || {};
+            // CTS stock is completely independent of Fixably Inventory Value syncs:
+            // never overwrite or merge an existing protected CTS unit with a Fixably sync record.
+            if (options.isFixablySync && isProtectedCtsUnit(prevEntry)) {
+              return;
+            }
             const assign = resolveUnitAssignment(u);
-            const prevEntry = mergedMap.get(s) || {};
-            mergedMap.set(s, {
+            mergedMap.set(k, {
               ...prevEntry,
               ...u,
               id: u.id || prevEntry.id || `unit-${u.serial_number}`,
@@ -762,12 +853,13 @@ export function useInventory({
               description: u.description || prevEntry.description || 'Service Replacement Part',
               serial_number: u.serial_number,
               intake_assignment: assign,
-              notes: assign,
+              notes: u.notes || assign,
               current_site_id: u.current_site_id || prevEntry.current_site_id || 'site-dc',
               site_code: u.site_code || prevEntry.site_code || 'DC-MDC',
               site_name: u.site_name || prevEntry.site_name || null,
               status: u.status || prevEntry.status || 'in_stock',
               is_deleted: false,
+              is_cts: Boolean(u.is_cts || prevEntry.is_cts || assign === 'CTS - Convert to Stock' || u.status === 'on_hold'),
               work_order_number: u.work_order_number || prevEntry.work_order_number || null,
               usage_notes: u.usage_notes || prevEntry.usage_notes || null,
               used_at: u.used_at || prevEntry.used_at || null,
@@ -785,6 +877,9 @@ export function useInventory({
               cts_stock_type: u.cts_stock_type || prevEntry.cts_stock_type || null,
               cts_origin_site: u.cts_origin_site || prevEntry.cts_origin_site || null,
               cts_received_date: u.cts_received_date || prevEntry.cts_received_date || null,
+              cts_imported_at: u.cts_imported_at || prevEntry.cts_imported_at || null,
+              cts_remarks: u.cts_remarks || u.remarks || prevEntry.cts_remarks || prevEntry.remarks || null,
+              remarks: u.cts_remarks || u.remarks || prevEntry.cts_remarks || prevEntry.remarks || null,
               cts_part_description: u.cts_part_description || prevEntry.cts_part_description || null,
               received_at: u.received_at || prevEntry.received_at || nowIso,
               received_by: u.received_by || prevEntry.received_by || currentUser?.fullName || 'Warehouse Staff',
@@ -819,6 +914,9 @@ export function useInventory({
         saveInventoryToLocalStorage(allPoolUnits);
         dbStorage.setItem('mdc_inventory', allPoolUnits);
         dbStorage.setItem('mdc_live_dc_inventory_units', activeCloudPoolUnits, { skipLocalStorage: true });
+        if (!options.isFixablySync && units.some(isProtectedCtsUnit)) {
+          persistCtsRegistry(allPoolUnits, { immediate: Boolean(options.immediate) });
+        }
         try {
           localStorage.setItem('mdc_live_inventory_updated_at', nowIso);
           localStorage.setItem('mdc_last_inventory_write_time', String(Date.now()));
@@ -1038,7 +1136,7 @@ export function useInventory({
             cts_stock_type: u.cts_stock_type || null,
             cts_origin_site: u.cts_origin_site || null,
             cts_received_date: u.cts_received_date || null,
-            cts_imported_at: u.cts_imported_at || u.created_at || null,
+            cts_imported_at: isProtectedCtsUnit(u) ? (u.cts_imported_at || u.created_at || null) : null,
             cts_remarks: u.cts_remarks || u.remarks || null,
             cts_part_description: u.cts_part_description || null
           };
@@ -1068,7 +1166,7 @@ export function useInventory({
           const { data: existingDcDbRows } = await runWithTimeout(
             supabase
               .from('inventory_units')
-              .select('id, serial_number, status')
+              .select('id, serial_number, status, notes')
               .eq('current_site_id', dcSiteId)
               .eq('status', 'in_stock')
               .limit(5000),
@@ -1077,7 +1175,7 @@ export function useInventory({
           );
           if (Array.isArray(existingDcDbRows) && existingDcDbRows.length > 0) {
             const staleDcIds = existingDcDbRows
-              .filter(r => !incomingDcSerials.has(String(r.serial_number || '').trim().toUpperCase()))
+              .filter(r => !isProtectedCtsUnit(r) && !incomingDcSerials.has(String(r.serial_number || '').trim().toUpperCase()))
               .map(r => r.id)
               .filter(Boolean);
             for (let i = 0; i < staleDcIds.length; i += 200) {
@@ -1354,8 +1452,11 @@ export function useInventory({
       }
     }
 
+    const isManualCtsUnit = effectiveAssignment === 'CTS - Convert to Stock' || initialStatus === 'on_hold' || hasCtsDetails;
     const newUnit = {
-      id: existingUnit?.id || `unit-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      id: (existingUnit?.id && !(isManualCtsUnit && String(existingUnit.id).startsWith('unit-fixably-')))
+        ? existingUnit.id
+        : `unit-${isManualCtsUnit ? 'cts-' : ''}${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       part_id: part.id || `part-${part.part_number}`,
       part_number: part.part_number,
       description: cleanCtsPartDesc || part.description,
@@ -1364,6 +1465,9 @@ export function useInventory({
       serial_number: cleanSerial,
       intake_assignment: effectiveAssignment,
       notes: effectiveNotes,
+      is_cts: isManualCtsUnit,
+      is_fixably_synced: isManualCtsUnit ? false : Boolean(existingUnit?.is_fixably_synced),
+      source: isManualCtsUnit ? 'cts_stock' : (existingUnit?.source || 'scan_in'),
       work_order_number: cleanCtsRepairId || existingUnit?.work_order_number || null,
       cts_model: cleanCtsModel,
       cts_repair_id: cleanCtsRepairId,
@@ -1472,6 +1576,7 @@ export function useInventory({
       dbStorage.setItem('mdc_inventory', normalized);
       dbStorage.setItem('mdc_live_dc_inventory_units', normalized, { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
+      persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
 
@@ -1710,9 +1815,12 @@ export function useInventory({
       }
 
       const prevHistory = Array.isArray(existingUnit?.movement_history) ? existingUnit.movement_history : [];
+      const preservedCtsId = (existingUnit?.id && !String(existingUnit.id).startsWith('unit-fixably-'))
+        ? existingUnit.id
+        : `unit-cts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const newUnit = {
         ...(existingUnit || {}),
-        id: existingUnit?.id || `unit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: preservedCtsId,
         part_id: part.id || `part-${part.part_number}`,
         part_number: part.part_number,
         description: cleanCtsPartDesc || part.description,
@@ -1721,6 +1829,9 @@ export function useInventory({
         serial_number: cleanSerial,
         intake_assignment: 'CTS - Convert to Stock',
         notes: cleanCtsRemarks ? `CTS - Convert to Stock | ${cleanCtsRemarks}` : 'CTS - Convert to Stock',
+        is_cts: true,
+        is_fixably_synced: false,
+        source: 'cts_stock',
         work_order_number: cleanCtsRepairId || null,
         cts_model: cleanCtsModel,
         cts_repair_id: cleanCtsRepairId,
@@ -1820,6 +1931,7 @@ export function useInventory({
       dbStorage.setItem('mdc_inventory', normalized);
       dbStorage.setItem('mdc_live_dc_inventory_units', normalized, { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
+      persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
 
@@ -1934,9 +2046,12 @@ export function useInventory({
       }
 
       const prevHistory = Array.isArray(existing?.movement_history) ? existing.movement_history : [];
+      const preservedCtsId = (existing?.id && !String(existing.id).startsWith('unit-fixably-'))
+        ? existing.id
+        : `unit-cts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const unitObj = {
         ...(existing || {}),
-        id: existing?.id || `unit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: preservedCtsId,
         part_id: part.id || `part-${part.part_number}`,
         part_number: part.part_number,
         description: cleanCtsPartDesc || part.description,
@@ -1945,6 +2060,9 @@ export function useInventory({
         serial_number: cleanSerial,
         intake_assignment: 'CTS - Convert to Stock',
         notes: cleanCtsRemarks ? `CTS - Convert to Stock | ${cleanCtsRemarks}` : 'CTS - Convert to Stock',
+        is_cts: true,
+        is_fixably_synced: false,
+        source: 'cts_stock',
         work_order_number: cleanCtsRepairId || null,
         cts_model: cleanCtsModel,
         cts_repair_id: cleanCtsRepairId,
@@ -2021,6 +2139,7 @@ export function useInventory({
       dbStorage.setItem('mdc_inventory', normalized);
       dbStorage.setItem('mdc_live_dc_inventory_units', normalized.filter(u => u && String(u.status || '').toLowerCase() !== 'used' && !String(u.id || '').startsWith('unit-kgb-')), { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
+      persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
 
@@ -2089,6 +2208,10 @@ export function useInventory({
         const nextUnit = {
           ...u,
           status: 'in_stock',
+          is_cts: true,
+          is_fixably_synced: false,
+          source: 'cts_stock',
+          intake_assignment: 'CTS - Convert to Stock',
           received_at: nowIso,
           received_confirmed_at: nowIso,
           received_confirmed_by: confirmerName,
@@ -2105,6 +2228,7 @@ export function useInventory({
         localStorage.removeItem('mdc_recent_scans');
       } catch (e) {}
       dbStorage.setItem('mdc_inventory', normalized);
+      persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
 
@@ -2208,6 +2332,7 @@ export function useInventory({
         localStorage.removeItem('mdc_recent_scans');
       } catch (e) {}
       dbStorage.setItem('mdc_inventory', normalized);
+      persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
 
@@ -2395,6 +2520,7 @@ export function useInventory({
       const normalized = normalizeInventoryUnits(updated, parts);
       saveInventoryToLocalStorage(normalized);
       dbStorage.setItem('mdc_inventory', normalized);
+      persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
 
@@ -2471,6 +2597,17 @@ export function useInventory({
     });
     const existingInventoryMap = new Map(siteInventoryUnits.map(u => [String(u.serial_number || '').toUpperCase(), u]));
 
+    // Active DC CTS units (on_hold or CTS in_stock) must NEVER be overwritten or wiped by Fixably Inventory Value syncs
+    const protectedCtsSerials = new Set();
+    const localCtsBackup = readLocalCtsRegistry();
+    if (options?.isFixablySync) {
+      [...(inventoryUnits || []), ...localCtsBackup].forEach(u => {
+        if (!isProtectedCtsUnit(u)) return;
+        const s = String(u.serial_number || '').trim().toUpperCase();
+        if (s && s !== 'N/A') protectedCtsSerials.add(s);
+      });
+    }
+
     for (let idx = 0; idx < itemsList.length; idx++) {
       const item = itemsList[idx];
       const rawPN = String(item.part_number || item.partNumber || '').trim();
@@ -2500,6 +2637,9 @@ export function useInventory({
         } else {
           continue;
         }
+      }
+      if (options?.isFixablySync && protectedCtsSerials.has(cleanSerial)) {
+        continue;
       }
       seenSerials.add(cleanSerial);
 
@@ -2532,6 +2672,9 @@ export function useInventory({
         : validateAppleSerialNumber(serialToValidate, cleanPN, currentParts);
       // For batch inventory imports, never drop parts if technician serial is non-standard
       const validatedSerial = (serialValidation.isValid ? serialValidation.cleanSerial : null) || cleanSerial;
+      if (options?.isFixablySync && protectedCtsSerials.has(validatedSerial)) {
+        continue;
+      }
 
       let effectivePoId = item.poId || defaultPoId || null;
       if (effectivePoId) {
@@ -2774,12 +2917,11 @@ export function useInventory({
     const shouldReplaceBranch = Boolean(options?.replaceExistingBranchStock ?? isMultiSite);
     const shouldReplaceDc = Boolean(options?.replaceExistingDcStock);
 
-    let reconciledPoolSnapshot = null;
-    setInventoryUnits(prev => {
-      let baseUnits = prev || [];
+    const buildReconciledPool = (prevList) => {
+      let baseUnits = Array.isArray(prevList) ? prevList : [];
       if (shouldReplaceBranch || shouldReplaceDc) {
         baseUnits = baseUnits.filter(item => {
-          if (isTerminalLifecycle(item)) return true;
+          if (isTerminalLifecycle(item) || isProtectedCtsUnit(item)) return true;
           const unitIsDc = isDcUnitMatch(item);
           if (unitIsDc && shouldReplaceDc) return false;
           if (!unitIsDc && shouldReplaceBranch) return false;
@@ -2788,8 +2930,32 @@ export function useInventory({
       }
 
       const serialsToImport = new Set(newUnits.map(u => String(u.serial_number || '').toUpperCase()));
-      const untouchedUnits = baseUnits.filter(u => !serialsToImport.has(String(u.serial_number || '').toUpperCase()));
-      const updated = [...untouchedUnits, ...newUnits];
+      const untouchedUnits = baseUnits.filter(u => {
+        if (options?.isFixablySync && isProtectedCtsUnit(u)) return true;
+        const s = String(u.serial_number || '').trim().toUpperCase();
+        if (!s || s === 'N/A') return true;
+        return !serialsToImport.has(s);
+      });
+      if (options?.isFixablySync && localCtsBackup.length > 0) {
+        const presentKeys = new Set(untouchedUnits.map(u => {
+          const s = String(u?.serial_number || '').trim().toUpperCase();
+          return (s && s !== 'N/A') ? s : (u?.id ? `ID:${u.id}` : '');
+        }).filter(Boolean));
+        localCtsBackup.forEach(ctsU => {
+          const s = String(ctsU?.serial_number || '').trim().toUpperCase();
+          const k = (s && s !== 'N/A') ? s : (ctsU?.id ? `ID:${ctsU.id}` : '');
+          if (k && !presentKeys.has(k)) {
+            presentKeys.add(k);
+            untouchedUnits.push(ctsU);
+          }
+        });
+      }
+      return [...untouchedUnits, ...newUnits];
+    };
+
+    let reconciledPoolSnapshot = buildReconciledPool(inventoryUnits);
+    setInventoryUnits(prev => {
+      const updated = buildReconciledPool(prev);
       reconciledPoolSnapshot = updated;
       try {
         localStorage.removeItem('mdc_is_cleared');
@@ -2940,6 +3106,7 @@ export function useInventory({
       saveUnitsToSupabase(newUnits, {
         immediate: true,
         skipBroadcast: false,
+        isFixablySync: Boolean(options?.isFixablySync),
         replaceExistingBranchStock: shouldReplaceBranch,
         replaceExistingDcStock: shouldReplaceDc,
         onProgress: options?.onProgress
@@ -3175,6 +3342,9 @@ export function useInventory({
         localStorage.removeItem('mdc_recent_scans');
       } catch (e) {}
       dbStorage.setItem('mdc_inventory', nextUnits);
+      if (isProtectedCtsUnit(existing)) {
+        persistCtsRegistry(nextUnits, { immediate: true });
+      }
       return nextUnits;
     });
 
@@ -3380,6 +3550,10 @@ export function useInventory({
     };
 
     const isMatch = (u) => {
+      if (!clearEntireSystem && isProtectedCtsUnit(u)) {
+        // CTS stock is permanently stored independently of site/branch clean-slate imports
+        return false;
+      }
       if (onlyInStock) {
         // STRICTLY preserve used, outtake, and transferred parts!
         const st = u.lifecycle_status || u.status || 'in_stock';

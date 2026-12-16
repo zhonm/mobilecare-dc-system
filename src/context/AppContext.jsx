@@ -11,7 +11,7 @@ import {
 } from '../constants/roles';
 import { LIVE_MASTER_RECORD_ID } from '../constants/config';
 import { matchUserByEmail } from '../utils/userMatcher';
-import { isUUID, safeUUID, reconcileUnitsWithPackedDrafts, canUserDeleteRecord } from '../utils/appContextHelpers';
+import { isUUID, safeUUID, reconcileUnitsWithPackedDrafts, canUserDeleteRecord, isProtectedCtsUnit } from '../utils/appContextHelpers';
 import { isSupabaseConfigured } from '../supabase/client';
 import dbStorage from '../utils/dbStorage';
 
@@ -543,6 +543,11 @@ export function AppProvider({ children }) {
         }
 
         const existing = existingBySerial.get(sn);
+        // CTS stock is permanently independent of Fixably Inventory Value snapshots:
+        // never overwrite or merge a protected CTS unit with Fixably Inventory Value data.
+        if (existing && isProtectedCtsUnit(existing)) {
+          return;
+        }
         const snapMs = snapTs ? new Date(snapTs).getTime() : 0;
         const existingMs = existing
           ? Math.max(
@@ -597,6 +602,7 @@ export function AppProvider({ children }) {
       });
 
       const staleFixablyDcExists = prevList.some(u => {
+        if (isProtectedCtsUnit(u)) return false;
         const sn = String(u?.serial_number || '').trim().toUpperCase();
         if (!sn || targetDcMap.has(sn)) return false;
         const uCode = String(u?.site_code || '').toUpperCase();
@@ -609,6 +615,7 @@ export function AppProvider({ children }) {
       }
 
       const retained = prevList.filter(u => {
+        if (isProtectedCtsUnit(u)) return true;
         const sn = String(u?.serial_number || '').trim().toUpperCase();
         if (!sn) return false;
         if (targetDcMap.has(sn)) return false;

@@ -297,25 +297,31 @@ export default function AllStocksImportModal({
 
       if (res?.success) {
         const finalImportedUnits = Array.isArray(res.units) && res.units.length > 0 ? res.units : validItems;
+        // Persist the full reconciled pool (including preserved CTS & terminal units) rather than overwriting
+        // local storage / IndexedDB with only the Inventory Value CSV rows.
+        const finalReconciledPool = Array.isArray(res.reconciledPool) && res.reconciledPool.length > 0
+          ? res.reconciledPool
+          : finalImportedUnits;
         const nowIso = new Date().toISOString();
 
-        // Pin and preserve imported units in local storage and IndexedDB
-        saveInventoryToLocalStorage(finalImportedUnits);
+        // Pin and preserve reconciled inventory units in local storage and IndexedDB
+        saveInventoryToLocalStorage(finalReconciledPool);
         try {
           localStorage.setItem('mdc_live_inventory_updated_at', nowIso);
-          localStorage.setItem('mdc_live_inventory_count', String(finalImportedUnits.length));
+          localStorage.setItem('mdc_live_inventory_count', String(finalReconciledPool.length));
           localStorage.setItem('mdc_branch_inventory_updated_at', nowIso);
           localStorage.removeItem('mdc_zero_stock_tracker');
         } catch (e) {}
-        dbStorage.setItem('mdc_inventory', finalImportedUnits);
+        dbStorage.setItem('mdc_inventory', finalReconciledPool);
+        dbStorage.setItem('mdc_live_dc_inventory_units', finalReconciledPool, { skipLocalStorage: true });
         dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
-        dbStorage.setItem('mdc_live_inventory_count', finalImportedUnits.length);
+        dbStorage.setItem('mdc_live_inventory_count', finalReconciledPool.length);
         const isDc = (item) => {
           const sId = String(item.current_site_id || '').toLowerCase();
           const sCode = String(item.site_code || '').toUpperCase();
           return sId === 'site-dc' || sCode === 'DC-MDC' || sCode === 'DC';
         };
-        const branchUnitsOnly = finalImportedUnits.filter(item => !isDc(item));
+        const branchUnitsOnly = finalReconciledPool.filter(item => !isDc(item));
         if (branchUnitsOnly.length > 0) {
           dbStorage.setItem('mdc_branch_inventory_units', branchUnitsOnly);
           dbStorage.setItem('mdc_branch_inventory_updated_at', nowIso);

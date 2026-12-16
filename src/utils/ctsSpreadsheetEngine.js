@@ -22,6 +22,15 @@ export const CTS_STOCK_TYPES = [
   'Converted Stock'
 ];
 
+export const CTS_REMARKS_OPTIONS = [
+  'Pull Out',
+  'Refund',
+  'Chubb',
+  'CRU',
+  'Duplicate Order',
+  'GPR'
+];
+
 export const CTS_TEMPLATE_HEADERS = [
   'Origin Site',
   'Model',
@@ -275,6 +284,7 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
     ['DC Return Destination', CTS_DC_NES_ADDRESS.facilityName, CTS_DC_NES_ADDRESS.fullAddress],
     ['Required Columns', 'Origin Site, Model, Repair ID, CO Number, AR Number, Part Number, Part Description, Stock Type, Part Serial #, Parts Received Date', 'Remarks is optional'],
     ['Valid Stock Types', CTS_STOCK_TYPES.join(', '), 'Use the dropdown in Column H on the CTS Stock Entry sheet'],
+    ['Valid Remarks', CTS_REMARKS_OPTIONS.join(', '), 'Use the dropdown in Column K on the CTS Stock Entry sheet (optional; custom remarks also allowed)'],
     ['Date Format', 'MM/DD/YYYY or YYYY-MM-DD (e.g. 10/28/2026)', 'Parts Received Date when the CTS unit was received at site'],
     ['Whole Units / Devices', 'MacBooks, iPhones, iPads, AirPods, Enclosures, etc.', 'Enter exact Apple Part Number & Device/Part Serial #']
   ];
@@ -305,12 +315,19 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
 
   // Apply Excel Data Validation dropdowns on Rows 5–205 of Sheet 1
   const stockTypeFormula = `"${CTS_STOCK_TYPES.join(',')}"`;
+  const remarksFormula = `"${CTS_REMARKS_OPTIONS.join(',')}"`;
   const lastSiteRow = 10 + Math.max(1, branchSites.length);
   for (let r = 5; r <= 205; r++) {
     ws.getCell(`H${r}`).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [stockTypeFormula],
+      showErrorMessage: false
+    };
+    ws.getCell(`K${r}`).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: [remarksFormula],
       showErrorMessage: false
     };
     if (branchSites.length > 0) {

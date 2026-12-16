@@ -525,7 +525,11 @@ export function compactInventoryUnit(u) {
   if (u.transferred_to_site_code) c.tc = u.transferred_to_site_code;
   if (u.box_number && u.box_number !== 1) c.b = u.box_number;
   if (u.updated_at) c.up = u.updated_at;
-  if (u.is_fixably_synced || String(u.source || '').includes('fixably')) c.fx = 1;
+  if (u.is_cts || String(u.intake_assignment || '').toUpperCase().includes('CTS') || String(u.status || '').toLowerCase() === 'on_hold' || u.cts_origin_site || u.cts_repair_id || u.cts_imported_at) {
+    c.ct = 1;
+  } else if (u.is_fixably_synced || String(u.source || '').includes('fixably')) {
+    c.fx = 1;
+  }
   if (u.is_unserialized) c.un = 1;
   if (u.cts_model) c.cm = u.cts_model;
   if (u.cts_repair_id) c.cr = u.cts_repair_id;
@@ -534,8 +538,32 @@ export function compactInventoryUnit(u) {
   if (u.cts_stock_type) c.cs = u.cts_stock_type;
   if (u.cts_origin_site) c.co = u.cts_origin_site;
   if (u.cts_received_date) c.cd = u.cts_received_date;
+  if (u.cts_imported_at) c.ci = u.cts_imported_at;
+  if (u.cts_remarks || u.remarks) c.rk = u.cts_remarks || u.remarks;
   if (u.cts_part_description) c.cp = u.cts_part_description;
   return c;
+}
+
+/**
+ * Returns true if a unit (or raw DB inventory_units row) belongs to CTS (Convert to Stock).
+ * CTS stock is managed independently of Fixably Inventory Value imports and must NEVER
+ * be overwritten, merged, or removed when an Inventory Value file is imported.
+ */
+export function isProtectedCtsUnit(u) {
+  if (!u || typeof u !== 'object') return false;
+  const st = String(u.status || '').toLowerCase();
+  if (u.is_deleted || st === 'deleted' || st === 'used') return false;
+  if (st === 'on_hold') return true;
+  const assignUpper = String(u.intake_assignment || '').toUpperCase();
+  const rawNotes = String(u.notes || '');
+  // Strip __META__ JSON suffix before checking notes so keys like "cts_model":null never trigger a false positive
+  const notesPrefixUpper = (rawNotes.includes('__META__:') ? rawNotes.split('__META__:')[0] : rawNotes).toUpperCase();
+  return Boolean(
+    /\bCTS\b/.test(assignUpper) ||
+    assignUpper.includes('CONVERT TO STOCK') ||
+    /\bCTS\b/.test(notesPrefixUpper) ||
+    notesPrefixUpper.includes('CONVERT TO STOCK')
+  );
 }
 
 /**
@@ -547,8 +575,9 @@ export function expandInventoryUnit(c) {
   const s = String(c.s || '').trim().toUpperCase();
   if (!s) return null;
   const siteCode = String(c.c || 'BRANCH').trim().toUpperCase();
+  const isCts = Boolean(c.ct || c.co || c.cr || c.ci || c.t === 'on_hold' || String(c.ia || '').toUpperCase().includes('CTS'));
   return {
-    id: c.fx ? `unit-fixably-${s}` : `unit-${s}`,
+    id: (!isCts && c.fx) ? `unit-fixably-${s}` : `unit-${s}`,
     serial_number: s,
     part_number: c.p || '',
     description: c.d || 'Service Replacement Part',
@@ -571,8 +600,9 @@ export function expandInventoryUnit(c) {
     raw_serial_number: c.un ? '' : (c.rs || s),
     display_serial: c.un ? 'Non-Serialized' : s,
     is_unserialized: Boolean(c.un),
-    is_fixably_synced: Boolean(c.fx),
-    ...(c.fx ? { source: 'fixably_inventory_value' } : {}),
+    is_cts: isCts,
+    is_fixably_synced: isCts ? false : Boolean(c.fx),
+    ...(isCts ? { source: 'cts_stock' } : (c.fx ? { source: 'fixably_inventory_value' } : {})),
     po_id: c.po || null,
     po_number: c.pn || null,
     outtake_at: c.oa || null,
@@ -588,6 +618,8 @@ export function expandInventoryUnit(c) {
     ...(c.cs ? { cts_stock_type: c.cs } : {}),
     ...(c.co ? { cts_origin_site: c.co } : {}),
     ...(c.cd ? { cts_received_date: c.cd } : {}),
+    ...(c.ci ? { cts_imported_at: c.ci } : {}),
+    ...(c.rk ? { cts_remarks: c.rk, remarks: c.rk } : {}),
     ...(c.cp ? { cts_part_description: c.cp } : {}),
     updated_at: c.up || c.r || new Date().toISOString()
   };
@@ -603,18 +635,21 @@ export function saveInventoryToLocalStorage(units) {
   // browser 5MB localStorage quotas and block the main thread; IndexedDB (dbStorage) holds the full dataset.
   if (units.length > 2500) {
     try {
+      const ctsUnits = [];
       const activeUnits = [];
       const recentUsed = [];
       for (let i = 0; i < units.length; i++) {
         const u = units[i];
         if (!u) continue;
-        if (String(u.status || '').toLowerCase() !== 'used') {
+        if (isProtectedCtsUnit(u)) {
+          ctsUnits.push(compactInventoryUnit(u));
+        } else if (String(u.status || '').toLowerCase() !== 'used') {
           if (activeUnits.length < 2000) activeUnits.push(compactInventoryUnit(u));
         } else if (recentUsed.length < 500) {
           recentUsed.push(compactInventoryUnit(u));
         }
       }
-      const subset = activeUnits.concat(recentUsed).filter(Boolean);
+      const subset = ctsUnits.concat(activeUnits).concat(recentUsed).filter(Boolean);
       const serialized = JSON.stringify(subset);
       if (serialized.length <= 1500000) {
         localStorage.setItem('mdc_inventory', serialized);
@@ -1936,20 +1971,26 @@ export function filterAvailableDcInStockUnits({
   });
 
   // 2. Unit pooling: overlay sessionScans if provided (for zero-latency scan-in updates)
+  const getDcPoolKey = (u) => {
+    const s = String(u?.serial_number || '').trim().toUpperCase();
+    if (s && s !== 'N/A') return s;
+    return u?.id ? `ID:${u.id}` : s;
+  };
   const sessionSerialsSet = new Set();
   let pool = inventoryUnits || [];
   if (sessionScans && Array.isArray(sessionScans) && sessionScans.length > 0) {
     const serialMap = new Map();
     (inventoryUnits || []).forEach(u => {
-      const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s) serialMap.set(s, u);
+      const k = getDcPoolKey(u);
+      if (k) serialMap.set(k, u);
     });
     sessionScans.forEach(u => {
       const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s) {
-        sessionSerialsSet.add(s);
-        const existing = serialMap.get(s);
-        serialMap.set(s, {
+      const k = getDcPoolKey(u);
+      if (k) {
+        if (s && s !== 'N/A') sessionSerialsSet.add(s);
+        const existing = serialMap.get(k);
+        serialMap.set(k, {
           ...existing,
           ...u,
           is_deleted: false,
@@ -1972,12 +2013,15 @@ export function filterAvailableDcInStockUnits({
     if (u.status === 'packed' || u.status === 'shipped' || u.status === 'dispatched' || u.status === 'allocated') return false;
     if (u.status !== 'in_stock' && !(includeOnHold && u.status === 'on_hold') && u.status) return false;
 
-    // Exclude items in active packing draft or shipments UNLESS the unit was scanned in the current receiving session
-    // or newly received/synced into DC warehouse after that historical shipment
-    if (activeDraftSerialsSet.has(cleanSerial) && !sessionSerialsSet.has(cleanSerial)) {
+    const isCtsUnit = isProtectedCtsUnit(u);
+
+    // Exclude items in active packing draft (except on_hold CTS units which cannot be packed, or units scanned this session)
+    if (u.status !== 'on_hold' && cleanSerial !== 'N/A' && activeDraftSerialsSet.has(cleanSerial) && !sessionSerialsSet.has(cleanSerial)) {
       return false;
     }
-    if (packedSerialsTimeMap.has(cleanSerial) && !sessionSerialsSet.has(cleanSerial)) {
+    // Exclude items in historical shipments UNLESS the unit is a protected CTS unit (returned from branch to DC),
+    // was scanned in the current receiving session, or was newly received/synced into DC warehouse after that shipment.
+    if (!isCtsUnit && cleanSerial !== 'N/A' && packedSerialsTimeMap.has(cleanSerial) && !sessionSerialsSet.has(cleanSerial)) {
       const packEventMs = packedSerialsTimeMap.get(cleanSerial) || 0;
       const uReceiveMs = Math.max(
         u.received_at ? new Date(u.received_at).getTime() : 0,
@@ -2002,15 +2046,6 @@ export function filterAvailableDcInStockUnits({
       String(u.id || '').startsWith('unit-fixably-') ||
       String(u.id || '').startsWith('fixably-') ||
       cleanSerial.startsWith('FIX-DC-')
-    );
-
-    const isCtsUnit = Boolean(
-      String(u.status || '').toLowerCase() === 'on_hold' ||
-      u.is_cts ||
-      u.cts_origin_site ||
-      u.cts_repair_id ||
-      u.cts_imported_at ||
-      String(u.intake_assignment || '').toUpperCase().includes('CTS')
     );
 
     // Exclude outdated non-Fixably legacy parts prior to September 2026 (while preserving 100% of Fixably DC stock & CTS units of any site-received age)
