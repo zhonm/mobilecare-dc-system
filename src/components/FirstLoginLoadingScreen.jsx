@@ -72,9 +72,9 @@ export default function FirstLoginLoadingScreen() {
 
     let safetyTimerId = null;
     try {
-      // Safety timeout: If Supabase connection takes > 45s, fallback gracefully
+      // Safety timeout: Allow up to 120s for cold hydration over remote/Tailscale connections
       const timeoutPromise = new Promise((resolve) => {
-        safetyTimerId = setTimeout(() => resolve({ timedOut: true }), 45000);
+        safetyTimerId = setTimeout(() => resolve({ timedOut: true }), 120000);
         timersRef.current.push(safetyTimerId);
       });
 

@@ -710,22 +710,25 @@ export function useCloudSync({
           )
         );
 
-        // PMG/Site Supervisor users are intentionally blocked from DC units by RLS, so
-        // requiring hasAnyLocalDcUnit would permanently disable their local cache & delta sync.
-        const hasValidLocalCache = Array.isArray(cachedUnits) && cachedUnits.length > 0 && (isPmgUser || hasAnyLocalDcUnit);
+        // PMG/Site Supervisor users are intentionally blocked from DC units by RLS, and Central DC
+        // can legitimately have 0 in-stock units when all units have been shipped; trust a populated
+        // raw DB cache whenever we have a verified local updated_at watermark.
+        const hasValidLocalCache = Array.isArray(cachedUnits) && cachedUnits.length > 0 && (isPmgUser || hasAnyLocalDcUnit || Boolean(localInvUpdatedAt));
 
         // Use 1000-row pages on both Supabase (PostgREST max-rows=1000) and Neon to halve
         // round-trips during cold hydration; adaptive backoff below steps down if needed.
         const pageSize = 1000;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
-        // Run fast (<1ms) index-only updated_at probe with estimated count (NEVER count:'exact',
-        // which forces a full 30k+ row table scan + per-row RLS evaluation on every sync).
+        // Run fast index-only updated_at probe scoped to the same active rows as cachedUnits
+        // (excluding deleted/used rows so estimated count matches cachedUnits.length).
         if (!isForce && hasValidLocalCache && localInvUpdatedAt) {
           try {
             const { data: latestRow, count: estimatedDbCount, error: probeErr } = await supabase
               .from('inventory_units')
               .select('updated_at', { count: 'estimated' })
+              .or('is_deleted.is.null,is_deleted.eq.false')
+              .neq('status', 'used')
               .order('updated_at', { ascending: false })
               .limit(1)
               .maybeSingle();
@@ -830,61 +833,109 @@ export function useCloudSync({
           }
         }
 
-        // Fetch active inventory_units using primary-key keyset pagination (O(log N) per page via
-        // idx_inventory_units_active_id / inventory_units_pkey) with adaptive page-size backoff on 57014/5xx.
+        // Fetch active inventory_units in parallel 4-page waves (~1 round-trip for 3,000+ rows)
+        // with automatic fallback to sequential keyset backoff on transient 57014/5xx errors.
         const rows = [];
         let useStarFallback = false;
         let filterIsDeleted = true;
         let currentLimit = pageSize;
-        let lastId = null;
+        let parallelFailed = false;
+        const PARALLEL_INV_PAGES = 4;
+        let waveOffset = 0;
 
-        while (true) {
-          const buildQuery = (columns, limitVal, applyNotDeleted) => {
-            let query = supabase
-              .from('inventory_units')
-              .select(columns)
-              .order('id', { ascending: true })
-              .limit(limitVal);
-            if (applyNotDeleted) {
-              query = query.or('is_deleted.is.null,is_deleted.eq.false').neq('status', 'used');
+        while (!parallelFailed) {
+          const offsets = Array.from({ length: PARALLEL_INV_PAGES }, (_, idx) => waveOffset + idx * currentLimit);
+          const wave = await Promise.all(
+            offsets.map((offset) => {
+              let q = supabase
+                .from('inventory_units')
+                .select(useStarFallback ? '*' : INVENTORY_COLUMNS)
+                .order('id', { ascending: true })
+                .range(offset, offset + currentLimit - 1);
+              if (filterIsDeleted) {
+                q = q.or('is_deleted.is.null,is_deleted.eq.false').neq('status', 'used');
+              }
+              return q;
+            })
+          );
+
+          const firstErr = wave.find((r) => r?.error)?.error;
+          if (firstErr) {
+            if (firstErr.code === '42703' || firstErr.message?.includes('does not exist')) {
+              useStarFallback = true;
+              filterIsDeleted = false;
+              rows.length = 0;
+              waveOffset = 0;
+              continue;
             }
-            if (lastId !== null) {
-              query = query.gt('id', lastId);
-            }
-            return query;
-          };
-
-          let response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS, currentLimit, filterIsDeleted);
-
-          if (response.error && (response.error.code === '42703' || response.error.message?.includes('does not exist'))) {
-            useStarFallback = true;
-            filterIsDeleted = false;
-            response = await buildQuery('*', currentLimit, false);
+            parallelFailed = true;
+            rows.length = 0;
+            break;
           }
 
-          // Adaptive page-size backoff on transient 500 / 57014 statement timeouts so heavy pages
-          // step down (500 -> 250 -> 100) instead of failing the entire sync.
-          let retryAttempt = 0;
-          while (
-            response.error &&
-            retryAttempt < 2 &&
-            (response.status >= 500 || response.error.code === '57014' || /timeout|fetch|network/i.test(response.error.message || ''))
-          ) {
-            retryAttempt++;
-            currentLimit = Math.max(100, Math.floor(currentLimit / 2));
-            await new Promise((resolve) => setTimeout(resolve, 450 * retryAttempt));
-            response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS, currentLimit, filterIsDeleted);
+          let done = false;
+          for (const res of wave) {
+            const page = res?.data || [];
+            rows.push(...page);
+            if (page.length < currentLimit) {
+              done = true;
+              break;
+            }
           }
+          if (done) break;
+          waveOffset += PARALLEL_INV_PAGES * currentLimit;
+        }
 
-          if (response.error) return response;
+        if (parallelFailed) {
+          let lastId = null;
+          while (true) {
+            const buildQuery = (columns, limitVal, applyNotDeleted) => {
+              let query = supabase
+                .from('inventory_units')
+                .select(columns)
+                .order('id', { ascending: true })
+                .limit(limitVal);
+              if (applyNotDeleted) {
+                query = query.or('is_deleted.is.null,is_deleted.eq.false').neq('status', 'used');
+              }
+              if (lastId !== null) {
+                query = query.gt('id', lastId);
+              }
+              return query;
+            };
 
-          const page = response.data || [];
-          rows.push(...page);
-          if (page.length < currentLimit) break;
+            let response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS, currentLimit, filterIsDeleted);
 
-          const nextCursor = page[page.length - 1]?.id;
-          if (!nextCursor || nextCursor === lastId) break;
-          lastId = nextCursor;
+            if (response.error && (response.error.code === '42703' || response.error.message?.includes('does not exist'))) {
+              useStarFallback = true;
+              filterIsDeleted = false;
+              response = await buildQuery('*', currentLimit, false);
+            }
+
+            // Adaptive page-size backoff on transient 500 / 57014 statement timeouts so heavy pages
+            // step down (500 -> 250 -> 100) instead of failing the entire sync.
+            let retryAttempt = 0;
+            while (
+              response.error &&
+              retryAttempt < 2 &&
+              (response.status >= 500 || response.error.code === '57014' || /timeout|fetch|network/i.test(response.error.message || ''))
+            ) {
+              retryAttempt++;
+              currentLimit = Math.max(100, Math.floor(currentLimit / 2));
+              await new Promise((resolve) => setTimeout(resolve, 450 * retryAttempt));
+              response = await buildQuery(useStarFallback ? '*' : INVENTORY_COLUMNS, currentLimit, filterIsDeleted);
+            }
+
+            if (response.error) return response;
+
+            const page = response.data || [];
+            rows.push(...page);
+            if (page.length < currentLimit) break;
+
+            const nextCursor = page[page.length - 1]?.id;
+            if (!nextCursor || nextCursor === lastId) break;
+            lastId = nextCursor;
+          }
         }
 
         // Preserve created_at ascending order in memory (sub-10ms in JS vs multi-second DB Sort)
@@ -934,8 +985,35 @@ export function useCloudSync({
         shouldFetch('profiles') ? supabase.from('profiles').select('id, email, full_name, role, role_position, site_id, has_set_password, is_active, is_deleted, created_at, updated_at').order('created_at', { ascending: true }).limit(100) : Promise.resolve({ data: null }),
         shouldFetch('user_page_permissions') ? supabase.from('user_page_permissions').select('*').limit(200) : Promise.resolve({ data: null }),
         shouldFetch('saved_records') ? (async () => {
+          const canReuseUserCache = (() => {
+            try {
+              const owner = localStorage.getItem('mdc_local_data_owner');
+              return Boolean(curUser?.id && owner === curUser.id);
+            } catch {
+              return false;
+            }
+          })();
+
           const fetchIncrementalShipments = async () => {
             const shipCache = shipmentRecordsCacheRef.current;
+            if (shipCache.rowsById.size === 0 && canReuseUserCache) {
+              try {
+                const persisted = await dbStorage.getItem('mdc_saved_records_shipments_cache');
+                if (persisted?.maxUpdatedAt && Array.isArray(persisted.rows) && persisted.rows.length > 0) {
+                  persisted.rows.forEach((row) => {
+                    if (row?.id) shipCache.rowsById.set(row.id, row);
+                  });
+                  shipCache.maxUpdatedAt = persisted.maxUpdatedAt;
+                }
+              } catch {}
+            }
+            const persistShipCache = () => {
+              if (!canReuseUserCache || !shipCache.maxUpdatedAt) return;
+              dbStorage.setItem('mdc_saved_records_shipments_cache', {
+                maxUpdatedAt: shipCache.maxUpdatedAt,
+                rows: Array.from(shipCache.rowsById.values())
+              }, { skipLocalStorage: true }).catch(() => {});
+            };
             if (shipCache.maxUpdatedAt && shipCache.rowsById.size > 0) {
               const deltaRes = await supabase
                 .from('saved_records')
@@ -945,11 +1023,14 @@ export function useCloudSync({
                 .order('updated_at', { ascending: true })
                 .limit(150);
               if (!deltaRes.error && Array.isArray(deltaRes.data)) {
-                for (const row of deltaRes.data) {
-                  if (row?.id) shipCache.rowsById.set(row.id, row);
-                  if (row?.updated_at && row.updated_at > shipCache.maxUpdatedAt) {
-                    shipCache.maxUpdatedAt = row.updated_at;
+                if (deltaRes.data.length > 0) {
+                  for (const row of deltaRes.data) {
+                    if (row?.id) shipCache.rowsById.set(row.id, row);
+                    if (row?.updated_at && row.updated_at > shipCache.maxUpdatedAt) {
+                      shipCache.maxUpdatedAt = row.updated_at;
+                    }
                   }
+                  persistShipCache();
                 }
                 return { data: Array.from(shipCache.rowsById.values()), error: null };
               }
@@ -970,11 +1051,32 @@ export function useCloudSync({
                 }
               }
               shipCache.maxUpdatedAt = maxTs;
+              persistShipCache();
             }
             return fullRes;
           };
 
           const fetchChangedDocSet = async (docIds) => {
+            if (savedRecordsHeaderCacheRef.current.size === 0 && canReuseUserCache) {
+              try {
+                const persisted = await dbStorage.getItem('mdc_saved_records_light_cache');
+                if (persisted && typeof persisted === 'object') {
+                  Object.entries(persisted).forEach(([id, entry]) => {
+                    if (id && entry?.row && entry?.updated_at) {
+                      savedRecordsHeaderCacheRef.current.set(id, entry);
+                    }
+                  });
+                }
+              } catch {}
+            }
+            const persistLightCache = () => {
+              if (!canReuseUserCache || savedRecordsHeaderCacheRef.current.size === 0) return;
+              const obj = {};
+              savedRecordsHeaderCacheRef.current.forEach((entry, id) => {
+                obj[id] = entry;
+              });
+              dbStorage.setItem('mdc_saved_records_light_cache', obj, { skipLocalStorage: true }).catch(() => {});
+            };
             const allCached = docIds.every(id => savedRecordsHeaderCacheRef.current.has(id));
             if (!allCached && savedRecordsHeaderCacheRef.current.size === 0) {
               const res = await supabase.from('saved_records').select('*').in('id', docIds);
@@ -982,6 +1084,7 @@ export function useCloudSync({
                 res.data.forEach(row => {
                   if (row?.id) savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
                 });
+                persistLightCache();
               }
               return res;
             }
@@ -1001,6 +1104,7 @@ export function useCloudSync({
                 changedIds.push(h.id);
               }
             }
+            let cacheDirty = false;
             if (changedIds.length > 0) {
               const { data: changedRows, error: chgErr } = await supabase
                 .from('saved_records')
@@ -1010,7 +1114,10 @@ export function useCloudSync({
                 return supabase.from('saved_records').select('*').in('id', docIds);
               }
               (changedRows || []).forEach(row => {
-                if (row?.id) savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
+                if (row?.id) {
+                  savedRecordsHeaderCacheRef.current.set(row.id, { updated_at: row.updated_at, row });
+                  cacheDirty = true;
+                }
               });
             }
             const merged = [];
@@ -1018,10 +1125,11 @@ export function useCloudSync({
               if (headerIds.has(id)) {
                 const entry = savedRecordsHeaderCacheRef.current.get(id);
                 if (entry?.row) merged.push(entry.row);
-              } else {
-                savedRecordsHeaderCacheRef.current.delete(id);
+              } else if (savedRecordsHeaderCacheRef.current.delete(id)) {
+                cacheDirty = true;
               }
             }
+            if (cacheDirty) persistLightCache();
             return { data: merged, error: null };
           };
 
@@ -1048,69 +1156,80 @@ export function useCloudSync({
             ];
             const PMG_LIGHT_IDS = PMG_DOC_IDS.filter(id => !PMG_HEAVY_IDS.includes(id));
 
-            const [resPmgLight, resPmgHeavyHeaders, resPmgShipments] = await Promise.all([
-              fetchChangedDocSet(PMG_LIGHT_IDS),
-              supabase.from('saved_records')
+            const pmgHeavyRows = [];
+            const fetchPmgHeavyDocs = async () => {
+              const resPmgHeavyHeaders = await supabase.from('saved_records')
                 .select('id, record_type, period_label, period_year, period_month, saved_by_name, notes, updated_at')
-                .in('id', PMG_HEAVY_IDS),
+                .in('id', PMG_HEAVY_IDS);
+              const pmgHeavyHeaders = resPmgHeavyHeaders?.data || [];
+
+              await Promise.all(pmgHeavyHeaders.map(async (hdr) => {
+                if (!hdr || hdr.notes === '__CLEARED__') return;
+                if (hdr.id === 'master_branch_inventory_registry') {
+                  const localTs = localStorage.getItem('mdc_branch_inventory_updated_at') || await dbStorage.getItem('mdc_branch_inventory_updated_at').catch(() => null);
+                  const cachedBranch = await dbStorage.getItem('mdc_branch_inventory_units').catch(() => null);
+                  if (!Array.isArray(cachedBranch) || cachedBranch.length === 0 || hdr.updated_at !== localTs) {
+                    const { data: doc } = await withTimeout(
+                      supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
+                      45000,
+                      'pmg_branch_inventory'
+                    ).catch(() => ({ data: null }));
+                    if (doc) {
+                      pmgHeavyRows.push(doc);
+                      if (doc.updated_at) {
+                        try { localStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at); } catch (e) {}
+                        dbStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at).catch(() => {});
+                      }
+                    }
+                  } else {
+                    pmgHeavyRows.push({ ...hdr, snapshot_data: { units: cachedBranch } });
+                  }
+                } else if (hdr.id === 'master_used_parts_registry') {
+                  const localTs = localStorage.getItem('mdc_used_parts_registry_updated_at') || await dbStorage.getItem('mdc_used_parts_registry_updated_at').catch(() => null);
+                  const cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null);
+                  if (!Array.isArray(cachedUsed) || cachedUsed.length === 0 || hdr.updated_at !== localTs) {
+                    const { data: doc } = await withTimeout(
+                      supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
+                      10000,
+                      'pmg_used_parts'
+                    ).catch(() => ({ data: null }));
+                    if (doc) {
+                      pmgHeavyRows.push(doc);
+                      if (doc.updated_at) {
+                        try { localStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at); } catch (e) {}
+                        dbStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at).catch(() => {});
+                      }
+                    }
+                  } else {
+                    pmgHeavyRows.push({ ...hdr, snapshot_data: { records: cachedUsed } });
+                  }
+                } else if (hdr.id === 'master_fixably_inventory_snapshot') {
+                  const localTs = localStorage.getItem('mdc_fixably_snapshot_timestamp') || localStorage.getItem('mdc_fixably_updated_at');
+                  const cachedFix = await dbStorage.getItem('mdc_fixably_snapshot').catch(() => null);
+                  const hasLocal = Boolean(cachedFix?.items?.length);
+                  const remoteMs = hdr.updated_at ? new Date(hdr.updated_at).getTime() : 0;
+                  const localMs = Math.max(localTs ? new Date(localTs).getTime() : 0, cachedFix?.timestamp ? new Date(cachedFix.timestamp).getTime() : 0);
+                  if (!hasLocal || (remoteMs > 0 && remoteMs > localMs)) {
+                    const { data: doc } = await withTimeout(
+                      supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
+                      45000,
+                      'pmg_fixably_snapshot'
+                    ).catch(() => ({ data: null }));
+                    if (doc) pmgHeavyRows.push(doc);
+                  } else {
+                    pmgHeavyRows.push({ ...hdr, snapshot_data: cachedFix });
+                  }
+                }
+              }));
+            };
+
+            const [resPmgLight, , resPmgShipments] = await Promise.all([
+              fetchChangedDocSet(PMG_LIGHT_IDS),
+              fetchPmgHeavyDocs(),
               fetchIncrementalShipments()
             ]);
 
-            const pmgRows = [...(resPmgLight.data || [])];
-            const pmgHeavyHeaders = resPmgHeavyHeaders?.data || [];
-
-            await Promise.all(pmgHeavyHeaders.map(async (hdr) => {
-              if (!hdr || hdr.notes === '__CLEARED__') return;
-              if (hdr.id === 'master_branch_inventory_registry') {
-                const localTs = localStorage.getItem('mdc_branch_inventory_updated_at') || await dbStorage.getItem('mdc_branch_inventory_updated_at').catch(() => null);
-                const cachedBranch = await dbStorage.getItem('mdc_branch_inventory_units').catch(() => null);
-                if (!Array.isArray(cachedBranch) || cachedBranch.length === 0 || hdr.updated_at !== localTs) {
-                  const { data: doc } = await supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle();
-                  if (doc) {
-                    pmgRows.push(doc);
-                    if (doc.updated_at) {
-                      try { localStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at); } catch (e) {}
-                      dbStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at).catch(() => {});
-                    }
-                  }
-                } else {
-                  pmgRows.push({ ...hdr, snapshot_data: { units: cachedBranch } });
-                }
-              } else if (hdr.id === 'master_used_parts_registry') {
-                const localTs = localStorage.getItem('mdc_used_parts_registry_updated_at') || await dbStorage.getItem('mdc_used_parts_registry_updated_at').catch(() => null);
-                const cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null);
-                if (!Array.isArray(cachedUsed) || cachedUsed.length === 0 || hdr.updated_at !== localTs) {
-                  const { data: doc } = await withTimeout(
-                    supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
-                    8000,
-                    'pmg_used_parts'
-                  ).catch(() => ({ data: null }));
-                  if (doc) {
-                    pmgRows.push(doc);
-                    if (doc.updated_at) {
-                      try { localStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at); } catch (e) {}
-                      dbStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at).catch(() => {});
-                    }
-                  }
-                } else {
-                  pmgRows.push({ ...hdr, snapshot_data: { records: cachedUsed } });
-                }
-              } else if (hdr.id === 'master_fixably_inventory_snapshot') {
-                const localTs = localStorage.getItem('mdc_fixably_snapshot_timestamp') || localStorage.getItem('mdc_fixably_updated_at');
-                const cachedFix = await dbStorage.getItem('mdc_fixably_snapshot').catch(() => null);
-                const hasLocal = Boolean(cachedFix?.items?.length);
-                const remoteMs = hdr.updated_at ? new Date(hdr.updated_at).getTime() : 0;
-                const localMs = Math.max(localTs ? new Date(localTs).getTime() : 0, cachedFix?.timestamp ? new Date(cachedFix.timestamp).getTime() : 0);
-                if (!hasLocal || (remoteMs > 0 && remoteMs > localMs)) {
-                  const { data: doc } = await supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle();
-                  if (doc) pmgRows.push(doc);
-                } else {
-                  pmgRows.push({ ...hdr, snapshot_data: cachedFix });
-                }
-              }
-            }));
-
-            return { data: [...pmgRows, ...(resPmgShipments?.data || [])] };
+            return { data: [...(resPmgLight.data || []), ...pmgHeavyRows, ...(resPmgShipments?.data || [])] };
           }
 
           const SYSTEM_DOC_IDS = [
@@ -1150,32 +1269,18 @@ export function useCloudSync({
 
           const fetchChangedLightweightDocs = () => fetchChangedDocSet(LIGHTWEIGHT_SYSTEM_DOC_IDS);
 
-          const [resSystem, resHeavyHeaders, resStockHeader, resShipments, resIntakeBatches] = await Promise.all([
-            fetchChangedLightweightDocs(),
-            // Bandwidth Egress Defense: Check updated_at timestamps first for multi-megabyte JSON trees
-            supabase.from('saved_records')
+          const heavyRows = [];
+          const fetchHeavyDocsInParallel = async () => {
+            // Bandwidth Egress Defense: Check updated_at timestamps first for multi-megabyte JSON trees.
+            // Runs in parallel with lightweight/shipment/intake queries so heavy downloads start ~12s earlier.
+            const resHeavyHeaders = await supabase.from('saved_records')
               .select('id, record_type, period_label, period_year, period_month, saved_by_name, notes, updated_at')
-              .in('id', HEAVY_DOC_IDS),
-            Promise.resolve({ data: null }),
-            // Self-healing: load recent active operational shipment documents (<60 days) incrementally
-            fetchIncrementalShipments(),
-            // Historical Parts Saved History batches stored as individual intake_batch docs in saved_records
-            supabase.from('saved_records')
-              .select('*')
-              .eq('record_type', 'intake_batch')
-              .eq('is_deleted', false)
-              .not('id', 'ilike', 'test-probe-%')
-              .order('updated_at', { ascending: false })
-              .limit(200)
-          ]);
-          const systemRows = resSystem.data || [];
-          const heavyHeaders = resHeavyHeaders?.data || [];
-          const shipmentRows = resShipments?.data || [];
-          const intakeBatchRows = resIntakeBatches?.data || [];
+              .in('id', HEAVY_DOC_IDS);
+            const heavyHeaders = resHeavyHeaders?.data || [];
+            const resStockHeader = { data: null };
 
-
-          // Fetch all conditional heavy documents in parallel rather than sequentially
-          await Promise.all([
+            // Fetch all conditional heavy documents in parallel rather than sequentially
+            await Promise.all([
             (async () => {
           // 1. Conditional Egress Optimization for LIVE_MASTER_RECORD_ID:
           // Contains heavy forecasts, allocations, parts, and sites (~1-3 MB).
@@ -1193,13 +1298,17 @@ export function useCloudSync({
 
             if (needsLiveDownload) {
               try {
-                const { data: fullLiveDoc } = await supabase
-                  .from('saved_records')
-                  .select('*')
-                  .eq('id', LIVE_MASTER_RECORD_ID)
-                  .maybeSingle();
+                const { data: fullLiveDoc } = await withTimeout(
+                  supabase
+                    .from('saved_records')
+                    .select('*')
+                    .eq('id', LIVE_MASTER_RECORD_ID)
+                    .maybeSingle(),
+                  45000,
+                  LIVE_MASTER_RECORD_ID
+                );
                 if (fullLiveDoc) {
-                  systemRows.push(fullLiveDoc);
+                  heavyRows.push(fullLiveDoc);
                   if (fullLiveDoc.updated_at) {
                     try { localStorage.setItem('mdc_live_master_updated_at', fullLiveDoc.updated_at); } catch (e) {}
                     try { await dbStorage.setItem('mdc_live_master_updated_at', fullLiveDoc.updated_at); } catch (e) {}
@@ -1207,11 +1316,11 @@ export function useCloudSync({
                 }
               } catch (err) {
                 console.warn('Full live master fetch note:', err);
-                systemRows.push(remoteLiveHeader);
+                heavyRows.push(remoteLiveHeader);
               }
             } else {
               // Local state is up to date: reuse cached live doc without downloading megabytes
-              systemRows.push({
+              heavyRows.push({
                 ...remoteLiveHeader,
                 snapshot_data: {
                   isCleared: isExplicitlyCleared(),
@@ -1246,13 +1355,17 @@ export function useCloudSync({
 
             if (needsMasterlistDownload) {
               try {
-                const { data: fullMasterlistDoc } = await supabase
-                  .from('saved_records')
-                  .select('*')
-                  .eq('id', 'master_masterlist_data_registry')
-                  .maybeSingle();
+                const { data: fullMasterlistDoc } = await withTimeout(
+                  supabase
+                    .from('saved_records')
+                    .select('*')
+                    .eq('id', 'master_masterlist_data_registry')
+                    .maybeSingle(),
+                  45000,
+                  'master_masterlist_data_registry'
+                );
                 if (fullMasterlistDoc) {
-                  systemRows.push(fullMasterlistDoc);
+                  heavyRows.push(fullMasterlistDoc);
                   if (fullMasterlistDoc.updated_at) {
                     try { localStorage.setItem('mdc_masterlist_updated_at', fullMasterlistDoc.updated_at); } catch (e) {}
                     try { await dbStorage.setItem('mdc_masterlist_updated_at', fullMasterlistDoc.updated_at); } catch (e) {}
@@ -1260,10 +1373,10 @@ export function useCloudSync({
                 }
               } catch (err) {
                 console.warn('Full masterlist fetch note:', err);
-                systemRows.push(remoteMasterlistHeader);
+                heavyRows.push(remoteMasterlistHeader);
               }
             } else {
-              systemRows.push({
+              heavyRows.push({
                 ...remoteMasterlistHeader,
                 snapshot_data: masterlistData ? { masterlistData, lastUpdated: remoteMasterlistHeader.updated_at } : null
               });
@@ -1294,10 +1407,10 @@ export function useCloudSync({
             const isRemoteNewer = Boolean(remoteLiveInvHeader.updated_at && (!localInvUpdatedAt || remoteUpdatedMs > localUpdatedMs));
             const hasInMemoryDcUnits = Array.isArray(inventoryUnits) && inventoryUnits.some(isDcUnitCheck);
 
-            // Fast path: when in-memory React state already holds DC units and remote timestamp is unchanged,
-            // skip expensive multi-MB IndexedDB structured-clone reads on Safari's main thread.
-            if (!isForce && !isRemoteNewer && hasInMemoryDcUnits && remoteLiveInvHeader.notes !== '__CLEARED__') {
-              systemRows.push({
+            // Fast path: when remote timestamp is unchanged and we already have a verified local snapshot
+            // (even when Central DC legitimately has 0 in-stock units), skip re-downloading 4MB+.
+            if (!isForce && !isRemoteNewer && (hasInMemoryDcUnits || Boolean(localInvUpdatedAt)) && remoteLiveInvHeader.notes !== '__CLEARED__') {
+              heavyRows.push({
                 ...remoteLiveInvHeader,
                 _unchangedFromCache: true,
                 snapshot_data: { units: [] }
@@ -1323,13 +1436,17 @@ export function useCloudSync({
 
               if (needsInvDownload) {
                 try {
-                  const { data: fullInvDoc } = await supabase
-                    .from('saved_records')
-                    .select('*')
-                    .eq('id', 'live_master_dc_inventory')
-                    .maybeSingle();
+                  const { data: fullInvDoc } = await withTimeout(
+                    supabase
+                      .from('saved_records')
+                      .select('*')
+                      .eq('id', 'live_master_dc_inventory')
+                      .maybeSingle(),
+                    45000,
+                    'live_master_dc_inventory'
+                  );
                   if (fullInvDoc) {
-                    systemRows.push(fullInvDoc);
+                    heavyRows.push(fullInvDoc);
                     const fullRemoteMs = fullInvDoc.updated_at ? new Date(fullInvDoc.updated_at).getTime() : 0;
                     if (fullInvDoc.updated_at && (!localUpdatedMs || fullRemoteMs >= localUpdatedMs)) {
                       try { localStorage.setItem('mdc_live_inventory_updated_at', fullInvDoc.updated_at); } catch (e) {}
@@ -1342,10 +1459,10 @@ export function useCloudSync({
                   }
                 } catch (err) {
                   console.warn('Full live inventory fetch note:', err);
-                  systemRows.push(remoteLiveInvHeader);
+                  heavyRows.push(remoteLiveInvHeader);
                 }
               } else {
-                systemRows.push({
+                heavyRows.push({
                   ...remoteLiveInvHeader,
                   _unchangedFromCache: true,
                   snapshot_data: { units: effectiveCachedUnits }
@@ -1368,7 +1485,7 @@ export function useCloudSync({
             const localBranchMs = localBranchInvUpdatedAt ? new Date(localBranchInvUpdatedAt).getTime() : 0;
             const isRemoteBranchNewer = Boolean(remoteBranchInvHeader.updated_at && (!localBranchInvUpdatedAt || remoteBranchMs > localBranchMs));
             if (!isForce && !isRemoteBranchNewer && localBranchInvUpdatedAt && Array.isArray(inventoryUnits) && inventoryUnits.length > 0 && remoteBranchInvHeader.notes !== '__CLEARED__') {
-              systemRows.push({
+              heavyRows.push({
                 ...remoteBranchInvHeader,
                 _unchangedFromCache: true,
                 snapshot_data: { units: [] }
@@ -1381,13 +1498,17 @@ export function useCloudSync({
 
               if (needsBranchInvDownload) {
                 try {
-                  const { data: fullBranchDoc } = await supabase
-                    .from('saved_records')
-                    .select('*')
-                    .eq('id', 'master_branch_inventory_registry')
-                    .maybeSingle();
+                  const { data: fullBranchDoc } = await withTimeout(
+                    supabase
+                      .from('saved_records')
+                      .select('*')
+                      .eq('id', 'master_branch_inventory_registry')
+                      .maybeSingle(),
+                    45000,
+                    'master_branch_inventory_registry'
+                  );
                   if (fullBranchDoc) {
-                    systemRows.push(fullBranchDoc);
+                    heavyRows.push(fullBranchDoc);
                     if (fullBranchDoc.updated_at) {
                       try { localStorage.setItem('mdc_branch_inventory_updated_at', fullBranchDoc.updated_at); } catch (e) {}
                       try { await dbStorage.setItem('mdc_branch_inventory_updated_at', fullBranchDoc.updated_at); } catch (e) {}
@@ -1401,10 +1522,10 @@ export function useCloudSync({
                   }
                 } catch (err) {
                   console.warn('Full branch inventory fetch note:', err);
-                  systemRows.push(remoteBranchInvHeader);
+                  heavyRows.push(remoteBranchInvHeader);
                 }
               } else {
-                systemRows.push({
+                heavyRows.push({
                   ...remoteBranchInvHeader,
                   _unchangedFromCache: true,
                   snapshot_data: { units: cachedBranchUnits || [] }
@@ -1429,7 +1550,7 @@ export function useCloudSync({
 
             // Avoid deserializing 15MB master_used_parts_registry from IndexedDB on unrelated tabs when unchanged
             if (!isUsedPartsTab && !isTimestampMismatch && localUsedUpdatedAt) {
-              systemRows.push({ ...remoteUsedHeader, _unchangedFromCache: true, snapshot_data: { units: [] } });
+              heavyRows.push({ ...remoteUsedHeader, _unchangedFromCache: true, snapshot_data: { units: [] } });
             } else {
             let cachedUsed = null;
             try { cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry'); } catch (e) {}
@@ -1444,7 +1565,7 @@ export function useCloudSync({
                     'master_used_parts_registry'
                   );
                   if (fullUsedDoc) {
-                    systemRows.push(fullUsedDoc);
+                    heavyRows.push(fullUsedDoc);
                     if (fullUsedDoc.updated_at) {
                       try { localStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at); } catch (e) {}
                       dbStorage.setItem('mdc_used_parts_registry_updated_at', fullUsedDoc.updated_at).catch(() => {});
@@ -1457,7 +1578,7 @@ export function useCloudSync({
                 // Lazy-load the 15MB historical used parts archive ONLY when the user visits
                 // Used Parts / Parts Requests — never burn Safari RAM & CPU on unrelated tabs.
                 if (hasLocalUsed) {
-                  systemRows.push({
+                  heavyRows.push({
                     ...remoteUsedHeader,
                     _unchangedFromCache: true,
                     snapshot_data: { records: cachedUsed || [] }
@@ -1465,7 +1586,7 @@ export function useCloudSync({
                 }
               }
             } else {
-              systemRows.push({
+              heavyRows.push({
                 ...remoteUsedHeader,
                 _unchangedFromCache: true,
                 snapshot_data: { records: cachedUsed || [] }
@@ -1510,7 +1631,7 @@ export function useCloudSync({
             if (isLocalStrictlyNewer) {
               // Local user has NEWER inventory snapshot than cloud!
               // NEVER overwrite local with stale cloud data.
-              systemRows.push({
+              heavyRows.push({
                 ...remoteFixablyHeader,
                 snapshot_data: cachedFixably,
                 updated_at: localFixablyUpdatedAt
@@ -1545,11 +1666,15 @@ export function useCloudSync({
 
               if (needsFixablyDownload) {
                 try {
-                  const { data: fullFixablyDoc } = await supabase
-                    .from('saved_records')
-                    .select('*')
-                    .eq('id', 'master_fixably_inventory_snapshot')
-                    .maybeSingle();
+                  const { data: fullFixablyDoc } = await withTimeout(
+                    supabase
+                      .from('saved_records')
+                      .select('*')
+                      .eq('id', 'master_fixably_inventory_snapshot')
+                      .maybeSingle(),
+                    45000,
+                    'master_fixably_inventory_snapshot'
+                  );
                   if (fullFixablyDoc) {
                     const cloudDocMs = fullFixablyDoc.updated_at ? new Date(fullFixablyDoc.updated_at).getTime() : 0;
                     const cloudHasTransfers = Boolean(
@@ -1558,7 +1683,7 @@ export function useCloudSync({
                     );
                     // Double check before applying: ensure cloud document is NOT older than local AND does not strip transfers!
                     if ((!hasLocalFixably || cloudDocMs >= localMs) && (!hasLocalFixably || !localHasTransfers || cloudHasTransfers)) {
-                      systemRows.push(fullFixablyDoc);
+                      heavyRows.push(fullFixablyDoc);
                       const effectiveUpdated = fullFixablyDoc.updated_at || new Date().toISOString();
                       try {
                         localStorage.setItem('mdc_fixably_updated_at', effectiveUpdated);
@@ -1580,7 +1705,7 @@ export function useCloudSync({
                       }
                     } else {
                       // Local is newer OR has reconciled transfers that cloud lacks: retain local snapshot and heal cloud!
-                      systemRows.push({
+                      heavyRows.push({
                         ...remoteFixablyHeader,
                         snapshot_data: cachedFixably,
                         updated_at: localFixablyUpdatedAt
@@ -1610,10 +1735,10 @@ export function useCloudSync({
                   }
                 } catch (err) {
                   console.warn('Full fixably snapshot fetch note:', err);
-                  systemRows.push(remoteFixablyHeader);
+                  heavyRows.push(remoteFixablyHeader);
                 }
               } else {
-                systemRows.push({
+                heavyRows.push({
                   ...remoteFixablyHeader,
                   snapshot_data: cachedFixably || null
                 });
@@ -1672,10 +1797,73 @@ export function useCloudSync({
           }
 
           if (stockTransferRow) {
-            systemRows.push(stockTransferRow);
+            heavyRows.push(stockTransferRow);
           }
             })()
           ]);
+          };
+
+          const fetchIncrementalIntakeBatches = async () => {
+            if (canReuseUserCache) {
+              try {
+                const persisted = await dbStorage.getItem('mdc_saved_records_intakes_cache');
+                if (persisted?.maxUpdatedAt && Array.isArray(persisted.rows) && persisted.rows.length > 0) {
+                  const deltaRes = await supabase.from('saved_records')
+                    .select('*')
+                    .eq('record_type', 'intake_batch')
+                    .eq('is_deleted', false)
+                    .not('id', 'ilike', 'test-probe-%')
+                    .gt('updated_at', persisted.maxUpdatedAt)
+                    .order('updated_at', { ascending: true })
+                    .limit(200);
+                  if (!deltaRes.error && Array.isArray(deltaRes.data)) {
+                    if (deltaRes.data.length === 0) {
+                      return { data: persisted.rows, error: null };
+                    }
+                    const map = new Map();
+                    persisted.rows.forEach((r) => { if (r?.id) map.set(r.id, r); });
+                    let maxTs = persisted.maxUpdatedAt;
+                    deltaRes.data.forEach((r) => {
+                      if (r?.id) map.set(r.id, r);
+                      if (r?.updated_at && r.updated_at > maxTs) maxTs = r.updated_at;
+                    });
+                    const merged = Array.from(map.values());
+                    dbStorage.setItem('mdc_saved_records_intakes_cache', { maxUpdatedAt: maxTs, rows: merged }, { skipLocalStorage: true }).catch(() => {});
+                    return { data: merged, error: null };
+                  }
+                }
+              } catch {}
+            }
+            const fullRes = await supabase.from('saved_records')
+              .select('*')
+              .eq('record_type', 'intake_batch')
+              .eq('is_deleted', false)
+              .not('id', 'ilike', 'test-probe-%')
+              .order('updated_at', { ascending: false })
+              .limit(200);
+            if (!fullRes.error && Array.isArray(fullRes.data) && canReuseUserCache) {
+              let maxTs = null;
+              fullRes.data.forEach((r) => {
+                if (r?.updated_at && (!maxTs || r.updated_at > maxTs)) maxTs = r.updated_at;
+              });
+              if (maxTs) {
+                dbStorage.setItem('mdc_saved_records_intakes_cache', { maxUpdatedAt: maxTs, rows: fullRes.data }, { skipLocalStorage: true }).catch(() => {});
+              }
+            }
+            return fullRes;
+          };
+
+          const [resSystem, , resShipments, resIntakeBatches] = await Promise.all([
+            fetchChangedLightweightDocs(),
+            fetchHeavyDocsInParallel(),
+            // Self-healing: load recent active operational shipment documents (<60 days) incrementally
+            fetchIncrementalShipments(),
+            // Historical Parts Saved History batches stored as individual intake_batch docs in saved_records
+            fetchIncrementalIntakeBatches()
+          ]);
+          const systemRows = [...(resSystem?.data || []), ...heavyRows];
+          const shipmentRows = resShipments?.data || [];
+          const intakeBatchRows = resIntakeBatches?.data || [];
 
           return { data: [...systemRows, ...shipmentRows, ...intakeBatchRows] };
         })() : Promise.resolve({ data: null }),
@@ -1715,7 +1903,7 @@ export function useCloudSync({
 
           const allParts = [];
           const pageSize = 1000;
-          const PARALLEL_PART_PAGES = 3;
+          const PARALLEL_PART_PAGES = 8;
           let batchOffset = 0;
           while (true) {
             const offsets = Array.from({ length: PARALLEL_PART_PAGES }, (_, idx) => batchOffset + idx * pageSize);
@@ -4559,7 +4747,7 @@ export function useCloudSync({
     };
 
     const runWithWatchdog = () =>
-      withTimeout(executeHydration(), 45000, 'hydrateFromSupabase').catch((err) => {
+      withTimeout(executeHydration(), 120000, 'hydrateFromSupabase').catch((err) => {
         console.warn('[CloudSync] Hydration aborted/timed out:', err?.message);
         return false;
       });
