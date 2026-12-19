@@ -720,13 +720,15 @@ export function useCloudSync({
         const pageSize = 1000;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
-        // Run fast index-only updated_at probe scoped to the same active rows as cachedUnits
-        // (excluding deleted/used rows so estimated count matches cachedUnits.length).
+        // Run fast (~220ms) index-only updated_at probe scoped to active rows.
+        // Do NOT request count:'estimated' here because Postgres planner estimates on filtered OR
+        // predicates return wildly inaccurate counts (e.g. 1001 vs 3036 active rows), causing
+        // permanent cache misses and forcing a full re-download on every sync.
         if (!isForce && hasValidLocalCache && localInvUpdatedAt) {
           try {
-            const { data: latestRow, count: estimatedDbCount, error: probeErr } = await supabase
+            const { data: latestRow, error: probeErr } = await supabase
               .from('inventory_units')
-              .select('updated_at', { count: 'estimated' })
+              .select('updated_at')
               .or('is_deleted.is.null,is_deleted.eq.false')
               .neq('status', 'used')
               .order('updated_at', { ascending: false })
@@ -735,16 +737,7 @@ export function useCloudSync({
 
             if (!probeErr && latestRow?.updated_at) {
               const remoteUpdatedAt = latestRow.updated_at;
-              const timestampsMatch = (remoteUpdatedAt === localInvUpdatedAt);
-              // Allow minor planner reltuples drift; only distrust cache if estimated count dropped drastically
-              const countLooksConsistent = (
-                estimatedDbCount === null ||
-                estimatedDbCount === undefined ||
-                estimatedDbCount === 0 ||
-                Math.abs(estimatedDbCount - cachedUnits.length) <= Math.max(50, Math.round(cachedUnits.length * 0.15))
-              );
-
-              if (timestampsMatch && countLooksConsistent) {
+              if (remoteUpdatedAt === localInvUpdatedAt) {
                 console.debug(`[CloudSync Egress Defense] inventory_units unchanged (${cachedUnits.length} raw DB units, ${remoteUpdatedAt}). Skipped bulk download.`);
                 return { data: cachedUnits, error: null, fromCache: true };
               }
@@ -833,14 +826,14 @@ export function useCloudSync({
           }
         }
 
-        // Fetch active inventory_units in parallel 4-page waves (~1 round-trip for 3,000+ rows)
-        // with automatic fallback to sequential keyset backoff on transient 57014/5xx errors.
+        // Fetch active inventory_units in 2-page waves to balance round-trips without saturating
+        // remote/Tailscale tunnels, falling back to keyset backoff on transient 57014/5xx errors.
         const rows = [];
         let useStarFallback = false;
         let filterIsDeleted = true;
         let currentLimit = pageSize;
         let parallelFailed = false;
-        const PARALLEL_INV_PAGES = 4;
+        const PARALLEL_INV_PAGES = 2;
         let waveOffset = 0;
 
         while (!parallelFailed) {
@@ -1903,7 +1896,7 @@ export function useCloudSync({
 
           const allParts = [];
           const pageSize = 1000;
-          const PARALLEL_PART_PAGES = 8;
+          const PARALLEL_PART_PAGES = 3;
           let batchOffset = 0;
           while (true) {
             const offsets = Array.from({ length: PARALLEL_PART_PAGES }, (_, idx) => batchOffset + idx * pageSize);
