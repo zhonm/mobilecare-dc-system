@@ -25,6 +25,7 @@ import { resolveSiteFromSheetOrCode } from '../utils/siteResolver';
 import { formatSiteOwner, normalizeSiteCode, recordPartTransfer } from '../services/transferHistoryService';
 import { buildScanInAuditRecord, appendScanInAuditRecords, isDcAuditSite } from '../services/scanInAuditService';
 import { parseKgbUsedFile, matchAndReconcileKgbConsumption, MASTER_USED_PARTS_REGISTRY_DOC_ID } from '../utils/kgbConsumptionEngine';
+import { isCtsUnit, getCtsAccessPolicy } from '../utils/ctsPermissions';
 
 export { getBasePoNumber, consolidatePurchaseOrdersList, consolidateDcIntakeRecordsList };
 
@@ -2585,6 +2586,48 @@ export function useInventory({
     if (!serialNumber) return { success: false, error: 'Missing serial number' };
     const cleanSerial = String(serialNumber).trim().toUpperCase();
 
+    // Permission Guard: Enforce CTS ownership & DC-transfer lock before mutating
+    const existingTarget = (inventoryUnits || []).find(
+      u => String(u?.serial_number || '').trim().toUpperCase() === cleanSerial
+    );
+    if (existingTarget && isCtsUnit(existingTarget) && currentUser) {
+      const policy = getCtsAccessPolicy(existingTarget, currentUser, sites);
+      if (!policy.canEdit) {
+        const msg = policy.lockReason || 'You do not have permission to modify this CTS record.';
+        if (typeof showToast === 'function') showToast(msg, 'error');
+        return { success: false, error: msg, locked: true };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const isCtsRecord = Boolean(existingTarget && isCtsUnit(existingTarget));
+    const trackedCtsFields = [
+      'cts_stock_type',
+      'cts_repair_id',
+      'cts_co_number',
+      'cts_ar_number',
+      'cts_remarks',
+      'cts_model',
+      'cts_part_description',
+      'box_number',
+      'notes',
+      'status'
+    ];
+    const fieldDiffs = [];
+    if (isCtsRecord && existingTarget) {
+      for (const field of trackedCtsFields) {
+        const incoming = field === 'box_number'
+          ? (updates.box_number !== undefined ? updates.box_number : updates.boxNumber)
+          : updates[field];
+        if (incoming === undefined) continue;
+        const prevVal = String(existingTarget[field] ?? '').trim();
+        const nextVal = String(incoming ?? '').trim();
+        if (prevVal !== nextVal) {
+          fieldDiffs.push(`${field}: "${prevVal || '—'}" -> "${nextVal || '—'}"`);
+        }
+      }
+    }
+
     let updatedUnit = null;
     setInventoryUnits(prev => {
       const updated = (prev || []).map(u => {
@@ -2594,7 +2637,17 @@ export function useInventory({
             box_number: updates.box_number !== undefined ? updates.box_number : (updates.boxNumber !== undefined ? updates.boxNumber : u.box_number),
             notes: updates.notes !== undefined ? updates.notes : u.notes,
             work_order_number: updates.work_order_number !== undefined ? updates.work_order_number : u.work_order_number,
-            status: updates.status !== undefined ? updates.status : u.status
+            status: updates.status !== undefined ? updates.status : u.status,
+            ...(updates.cts_stock_type !== undefined ? { cts_stock_type: updates.cts_stock_type } : {}),
+            ...(updates.cts_repair_id !== undefined ? { cts_repair_id: updates.cts_repair_id } : {}),
+            ...(updates.cts_co_number !== undefined ? { cts_co_number: updates.cts_co_number } : {}),
+            ...(updates.cts_ar_number !== undefined ? { cts_ar_number: updates.cts_ar_number } : {}),
+            ...(updates.cts_remarks !== undefined ? { cts_remarks: updates.cts_remarks } : {}),
+            ...(updates.cts_model !== undefined ? { cts_model: updates.cts_model } : {}),
+            ...(updates.cts_part_description !== undefined ? { cts_part_description: updates.cts_part_description } : {}),
+            ...(updates.cts_submitted_to_dc_at !== undefined ? { cts_submitted_to_dc_at: updates.cts_submitted_to_dc_at } : {}),
+            ...(updates.cts_submitted_by !== undefined ? { cts_submitted_by: updates.cts_submitted_by } : {}),
+            updated_at: nowIso
           };
           return updatedUnit;
         }
@@ -2609,15 +2662,46 @@ export function useInventory({
 
     if (supabase) {
       try {
-        await supabase.from('inventory_units').update({
-          box_number: updates.box_number || updates.boxNumber,
-          notes: updates.notes,
-          work_order_number: updates.work_order_number,
-          status: updates.status
-        }).eq('serial_number', cleanSerial);
+        const basePatch = { updated_at: nowIso };
+        if (updates.box_number !== undefined || updates.boxNumber !== undefined) {
+          basePatch.box_number = updates.box_number ?? updates.boxNumber;
+        }
+        if (updates.notes !== undefined) basePatch.notes = updates.notes;
+        if (updates.work_order_number !== undefined) basePatch.work_order_number = updates.work_order_number;
+        if (updates.status !== undefined) basePatch.status = updates.status;
+
+        const extendedPatch = {
+          ...basePatch,
+          ...(isCtsRecord ? { is_cts: true } : {}),
+          ...(updates.cts_stock_type !== undefined ? { cts_stock_type: updates.cts_stock_type } : {}),
+          ...(updates.cts_repair_id !== undefined ? { cts_repair_id: updates.cts_repair_id } : {}),
+          ...(updates.cts_co_number !== undefined ? { cts_co_number: updates.cts_co_number } : {}),
+          ...(updates.cts_ar_number !== undefined ? { cts_ar_number: updates.cts_ar_number } : {}),
+          ...(updates.cts_remarks !== undefined ? { cts_remarks: updates.cts_remarks } : {}),
+          ...(updates.cts_model !== undefined ? { cts_model: updates.cts_model } : {}),
+          ...(updates.cts_part_description !== undefined ? { cts_part_description: updates.cts_part_description } : {}),
+          ...(updates.cts_submitted_to_dc_at !== undefined ? { cts_submitted_to_dc_at: updates.cts_submitted_to_dc_at } : {}),
+          ...(updates.cts_submitted_by !== undefined ? { cts_submitted_by: updates.cts_submitted_by } : {})
+        };
+
+        const { error: extErr } = await supabase
+          .from('inventory_units')
+          .update(extendedPatch)
+          .eq('serial_number', cleanSerial);
+        if (extErr && (extErr.code === '42703' || extErr.code === 'PGRST204' || /column/i.test(extErr.message || ''))) {
+          await supabase.from('inventory_units').update(basePatch).eq('serial_number', cleanSerial);
+        }
       } catch (e) {
         console.warn('updateUnitDetails cloud sync notice:', e.message);
       }
+    }
+
+    if (isCtsRecord && fieldDiffs.length > 0 && typeof logAuditEvent === 'function') {
+      logAuditEvent({
+        action: 'CTS_STOCK_UPDATED',
+        module: 'CTS Stock Monitor',
+        details: `Updated CTS #${cleanSerial} (${existingTarget?.cts_origin_site || existingTarget?.site_code || 'Branch'}) by ${currentUser?.fullName || currentUser?.email || 'User'}: ${fieldDiffs.join('; ')}`
+      });
     }
 
     if (broadcastCloudEvent) {
@@ -2629,7 +2713,66 @@ export function useInventory({
     }
 
     showToast(`Updated part details for serial #${cleanSerial}`, 'success');
-    return { success: true, unit: updatedUnit };
+    return { success: true, unit: updatedUnit, diffs: fieldDiffs };
+  };
+
+  /**
+   * Branch-initiated workflow: marks an editable branch CTS unit as Ready for DC Transfer
+   * (status -> 'on_hold', stamps cts_submitted_to_dc_at & cts_submitted_by, logs audit trail,
+   * and notifies Central DC via Realtime broadcast).
+   */
+  const submitCtsUnitToDc = async (serialNumber, { notes } = {}) => {
+    if (!serialNumber) return { success: false, error: 'Missing serial number' };
+    const cleanSerial = String(serialNumber).trim().toUpperCase();
+    const existingTarget = (inventoryUnits || []).find(
+      u => String(u?.serial_number || '').trim().toUpperCase() === cleanSerial
+    );
+    if (!existingTarget || !isCtsUnit(existingTarget)) {
+      return { success: false, error: 'CTS record not found.' };
+    }
+    if (currentUser) {
+      const policy = getCtsAccessPolicy(existingTarget, currentUser, sites);
+      if (!policy.canEdit) {
+        const msg = policy.lockReason || 'You do not have permission to submit this CTS record.';
+        if (typeof showToast === 'function') showToast(msg, 'error');
+        return { success: false, error: msg, locked: true };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName = currentUser?.fullName || currentUser?.email || 'Branch Staff';
+    const nextNotes = notes !== undefined
+      ? notes
+      : (existingTarget.notes ? `${existingTarget.notes} | Submitted to DC` : 'Submitted to DC for transfer');
+
+    const res = await updateUnitDetails(cleanSerial, {
+      status: 'on_hold',
+      notes: nextNotes,
+      cts_submitted_to_dc_at: nowIso,
+      cts_submitted_by: actorName
+    });
+
+    if (res?.success) {
+      if (typeof logAuditEvent === 'function') {
+        logAuditEvent({
+          action: 'CTS_SUBMITTED_TO_DC',
+          module: 'CTS Stock Monitor',
+          details: `Submitted CTS #${cleanSerial} (${existingTarget?.cts_origin_site || existingTarget?.site_code || 'Branch'}) for DC transfer by ${actorName}.`
+        });
+      }
+      if (broadcastCloudEvent) {
+        broadcastCloudEvent('CTS_SUBMITTED_TO_DC', {
+          serialNumber: cleanSerial,
+          originSite: existingTarget?.cts_origin_site || existingTarget?.site_code || null,
+          submittedBy: actorName,
+          submittedAt: nowIso
+        });
+      }
+      if (typeof showToast === 'function') {
+        showToast(`CTS #${cleanSerial} submitted for DC transfer (On Hold).`, 'success');
+      }
+    }
+    return res;
   };
 
   const batchAddScanInUnits = async (
@@ -4588,6 +4731,7 @@ export function useInventory({
     confirmCtsUnitsReceived,
     updateUnitAssignment,
     updateUnitDetails,
+    submitCtsUnitToDc,
     batchAddScanInUnits,
     commitUnitsToStock,
     addScanOutUnit,

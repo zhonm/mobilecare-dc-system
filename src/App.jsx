@@ -37,6 +37,7 @@ const RequestParts = lazy(() => import('./components/RequestParts'));
 const Feedback = lazy(() => import('./components/Feedback'));
 const DriveDocumentHub = lazy(() => import('./components/DriveDocumentHub'));
 const ConsumablesToolsModule = lazy(() => import('./components/ConsumablesToolsModule'));
+const CtsMonitor = lazy(() => import('./components/CtsMonitor'));
 
 function ModuleLoadingFallback() {
   return (
@@ -208,6 +209,8 @@ function MainApp() {
         return <SiteTransfersFifoReport />;
       case 'dc-stock-monitoring':
         return <DcStockMonitoring />;
+      case 'cts-monitor':
+        return <CtsMonitor />;
       case 'forecast-reports':
         return <ForecastingReports />;
       case 'audit':

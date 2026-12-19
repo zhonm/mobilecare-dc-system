@@ -83,6 +83,11 @@ export default function Header() {
       section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Network Visibility' : 'Operations & Logistics', 
       showCategories: false 
     },
+    'cts-monitor': {
+      title: 'CTS Stock Monitor',
+      section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Network Visibility' : 'Operations & Logistics',
+      showCategories: false
+    },
     feedback: {
       title: 'Developer Direct Support',
       section: 'Support & Help',

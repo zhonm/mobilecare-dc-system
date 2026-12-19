@@ -1140,7 +1140,8 @@ export function useCloudSync({
               'master_kgb_upload_history_registry',
               'cleared_sites_registry',
               'deleted_unit_serials_registry',
-              'master_fixably_inventory_snapshot'
+              'master_fixably_inventory_snapshot',
+              'master_cts_stock_registry'
             ];
             const PMG_HEAVY_IDS = [
               'master_branch_inventory_registry',
@@ -1178,23 +1179,36 @@ export function useCloudSync({
                     pmgHeavyRows.push({ ...hdr, snapshot_data: { units: cachedBranch } });
                   }
                 } else if (hdr.id === 'master_used_parts_registry') {
+                  // 15MB+ historical used parts archive: lazy-load ONLY when viewing Used Parts / Parts Requests
+                  // so PMG logins and dashboard/CTS syncs never stall for 45s+ downloading 15MB over Tailscale.
+                  const currentTab = activeTabRef.current || (typeof window !== 'undefined' ? window.location.hash.replace(/^#\/?/, '') : '');
+                  const isUsedPartsTab = currentTab === 'used-parts' || currentTab === 'parts-requests' || currentTab === 'request-parts';
                   const localTs = localStorage.getItem('mdc_used_parts_registry_updated_at') || await dbStorage.getItem('mdc_used_parts_registry_updated_at').catch(() => null);
-                  const cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null);
-                  if (!Array.isArray(cachedUsed) || cachedUsed.length === 0 || hdr.updated_at !== localTs) {
-                    const { data: doc } = await withTimeout(
-                      supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
-                      10000,
-                      'pmg_used_parts'
-                    ).catch(() => ({ data: null }));
-                    if (doc) {
-                      pmgHeavyRows.push(doc);
-                      if (doc.updated_at) {
-                        try { localStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at); } catch (e) {}
-                        dbStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at).catch(() => {});
-                      }
-                    }
+                  if (!isUsedPartsTab && localTs && hdr.updated_at === localTs) {
+                    pmgHeavyRows.push({ ...hdr, _unchangedFromCache: true, snapshot_data: { units: [] } });
                   } else {
-                    pmgHeavyRows.push({ ...hdr, snapshot_data: { records: cachedUsed } });
+                    const cachedUsed = await dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null);
+                    const hasLocalUsed = Array.isArray(cachedUsed) && cachedUsed.length > 0;
+                    if (!hasLocalUsed || hdr.updated_at !== localTs) {
+                      if (isUsedPartsTab) {
+                        const { data: doc } = await withTimeout(
+                          supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
+                          25000,
+                          'pmg_used_parts'
+                        ).catch(() => ({ data: null }));
+                        if (doc) {
+                          pmgHeavyRows.push(doc);
+                          if (doc.updated_at) {
+                            try { localStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at); } catch (e) {}
+                            dbStorage.setItem('mdc_used_parts_registry_updated_at', doc.updated_at).catch(() => {});
+                          }
+                        }
+                      } else if (hasLocalUsed) {
+                        pmgHeavyRows.push({ ...hdr, _unchangedFromCache: true, snapshot_data: { records: cachedUsed } });
+                      }
+                    } else {
+                      pmgHeavyRows.push({ ...hdr, _unchangedFromCache: true, snapshot_data: { records: cachedUsed } });
+                    }
                   }
                 } else if (hdr.id === 'master_fixably_inventory_snapshot') {
                   const localTs = localStorage.getItem('mdc_fixably_snapshot_timestamp') || localStorage.getItem('mdc_fixably_updated_at');
@@ -1878,9 +1892,9 @@ export function useCloudSync({
           })
         ) : Promise.resolve({ data: null }),
         shouldFetch('parts') ? (async () => {
-          // Fast count probe ONLY when real Supabase part UUIDs are already loaded in memory and not a forced hard pull
+          // Fast count probe + IndexedDB catalog cache so reloads skip re-downloading 4.3MB (6,600+ rows)
           const hasSupabasePartUuids = Array.isArray(parts) && parts.some(p => isUUID(p?.id));
-          if (!isForce && hasSupabasePartUuids && Array.isArray(parts) && parts.length >= FULL_MERGED_CATALOG_MIN_PARTS) {
+          if (!isForce) {
             try {
               const cachedDbCount = parseInt(localStorage.getItem('mdc_parts_db_count') || '0', 10);
               if (cachedDbCount > 0) {
@@ -1888,7 +1902,13 @@ export function useCloudSync({
                   .from('parts')
                   .select('id', { count: 'exact', head: true });
                 if (!cntErr && livePartsCount === cachedDbCount) {
-                  return { data: null, error: null, skippedUnchanged: true };
+                  if (hasSupabasePartUuids && Array.isArray(parts) && parts.length >= FULL_MERGED_CATALOG_MIN_PARTS) {
+                    return { data: null, error: null, skippedUnchanged: true };
+                  }
+                  const cachedDbParts = await dbStorage.getItem('mdc_raw_db_parts_catalog').catch(() => null);
+                  if (Array.isArray(cachedDbParts) && cachedDbParts.length === cachedDbCount) {
+                    return { data: cachedDbParts, error: null, fromCache: true };
+                  }
                 }
               }
             } catch (e) {}
@@ -1924,6 +1944,7 @@ export function useCloudSync({
           }
           if (allParts.length > 0) {
             try { localStorage.setItem('mdc_parts_db_count', String(allParts.length)); } catch (e) {}
+            dbStorage.setItem('mdc_raw_db_parts_catalog', allParts, { skipLocalStorage: true }).catch(() => {});
           }
           return { data: allParts, error: null };
         })() : Promise.resolve({ data: null }),

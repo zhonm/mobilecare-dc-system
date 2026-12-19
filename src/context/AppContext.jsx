@@ -953,6 +953,7 @@ export function AppProvider({ children }) {
         clearSiteParts: inventory.clearSiteParts,
         updateUnitAssignment: inventory.updateUnitAssignment,
         updateUnitDetails: inventory.updateUnitDetails,
+        submitCtsUnitToDc: inventory.submitCtsUnitToDc,
         batchAddScanInUnits: inventory.batchAddScanInUnits,
         commitUnitsToStock: inventory.commitUnitsToStock,
         addScanOutUnit: inventory.addScanOutUnit,

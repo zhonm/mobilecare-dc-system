@@ -28,7 +28,8 @@ import {
   HardDrive,
   MessageSquare,
   Activity,
-  Wrench
+  Wrench,
+  ArrowLeftRight
 } from 'lucide-react';
 
 export default function Sidebar() {
@@ -154,6 +155,7 @@ export default function Sidebar() {
     { id: 'scan-in', label: 'Receive Scan-In', icon: Barcode, section: 'Operations & Logistics' },
     { id: 'scan-out', label: 'Pack Scan-Out', icon: PackageCheck, badge: pendingShipmentsCount, section: 'Operations & Logistics' },
     { id: 'shipments', label: 'Outbound Shipments', icon: Truck, section: 'Operations & Logistics' },
+    { id: 'cts-monitor', label: 'CTS Stock Monitor', icon: ArrowLeftRight, section: 'Operations & Logistics' },
     {
       id: 'parts-group',
       label: 'Multi-Site & Stock',

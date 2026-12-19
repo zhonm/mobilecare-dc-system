@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { resolveSite } from '../utils/appContextHelpers';
 import { isShipmentActive } from '../utils/shipmentHelpers';
+import { isCtsUnit } from '../utils/ctsPermissions';
 import mobileCareLogo from '../assets/mdc logo-noBG.png';
 import {
   LayoutDashboard,
@@ -16,7 +17,8 @@ import {
   Building2,
   PackageCheck,
   RefreshCw,
-  Users
+  Users,
+  ArrowLeftRight
 } from 'lucide-react';
 
 export default function PmgSidebar() {
@@ -105,6 +107,10 @@ export default function PmgSidebar() {
     }).length;
   }, [isSiteSupervisor, usersList, userSite]);
 
+  const totalCtsCount = useMemo(() => {
+    return (inventoryUnits || []).filter(isCtsUnit).length;
+  }, [inventoryUnits]);
+
   // PMG Navigation Items with rich subtitles and enlarged layout
   const pmgNavItems = [
     {
@@ -184,6 +190,19 @@ export default function PmgSidebar() {
         if (setPmgSubTab) setPmgSubTab('multi_site');
       },
       isActive: activeTab === 'multi-site'
+    },
+    {
+      id: 'cts-monitor',
+      label: 'CTS Stock Monitor',
+      description: 'All-site CTS view & branch edit',
+      section: 'Network Visibility',
+      icon: ArrowLeftRight,
+      badge: totalCtsCount,
+      badgeColor: '#0f766e',
+      onClick: () => {
+        setActiveTab('cts-monitor');
+      },
+      isActive: activeTab === 'cts-monitor'
     },
     ...(isSiteSupervisor
       ? [
