@@ -276,6 +276,9 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       const rightColX = rightBoxX + 3.5;
       const rightValX = pageWidth - margin - 3.5;
 
+      const rawTransferSlip = String(shipment.transfer_slip_number || shipment.transfer_slip || '').trim();
+      const hasTransferSlip = Boolean(rawTransferSlip && rawTransferSlip.toUpperCase() !== 'N/A');
+
       const metaRows = [
         { label: 'INVOICE REF:', val: shipment.invoice_ref || shipment.shipment_number || '___________________', boldVal: true },
         { label: 'CREATED DATE:', val: createdDateStr },
@@ -283,15 +286,24 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
         { label: 'TRACKING NUMBER:', val: trackingNumberStr },
         { label: 'BOX/S #:', val: boxDisplay },
         { label: 'COURIER:', val: getShipmentCourierDisplay(shipment, items) },
-        ...((shipment.transfer_slip_number || shipment.transfer_slip) ? [{ label: 'TRANSFER SLIP #:', val: (shipment.transfer_slip_number || shipment.transfer_slip) }] : [])
+        {
+          label: 'TRANSFER SLIP #:',
+          val: hasTransferSlip ? rawTransferSlip : '',
+          isManualWriteLine: !hasTransferSlip,
+          extraSpaceBefore: hasTransferSlip ? 0 : 3.5
+        }
       ];
 
       const metaGap = 3.2;
       const metaBoxPadTop = 3.6;
-      const metaBoxPadBottom = 2.4;
+      const metaBoxPadBottom = hasTransferSlip ? 2.4 : 3.0;
+      const totalMetaRowsHeight = metaRows.reduce((acc, row, idx) => {
+        if (idx === 0) return 0;
+        return acc + metaGap + (row.extraSpaceBefore || 0);
+      }, 0);
       const metaBoxHeight = Math.max(
         (compLastLineY + 1.2) - headerTopY,
-        metaBoxPadTop + ((metaRows.length - 1) * metaGap) + metaBoxPadBottom + 1.5
+        metaBoxPadTop + totalMetaRowsHeight + metaBoxPadBottom + 1.5
       );
 
       doc.setFillColor(248, 250, 252);
@@ -300,17 +312,26 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       doc.roundedRect(rightBoxX, headerTopY, rightBoxWidth, metaBoxHeight, 1.5, 1.5, 'FD');
 
       let metaY = headerTopY + metaBoxPadTop + 0.6;
-      metaRows.forEach(row => {
+      metaRows.forEach((row, idx) => {
+        if (idx > 0) {
+          metaY += metaGap + (row.extraSpaceBefore || 0);
+        }
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(6.8);
         doc.setTextColor(71, 85, 105);
         doc.text(row.label, rightColX, metaY);
 
-        doc.setFont('helvetica', row.boldVal ? 'bold' : 'normal');
-        doc.setFontSize(7.2);
-        doc.setTextColor(15, 23, 42);
-        doc.text(String(row.val), rightValX, metaY, { align: 'right' });
-        metaY += metaGap;
+        if (row.isManualWriteLine) {
+          const lineStartX = rightColX + 24;
+          doc.setDrawColor(100, 116, 139);
+          doc.setLineWidth(0.3);
+          doc.line(lineStartX, metaY + 0.6, rightValX, metaY + 0.6);
+        } else {
+          doc.setFont('helvetica', row.boldVal ? 'bold' : 'normal');
+          doc.setFontSize(7.2);
+          doc.setTextColor(15, 23, 42);
+          doc.text(String(row.val), rightValX, metaY, { align: 'right' });
+        }
       });
 
       // Ship To Section (with clean divider & generous breathing room below Header)
@@ -503,7 +524,7 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
           ? 'OPENED'
           : item.cts_seal_status === 'Sealed'
           ? 'SEALED'
-          : 'CHECK';
+          : 'OPENED\nSEALED';
 
         return [
           globalIndex,
@@ -567,13 +588,29 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
           if (hookData.section === 'body' && hookData.column.index === 6) {
             const val = String(hookData.cell.raw || '').toUpperCase();
             if (val === 'OPENED') {
-              hookData.cell.styles.textColor = [180, 83, 9];
-              hookData.cell.styles.fillColor = [255, 251, 235];
+              hookData.cell.styles.textColor = [220, 38, 38]; // Red 600
+              hookData.cell.styles.fillColor = [254, 242, 242]; // Red 50
             } else if (val === 'SEALED') {
-              hookData.cell.styles.textColor = [15, 118, 110];
-              hookData.cell.styles.fillColor = [240, 253, 250];
+              hookData.cell.styles.textColor = [21, 128, 61]; // Green 700
+              hookData.cell.styles.fillColor = [240, 253, 244]; // Green 50
             } else {
-              hookData.cell.styles.textColor = [100, 116, 139];
+              // Dual-color fallback ("OPENED" in red, "SEALED" in green) drawn in didDrawCell
+              hookData.cell.text = ['', ''];
+            }
+          }
+        },
+        didDrawCell: (hookData) => {
+          if (hookData.section === 'body' && hookData.column.index === 6) {
+            const val = String(hookData.cell.raw || '').toUpperCase();
+            if (val !== 'OPENED' && val !== 'SEALED') {
+              const centerX = hookData.cell.x + (hookData.cell.width / 2);
+              const midY = hookData.cell.y + (hookData.cell.height / 2);
+              doc.setFont('helvetica', 'bold');
+              doc.setFontSize(6.2);
+              doc.setTextColor(220, 38, 38); // Red 600
+              doc.text('OPENED', centerX, midY - 1.1, { align: 'center' });
+              doc.setTextColor(21, 128, 61); // Green 700
+              doc.text('SEALED', centerX, midY + 2.1, { align: 'center' });
             }
           }
         },
@@ -700,16 +737,7 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       doc.text('DECLARED VALUE', totalBoxX + 20, totalsY + boxRowHeight * 2 + (boxRowHeight * 0.7), { align: 'center' });
       doc.setTextColor(15, 23, 42);
       doc.setFontSize(7);
-      const manualDeclaredNum = shipment.manual_declared_value !== undefined && shipment.manual_declared_value !== ''
-        ? Number(shipment.manual_declared_value)
-        : (shipment.is_manual_declared_value ? Number(shipment.declared_value || 0) : null);
-      const declaredValLabel = manifestHasCtsItems
-        ? (manualDeclaredNum !== null && !Number.isNaN(manualDeclaredNum) && manualDeclaredNum > 0
-            ? `PHP ${manualDeclaredNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-            : (shipment.is_manual_declared_value || !shipment.declared_value
-                ? 'PHP ______________'
-                : `PHP ${Number(shipment.declared_value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`))
-        : `PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const declaredValLabel = `PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       doc.text(declaredValLabel, totalValX, totalsY + boxRowHeight * 2 + (boxRowHeight * 0.7), { align: 'right' });
 
       // Signatures Section (Clean divider and crisp 2-column layout aligned with table)
@@ -3735,20 +3763,24 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
   const originSiteCode = options.originSiteCode || items[0]?.origin_site_code || 'SITE';
   const originSiteAddress = options.originSiteAddress || items[0]?.origin_site_address || '';
   const courier = 'Warehouse Team';
-  // Permanently anchor the packing list date & reference # to the immutable import date (never changes on re-download)
+  // Anchor the packing list date & reference # to the explicit createdAt (e.g. latest XLSX update/import date)
+  // or the latest cts_imported_at across items so updates via XLSX refresh the date while re-downloads stay consistent
   const resolveAnchorDate = () => {
-    const candidates = [
-      options.createdAt,
-      ...(Array.isArray(items) ? items.map((it) => it?.cts_imported_at || it?.created_at).filter(Boolean) : [])
-    ].filter(Boolean);
-    let earliestMs = Infinity;
-    for (const raw of candidates) {
-      const ms = new Date(raw).getTime();
-      if (!Number.isNaN(ms) && ms > 0 && ms < earliestMs) {
-        earliestMs = ms;
+    if (options.createdAt) {
+      const explicitMs = new Date(options.createdAt).getTime();
+      if (!Number.isNaN(explicitMs) && explicitMs > 0) {
+        return new Date(explicitMs);
       }
     }
-    return Number.isFinite(earliestMs) ? new Date(earliestMs) : new Date();
+    const candidates = (Array.isArray(items) ? items.map((it) => it?.cts_imported_at || it?.created_at).filter(Boolean) : []);
+    let latestMs = -Infinity;
+    for (const raw of candidates) {
+      const ms = new Date(raw).getTime();
+      if (!Number.isNaN(ms) && ms > 0 && ms > latestMs) {
+        latestMs = ms;
+      }
+    }
+    return Number.isFinite(latestMs) ? new Date(latestMs) : new Date();
   };
   const anchorDate = resolveAnchorDate();
   const dateStamp = `${String(anchorDate.getMonth() + 1).padStart(2, '0')}${String(anchorDate.getDate()).padStart(2, '0')}${String(anchorDate.getFullYear()).slice(-2)}`;
@@ -3941,6 +3973,18 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
       4: { halign: 'left', cellWidth: c4, fontSize: 6.5, textColor: [30, 41, 59] },
       5: { halign: 'left', cellWidth: c5, fontSize: 5.9, textColor: [51, 65, 85] },
       6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.4 }
+    },
+    didParseCell: (hookData) => {
+      if (hookData.section === 'body' && hookData.column.index === 6) {
+        const val = String(hookData.cell.raw || '').toUpperCase();
+        if (val === 'OPENED') {
+          hookData.cell.styles.textColor = [220, 38, 38];
+          hookData.cell.styles.fillColor = [254, 242, 242];
+        } else if (val === 'SEALED') {
+          hookData.cell.styles.textColor = [21, 128, 61];
+          hookData.cell.styles.fillColor = [240, 253, 244];
+        }
+      }
     },
     margin: { left: margin, right: margin }
   });

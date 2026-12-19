@@ -2737,12 +2737,14 @@ export function useCloudSync({
                   const candidateCost = it.unit_cost || existingItem?.cost || matchingPart?.stocking_price || 0;
 
                   const rawItem = {
+                    ...(existingItem || {}),
                     id: it.id || existingItem?.id,
                     serial_number: it.serial_number,
                     part_number: candidatePn,
                     description: candidateDesc,
                     box_number: it.box_number || existingItem?.box_number || 1,
-                    cost: candidateCost
+                    cost: candidateCost,
+                    cts_seal_status: it.cts_seal_status || existingItem?.cts_seal_status || null
                   };
 
                   return healShipmentItem(rawItem, serialDict, partsMapByPn);

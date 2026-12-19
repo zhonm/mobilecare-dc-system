@@ -153,12 +153,14 @@ export default function CtsImportExportModal({
 
   const handleGenerateSitePdf = (group, overrideCreatedAt = null) => {
     if (!group || !group.items || group.items.length === 0) return;
+    const effectiveCreatedAt =
+      overrideCreatedAt || (importMode === 'update' ? new Date().toISOString() : selectedTargetShipment?.importedAt || null);
     const { fileName } = generateCtsSiteToDcPackingListPDF(group.items, {
       originSiteName: group.siteName || group.originSiteLabel,
       originSiteCode: group.siteCode,
       originSiteAddress: group.siteAddress,
       courier: 'Warehouse Team',
-      createdAt: overrideCreatedAt || selectedTargetShipment?.importedAt || null,
+      createdAt: effectiveCreatedAt,
       parts
     });
     showToast?.(`Generated Site-to-DC CTS Packing List PDF: ${fileName}`, 'success');
@@ -177,7 +179,7 @@ export default function CtsImportExportModal({
     try {
       if (importMode === 'update' && selectedTargetShipment && onUpdateCtsShipment) {
         const outcome = await onUpdateCtsShipment(parsedResult.validRows, selectedTargetShipment);
-        handleGenerateAllSitePdfs(outcome?.originalImportedAt || selectedTargetShipment.importedAt || null);
+        handleGenerateAllSitePdfs(outcome?.updatedImportedAt || new Date().toISOString());
         showToast?.(
           `Updated ${selectedTargetShipment.origin} (${selectedTargetShipment.dateLabel}): ` +
             `${outcome?.updatedCount || 0} updated` +

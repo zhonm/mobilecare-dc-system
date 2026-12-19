@@ -1960,7 +1960,7 @@ export function useInventory({
     const targetSiteName = options.targetSiteName || targetUnits[0]?.site_name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center';
     const normDest = normalizeSiteCode(targetSiteCode || targetSiteId || 'DC');
 
-    // Preserve the original shipment's immutable import date so CTS REF # & GENERATED date never shift
+    // Refresh cts_imported_at to nowIso so updated shipments and regenerated Packing Lists reflect the new date
     const originalImportedAt =
       targetUnits.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || nowIso;
 
@@ -2071,7 +2071,7 @@ export function useInventory({
         cts_stock_type: cleanCtsStockType,
         cts_origin_site: cleanCtsOriginSite,
         cts_received_date: cleanCtsReceivedDate,
-        cts_imported_at: existing?.cts_imported_at || existing?.created_at || originalImportedAt,
+        cts_imported_at: nowIso,
         cts_remarks: cleanCtsRemarks,
         remarks: cleanCtsRemarks,
         cts_part_description: cleanCtsPartDesc,
@@ -2109,9 +2109,15 @@ export function useInventory({
 
     // Identify serials that belonged ONLY to the selected target shipment and were removed in the revised XLSX
     const removedSerials = [];
-    targetMap.forEach((_, sn) => {
+    const removedUnitIds = [];
+    targetMap.forEach((unit, sn) => {
       if (!seenInRevision.has(sn)) {
-        removedSerials.push(sn);
+        if (sn && !sn.startsWith('NA::')) {
+          removedSerials.push(sn);
+        }
+        if (unit?.id) {
+          removedUnitIds.push(unit.id);
+        }
       }
     });
 
@@ -2119,18 +2125,47 @@ export function useInventory({
       setParts(prev => [...newPartsToAdd, ...(prev || [])]);
     }
 
-    const upsertedSet = new Set(upsertedUnits.map(u => u.serial_number));
-    const removedSet = new Set(removedSerials);
+    const upsertedSet = new Set(upsertedUnits.map(u => String(u.serial_number || '').trim().toUpperCase()));
+    const removedSet = new Set(removedSerials.map(s => String(s || '').trim().toUpperCase()));
+    const removedIdSet = new Set(removedUnitIds);
     if (upsertedSet.size > 0) {
       unmarkDeletedSerials(Array.from(upsertedSet), { immediate: true });
     }
 
+    // Record removed serials in local & IndexedDB deletion tombstone so CloudSync never resurrects them
+    let updatedDeletedSerials = [];
+    if (removedSerials.length > 0) {
+      try {
+        const localDeleted = JSON.parse(localStorage.getItem('mdc_deleted_unit_serials') || '[]');
+        updatedDeletedSerials = Array.from(new Set([...localDeleted, ...removedSerials]));
+        localStorage.setItem('mdc_deleted_unit_serials', JSON.stringify(updatedDeletedSerials));
+      } catch (e) {
+        updatedDeletedSerials = [...removedSerials];
+      }
+      dbStorage.setItem('mdc_deleted_unit_serials', updatedDeletedSerials);
+
+      // Immediately purge removed serials from raw DB IndexedDB cache so refresh never brings them back
+      dbStorage.getItem('mdc_raw_db_inventory_units').then((rawCached) => {
+        if (Array.isArray(rawCached) && rawCached.length > 0) {
+          const filteredRaw = rawCached.filter(u => {
+            const s = String(u?.serial_number || '').trim().toUpperCase();
+            return !removedSet.has(s) && (!u?.id || !removedIdSet.has(u.id));
+          });
+          if (filteredRaw.length !== rawCached.length) {
+            dbStorage.setItem('mdc_raw_db_inventory_units', filteredRaw, { skipLocalStorage: true });
+          }
+        }
+      }).catch(() => {});
+    }
+
+    let nextNormalizedUnits = [];
     setInventoryUnits(prev => {
       const keptPrev = (prev || []).filter(u => {
         const s = String(u?.serial_number || '').trim().toUpperCase();
-        return !upsertedSet.has(s) && !removedSet.has(s);
+        return !upsertedSet.has(s) && !removedSet.has(s) && (!u?.id || !removedIdSet.has(u.id));
       });
       const normalized = normalizeInventoryUnits([...upsertedUnits, ...keptPrev], parts);
+      nextNormalizedUnits = normalized;
       try {
         saveInventoryToLocalStorage(normalized);
         localStorage.setItem('mdc_live_inventory_updated_at', nowIso);
@@ -2149,10 +2184,56 @@ export function useInventory({
 
     if (removedSerials.length > 0 && supabase) {
       try {
-        await supabase
+        // Soft-delete with enum fallback (inventory_status enum may not accept 'deleted'), then hard-delete
+        const { error: softDelErr } = await supabase
           .from('inventory_units')
           .update({ is_deleted: true, status: 'deleted', updated_at: nowIso })
           .in('serial_number', removedSerials);
+        if (softDelErr && (softDelErr.code === '22P02' || /enum|inventory_status/i.test(softDelErr.message || ''))) {
+          await supabase
+            .from('inventory_units')
+            .update({ is_deleted: true, updated_at: nowIso })
+            .in('serial_number', removedSerials);
+        }
+
+        const deleteTasks = [
+          Promise.resolve(supabase.from('inventory_units').delete().in('serial_number', removedSerials)).catch(() => {})
+        ];
+        const validRemovedUuids = removedUnitIds.filter(id => isUUID(id));
+        if (validRemovedUuids.length > 0) {
+          deleteTasks.push(
+            Promise.resolve(supabase.from('inventory_units').delete().in('id', validRemovedUuids)).catch(() => {})
+          );
+        }
+        await Promise.allSettled(deleteTasks);
+
+        // Persist deletion tombstone & updated live master snapshot so CloudSync cannot resurrect removed units
+        const { data: reg } = await supabase.from('saved_records').select('snapshot_data').eq('id', 'deleted_unit_serials_registry').maybeSingle();
+        const cloudDeleted = reg?.snapshot_data?.deletedSerials || [];
+        const mergedDeleted = Array.from(new Set([...cloudDeleted, ...updatedDeletedSerials, ...removedSerials]));
+
+        await Promise.allSettled([
+          queuedSavedRecordsUpsert({
+            id: 'deleted_unit_serials_registry',
+            record_type: 'deletion_registry',
+            period_label: 'Deleted Unit Serials Registry',
+            period_year: new Date().getFullYear(),
+            period_month: new Date().getMonth() + 1,
+            snapshot_data: { deletedSerials: mergedDeleted },
+            updated_at: nowIso
+          }, { immediate: true }),
+          nextNormalizedUnits.length > 0
+            ? queuedSavedRecordsUpsert({
+                id: 'live_master_dc_inventory',
+                record_type: 'inventory_master',
+                period_label: 'Live Master DC Inventory',
+                period_year: new Date().getFullYear(),
+                period_month: new Date().getMonth() + 1,
+                snapshot_data: { units: nextNormalizedUnits },
+                updated_at: nowIso
+              }, { immediate: true })
+            : Promise.resolve()
+        ]);
       } catch (e) {
         console.warn('[useInventory] updateExistingCtsShipment remove sync warning:', e?.message || e);
       }
@@ -2171,7 +2252,9 @@ export function useInventory({
       updatedCount,
       addedCount,
       removedCount: removedSerials.length,
+      removedSerials,
       resultingUnits: upsertedUnits,
+      updatedImportedAt: nowIso,
       originalImportedAt
     };
   };

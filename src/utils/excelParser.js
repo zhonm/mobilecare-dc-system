@@ -6664,13 +6664,9 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
         : (rawRemarks.toUpperCase().includes('CTS') ? rawRemarks : `${rawRemarks} • CTS - CONVERT TO STOCK`))
     : rawRemarks;
 
-  const totalDeclaredValuePHP = hasCtsItems
-    ? (shipment.manual_declared_value !== undefined && shipment.manual_declared_value !== ''
-        ? (Number(shipment.manual_declared_value) || 0)
-        : (shipment.is_manual_declared_value ? (Number(shipment.declared_value) || 0) : (Number(shipment.declared_value) || 0)))
-    : ((typeof shipment.declared_value === 'number' && shipment.declared_value > 0)
-        ? shipment.declared_value
-        : calculateDeclaredValuePHP(items, options.parts || options.partsCatalog));
+  const totalDeclaredValuePHP = (typeof shipment.declared_value === 'number' && shipment.declared_value > 0)
+    ? shipment.declared_value
+    : calculateDeclaredValuePHP(items, options.parts || options.partsCatalog);
 
   // 1. Company Branding Banner
   ws.mergeCells(`A1:${lastColLetter}1`);

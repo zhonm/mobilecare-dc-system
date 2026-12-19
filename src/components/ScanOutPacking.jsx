@@ -1781,11 +1781,6 @@ export default function ScanOutPacking() {
             ? 'CTS - CONVERT TO STOCK'
             : (baseRemarks.toUpperCase().includes('CTS') ? baseRemarks : `${baseRemarks} • CTS - CONVERT TO STOCK`))
         : baseRemarks;
-      const manualValNum = currentShipment.manual_declared_value !== undefined && currentShipment.manual_declared_value !== ''
-        ? (Number(currentShipment.manual_declared_value) || 0)
-        : 0;
-      const effectiveFinalDeclaredValue = hasCtsInFinal ? manualValNum : totalDeclaredValuePHP;
-
       const finalized = {
         ...currentShipment,
         items: enrichedFinalItems,
@@ -1798,9 +1793,9 @@ export default function ScanOutPacking() {
         box_number: boxNumber,
         box_number_label: `${boxNumber}/${totalBoxes}`,
         tracking_number: cleanTracking,
-        declared_value: effectiveFinalDeclaredValue,
-        manual_declared_value: hasCtsInFinal ? manualValNum : undefined,
-        is_manual_declared_value: hasCtsInFinal,
+        declared_value: totalDeclaredValuePHP,
+        manual_declared_value: undefined,
+        is_manual_declared_value: false,
         status: 'pending_pickup',
         prepared_by_name: activeUserName,
         prepared_by_role_position: currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : ''),
@@ -3540,19 +3535,42 @@ export default function ScanOutPacking() {
                   onChange={(e) => setCurrentShipment(prev => ({ ...prev, carrier: e.target.value, courier: e.target.value }))}
                 />
               </div>
-              {Boolean(currentShipment.transfer_slip_number || currentShipment.transfer_slip) && (
-                <div className="packing-invoice-meta-row">
-                  <strong style={{ color: '#475569' }}>TRANSFER SLIP #:</strong>
-                  <input
-                    type="text"
-                    className="packing-inline-input font-mono"
-                    value={currentShipment.transfer_slip_number || ''}
-                    placeholder="___________________"
-                    title="Click to edit Transfer Slip Number"
-                    onChange={(e) => setCurrentShipment(prev => ({ ...prev, transfer_slip_number: e.target.value }))}
-                  />
-                </div>
-              )}
+              {(() => {
+                const rawTsVal = currentShipment.transfer_slip_number || currentShipment.transfer_slip || '';
+                const hasTransferSlip = Boolean(String(rawTsVal).trim());
+                return (
+                  <div className="packing-invoice-meta-row">
+                    <strong
+                      style={{
+                        color: '#475569',
+                        ...(hasTransferSlip ? {} : { marginTop: '12px', alignSelf: 'end', paddingBottom: '2px' })
+                      }}
+                    >
+                      TRANSFER SLIP #:
+                    </strong>
+                    <input
+                      type="text"
+                      className="packing-inline-input font-mono"
+                      style={
+                        hasTransferSlip
+                          ? undefined
+                          : {
+                              marginTop: '12px',
+                              height: '26px',
+                              lineHeight: '24px',
+                              borderBottom: '1.5px solid #64748b',
+                              borderRadius: 0,
+                              padding: '0 2px 2px 2px'
+                            }
+                      }
+                      value={rawTsVal}
+                      placeholder={hasTransferSlip ? '___________________' : ''}
+                      title={hasTransferSlip ? 'Click to edit Transfer Slip Number' : 'Leave blank for manual handwritten Transfer Slip #, or click to enter digitally'}
+                      onChange={(e) => setCurrentShipment(prev => ({ ...prev, transfer_slip_number: e.target.value }))}
+                    />
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -3702,25 +3720,25 @@ export default function ScanOutPacking() {
                                     padding: '3px 4px',
                                     borderRadius: '4px',
                                     border: it.cts_seal_status === 'Opened'
-                                      ? '1px solid #f59e0b'
+                                      ? '1px solid #ef4444'
                                       : it.cts_seal_status === 'Sealed'
-                                      ? '1px solid #0d9488'
-                                      : '1px solid #ef4444',
+                                      ? '1px solid #22c55e'
+                                      : '1px solid #94a3b8',
                                     background: it.cts_seal_status === 'Opened'
-                                      ? '#fffbeb'
+                                      ? '#fef2f2'
                                       : it.cts_seal_status === 'Sealed'
-                                      ? '#f0fdfa'
-                                      : '#fef2f2',
+                                      ? '#f0fdf4'
+                                      : '#f8fafc',
                                     color: it.cts_seal_status === 'Opened'
-                                      ? '#b45309'
+                                      ? '#dc2626'
                                       : it.cts_seal_status === 'Sealed'
-                                      ? '#0f766e'
-                                      : '#b91c1c',
+                                      ? '#15803d'
+                                      : '#475569',
                                     cursor: 'pointer'
                                   }}
                                   title="Physically check part: Select whether the CTS unit is Sealed (Unopened) or Opened"
                                 >
-                                  <option value="">Check...</option>
+                                  <option value="">Select...</option>
                                   <option value="Sealed">Sealed (No)</option>
                                   <option value="Opened">Opened (Yes)</option>
                                 </select>
@@ -3822,44 +3840,7 @@ export default function ScanOutPacking() {
               <div className="packing-total-row">
                 <div className="packing-total-label">DECLARED VALUE</div>
                 <div className="packing-total-val">
-                  {(hydrateCtsItems(currentShipment.items || []).some(it => Boolean(it?.is_cts || isUnitCts(it))) ||
-                    /\bCTS\b/i.test(String(currentShipment?.remarks || '')) ||
-                    String(currentShipment?.remarks || '').toUpperCase().includes('CONVERT TO STOCK')) ? (
-                    <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px', width: '100%' }}>
-                      <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '10.5px' }}>PHP</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        className="packing-inline-input"
-                        style={{
-                          width: '96px',
-                          textAlign: 'right',
-                          fontWeight: 700,
-                          color: '#0f766e',
-                          background: '#f0fdfa',
-                          border: '1px solid #99f6e4',
-                          borderRadius: '4px',
-                          padding: '1px 5px',
-                          fontSize: '11px'
-                        }}
-                        placeholder="Manual PHP..."
-                        value={currentShipment.manual_declared_value ?? ''}
-                        title="Manually enter verified Declared Value in PHP for CTS items"
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setCurrentShipment(prev => ({
-                            ...prev,
-                            manual_declared_value: raw,
-                            declared_value: raw === '' ? 0 : (Number(raw) || 0),
-                            is_manual_declared_value: true
-                          }));
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    `PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                  )}
+                  {`PHP ${totalDeclaredValuePHP.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                 </div>
               </div>
             </div>
@@ -4348,12 +4329,8 @@ export default function ScanOutPacking() {
                             const hydratedShipment = {
                               ...s,
                               items: resumedItems,
-                              ...(isResumedCts ? {
-                                is_manual_declared_value: true,
-                                manual_declared_value: s.manual_declared_value !== undefined && s.manual_declared_value !== ''
-                                  ? s.manual_declared_value
-                                  : (s.is_manual_declared_value && s.declared_value > 0 ? s.declared_value : '')
-                              } : {})
+                              is_manual_declared_value: false,
+                              manual_declared_value: undefined
                             };
                             setCurrentShipment(hydratedShipment);
                             if (s.site_id) setSelectedSiteId(s.site_id);

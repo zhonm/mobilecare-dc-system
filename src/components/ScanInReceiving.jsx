@@ -1755,7 +1755,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         return {
           ...g,
           declaredValuePhp: calculateDeclaredValuePHP(g.units, parts),
-          importedAt: timestamps[0] || null,
+          importedAt: timestamps[timestamps.length - 1] || null,
           latestImportedAt: timestamps[timestamps.length - 1] || null
         };
       })
@@ -1773,16 +1773,17 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     if (!Array.isArray(units) || units.length === 0) return;
     try {
       const originResolved = resolveCtsOriginSite(origin, sites);
-      const immutableCreatedAt = units
+      const latestImportedAt = units
         .map((u) => u?.cts_imported_at || u?.created_at)
         .filter(Boolean)
-        .sort()[0] || null;
+        .sort()
+        .pop() || null;
       const { fileName } = generateCtsSiteToDcPackingListPDF(units, {
         originSiteName: originResolved.name || origin,
         originSiteCode: originResolved.code || 'SITE',
         originSiteAddress: originResolved.address || '',
         courier: 'Warehouse Team',
-        createdAt: immutableCreatedAt,
+        createdAt: latestImportedAt,
         parts
       });
       showToast?.(`Downloaded CTS Packing List PDF: ${fileName}`, 'success');
@@ -5866,6 +5867,17 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
               targetSiteCode: activeReceivingSite?.code || 'DC-MDC',
               targetSiteName: activeReceivingSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center'
             });
+            const removedUpper = new Set((res?.removedSerials || []).map(s => String(s || '').trim().toUpperCase()));
+            const updatedBySerial = new Map(
+              (res?.resultingUnits || []).map(u => [String(u?.serial_number || '').trim().toUpperCase(), u])
+            );
+            setSessionScans(prev => (prev || [])
+              .filter(u => !removedUpper.has(String(u?.serial_number || '').trim().toUpperCase()))
+              .map(u => {
+                const sn = String(u?.serial_number || '').trim().toUpperCase();
+                return updatedBySerial.get(sn) || u;
+              })
+            );
             setAssignmentFilter('ON_HOLD');
             return res;
           }}
