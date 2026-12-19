@@ -768,7 +768,8 @@ export function AppProvider({ children }) {
     setAutoLogoutConfig: (...args) => autoLogoutRef.current?.setAutoLogoutConfig?.(...args),
     setSessionAuditLogs: auditLogs.setSessionAuditLogs,
     isDataSyncPaused: inactivityGuard.isDataSyncPaused,
-    resetInactivityTimer: inactivityGuard.resetInactivityTimer
+    resetInactivityTimer: inactivityGuard.resetInactivityTimer,
+    isInitialSyncing: auth.isInitialSyncing
   });
 
   useEffect(() => {

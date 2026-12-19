@@ -132,7 +132,8 @@ export function useCloudSync({
   fixablySnapshot: _fixablySnapshot = null,
   setFixablySnapshot = null,
   isDataSyncPaused = false,
-  resetInactivityTimer = null
+  resetInactivityTimer = null,
+  isInitialSyncing = false
 }) {
   const [cloudSyncStatus, setCloudSyncStatus] = useState({
     isSaving: false,
@@ -146,6 +147,11 @@ export function useCloudSync({
   useEffect(() => {
     realtimeConnectedRef.current = realtimeConnected;
   }, [realtimeConnected]);
+
+  const isInitialSyncingRef = useRef(isInitialSyncing);
+  useEffect(() => {
+    isInitialSyncingRef.current = isInitialSyncing;
+  }, [isInitialSyncing]);
 
   const [isAutoRefreshing, setIsAutoRefreshing] = useState(false);
 
@@ -554,13 +560,13 @@ export function useCloudSync({
     // Deduplicate concurrent full-hydration calls (e.g. FirstLoginLoadingScreen + login transition autoRefresh)
     if (!selectiveKey) {
       const existing = inFlightHydrationRef.current;
-      if (existing && (!isForce || existing.isForce)) {
+      if (existing) {
         return existing.promise;
       }
     } else {
       // If a full hydration is already in flight, reuse it instead of firing overlapping selective queries
       const existingFull = inFlightHydrationRef.current;
-      if (existingFull && (!isForce || existingFull.isForce)) {
+      if (existingFull) {
         return existingFull.promise;
       }
       const existingSelective = inFlightSelectiveRef.current.get(selectiveKey);
@@ -681,6 +687,7 @@ export function useCloudSync({
       const archiveCutoffIsoTimestamp = getArchiveCutoffDate(ARCHIVE_CUTOFF_DAYS).toISOString();
       const yieldToMain = () => new Promise(resolve => setTimeout(resolve, 0));
       let fixablyHandledInPreload = false;
+      let criticalSnapshotMissing = false;
       const fetchAllInventoryUnits = async () => {
         // Egress Quota Defense: Probe latest updated_at before downloading thousands of rows
         let localInvUpdatedAt = null;
@@ -1150,6 +1157,21 @@ export function useCloudSync({
             ];
             const PMG_LIGHT_IDS = PMG_DOC_IDS.filter(id => !PMG_HEAVY_IDS.includes(id));
 
+            const fetchDocWithRetry = async (docId, label, timeoutMs = 45000) => {
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const res = await withTimeout(
+                  supabase.from('saved_records').select('*').eq('id', docId).maybeSingle(),
+                  timeoutMs,
+                  label
+                ).catch(() => ({ data: null, error: true }));
+                if (res?.data) return res.data;
+                if (attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 600));
+                }
+              }
+              return null;
+            };
+
             const pmgHeavyRows = [];
             const fetchPmgHeavyDocs = async () => {
               const resPmgHeavyHeaders = await supabase.from('saved_records')
@@ -1162,18 +1184,21 @@ export function useCloudSync({
                 if (hdr.id === 'master_branch_inventory_registry') {
                   const localTs = localStorage.getItem('mdc_branch_inventory_updated_at') || await dbStorage.getItem('mdc_branch_inventory_updated_at').catch(() => null);
                   const cachedBranch = await dbStorage.getItem('mdc_branch_inventory_units').catch(() => null);
-                  if (!Array.isArray(cachedBranch) || cachedBranch.length === 0 || hdr.updated_at !== localTs) {
-                    const { data: doc } = await withTimeout(
-                      supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
-                      45000,
-                      'pmg_branch_inventory'
-                    ).catch(() => ({ data: null }));
+                  if (isForce || !Array.isArray(cachedBranch) || cachedBranch.length === 0 || hdr.updated_at !== localTs) {
+                    const doc = await fetchDocWithRetry(hdr.id, 'pmg_branch_inventory', 45000);
                     if (doc) {
                       pmgHeavyRows.push(doc);
                       if (doc.updated_at) {
                         try { localStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at); } catch (e) {}
                         dbStorage.setItem('mdc_branch_inventory_updated_at', doc.updated_at).catch(() => {});
                       }
+                      if (Array.isArray(doc?.snapshot_data?.units)) {
+                        dbStorage.setItem('mdc_branch_inventory_units', doc.snapshot_data.units, { skipLocalStorage: true }).catch(() => {});
+                      }
+                    } else if (!Array.isArray(cachedBranch) || cachedBranch.length === 0) {
+                      criticalSnapshotMissing = true;
+                    } else {
+                      pmgHeavyRows.push({ ...hdr, snapshot_data: { units: cachedBranch } });
                     }
                   } else {
                     pmgHeavyRows.push({ ...hdr, snapshot_data: { units: cachedBranch } });
@@ -1216,13 +1241,15 @@ export function useCloudSync({
                   const hasLocal = Boolean(cachedFix?.items?.length);
                   const remoteMs = hdr.updated_at ? new Date(hdr.updated_at).getTime() : 0;
                   const localMs = Math.max(localTs ? new Date(localTs).getTime() : 0, cachedFix?.timestamp ? new Date(cachedFix.timestamp).getTime() : 0);
-                  if (!hasLocal || (remoteMs > 0 && remoteMs > localMs)) {
-                    const { data: doc } = await withTimeout(
-                      supabase.from('saved_records').select('*').eq('id', hdr.id).maybeSingle(),
-                      45000,
-                      'pmg_fixably_snapshot'
-                    ).catch(() => ({ data: null }));
-                    if (doc) pmgHeavyRows.push(doc);
+                  if (isForce || !hasLocal || (remoteMs > 0 && remoteMs > localMs)) {
+                    const doc = await fetchDocWithRetry(hdr.id, 'pmg_fixably_snapshot', 45000);
+                    if (doc) {
+                      pmgHeavyRows.push(doc);
+                    } else if (!hasLocal) {
+                      criticalSnapshotMissing = true;
+                    } else {
+                      pmgHeavyRows.push({ ...hdr, snapshot_data: cachedFix });
+                    }
                   } else {
                     pmgHeavyRows.push({ ...hdr, snapshot_data: cachedFix });
                   }
@@ -3655,8 +3682,66 @@ export function useCloudSync({
           } catch (e) {}
         }
 
+        // Lightweight (~350ms, ~1KB) delta fetch of any inventory_units marked 'used' AFTER the
+        // latest Fixably snapshot so PMG, Site Supervisor, and Superadmin always show identical
+        // On-Hand & Parts Consumed counts even without downloading the 15MB historical used archive.
+        const recentUsedAfterSnapshotSet = new Set();
+        try {
+          const fixablyMetaDoc = dbSavedRecords?.find(r => r.id === 'master_fixably_inventory_snapshot');
+          const fixablySnapTs =
+            fixablyMetaDoc?.updated_at ||
+            fixablyMetaDoc?.snapshot_data?.timestamp ||
+            _fixablySnapshot?.timestamp ||
+            localStorage.getItem('mdc_fixably_updated_at') ||
+            null;
+          if (fixablySnapTs && supabase) {
+            const { data: recentUsedRows } = await withTimeout(
+              supabase
+                .from('inventory_units')
+                .select('serial_number, updated_at')
+                .eq('status', 'used')
+                .gt('updated_at', fixablySnapTs)
+                .limit(500),
+              6000,
+              'recent_used_after_snapshot'
+            ).catch(() => ({ data: null }));
+            if (Array.isArray(recentUsedRows) && recentUsedRows.length > 0) {
+              let existingUsedReg = [];
+              try {
+                const rawReg = JSON.parse(localStorage.getItem('mdc_master_used_parts_registry') || '[]');
+                if (Array.isArray(rawReg)) existingUsedReg = rawReg;
+              } catch (e) {}
+              const regBySerial = new Map();
+              existingUsedReg.forEach(r => {
+                const s = String(r?.serial_number || '').trim().toUpperCase();
+                if (s) regBySerial.set(s, r);
+              });
+              let addedToReg = false;
+              recentUsedRows.forEach(row => {
+                const s = String(row?.serial_number || '').trim().toUpperCase();
+                if (!s) return;
+                recentUsedAfterSnapshotSet.add(s);
+                const prevEntry = regBySerial.get(s);
+                if (!prevEntry || !prevEntry.used_at || (row.updated_at && row.updated_at > prevEntry.used_at)) {
+                  regBySerial.set(s, {
+                    ...(prevEntry || {}),
+                    serial_number: s,
+                    used_at: row.updated_at || new Date().toISOString()
+                  });
+                  addedToReg = true;
+                }
+              });
+              if (addedToReg) {
+                try {
+                  localStorage.setItem('mdc_master_used_parts_registry', JSON.stringify(Array.from(regBySerial.values()).slice(0, 500)));
+                } catch (e) {}
+              }
+            }
+          }
+        } catch (e) {}
+
         await yieldToMain();
-        startTransition(() => {
+        const applyInventoryUpdate = () => {
         setInventoryUnits(prev => {
           const hasCloudInventoryRows = Array.isArray(dbUnits) && dbUnits.length > 0;
           const liveMasterSnapDoc = (dbSavedRecords || []).find(d => d?.id === 'live_master_dc_inventory');
@@ -4007,7 +4092,11 @@ export function useCloudSync({
 
           // Overlay Fixably Master Inventory Snapshot for Retail Branches
           const fixablyDoc = dbSavedRecords?.find(r => r.id === 'master_fixably_inventory_snapshot');
-          let fixablyItems = fixablyDoc?.snapshot_data?.items || _fixablySnapshot?.items || null;
+          const effectiveSitesForFixably = (Array.isArray(dbSites) && dbSites.length > 0) ? dbSites : (sites || []);
+          const hydratedFixablyDocSnap = fixablyDoc?.snapshot_data?.items
+            ? hydrateFixablySnapshot(fixablyDoc.snapshot_data, effectiveSitesForFixably)
+            : null;
+          let fixablyItems = hydratedFixablyDocSnap?.items || _fixablySnapshot?.items || null;
           if (!fixablyItems) {
             try {
               const rawLocalFix = localStorage.getItem('mdc_fixably_snapshot');
@@ -4051,9 +4140,9 @@ export function useCloudSync({
                 seenOverlaySerials.set(s, 1);
               }
 
-              // Respect deletedSerialsSet for BOTH branch and DC units so manually deleted DC parts
-              // are never resurrected by an older master_fixably_inventory_snapshot on cloud sync.
-              if (s && !deletedSerialsSet.has(s)) {
+              // Respect deletedSerialsSet and recent post-snapshot used serials so consumed parts
+              // are never resurrected as in_stock on fresh logins without the 15MB used archive.
+              if (s && !deletedSerialsSet.has(s) && !recentUsedAfterSnapshotSet.has(s)) {
                 activeFixablySerials.add(s);
                 const partObj = (cleanPn ? partsByPnMap.get(cleanPn) : null) || null;
                 const siteJoined = isDcItem
@@ -4454,7 +4543,12 @@ export function useCloudSync({
 
           return merged;
         });
-        });
+        };
+        if (isForce) {
+          applyInventoryUpdate();
+        } else {
+          startTransition(applyInventoryUpdate);
+        }
         if (setIsInventoryLoaded) setIsInventoryLoaded(true);
       }
 
@@ -4645,7 +4739,8 @@ export function useCloudSync({
               ? true
               : Boolean(cloudMs > 0 && (localMs === 0 || cloudMs > localMs) && (!localHasTransfers || cloudHasTransfers));
             if (shouldUpdateLocal) {
-              const cloudSnap = hydrateFixablySnapshot(rawCloudSnap, sites);
+              const effectiveSites = (Array.isArray(dbSites) && dbSites.length > 0) ? dbSites : sites;
+              const cloudSnap = hydrateFixablySnapshot(rawCloudSnap, effectiveSites);
               if (cloudTimestamp && !cloudSnap.timestamp) {
                 cloudSnap.timestamp = cloudTimestamp;
               }
@@ -4663,7 +4758,11 @@ export function useCloudSync({
                 bus.close();
               }
               if (setFixablySnapshot) {
-                startTransition(() => setFixablySnapshot(cloudSnap));
+                if (isForce) {
+                  setFixablySnapshot(cloudSnap);
+                } else {
+                  startTransition(() => setFixablySnapshot(cloudSnap));
+                }
               }
               await yieldToMain();
               try {
@@ -4750,6 +4849,11 @@ export function useCloudSync({
         try {
           localStorage.setItem('mdc_local_data_owner', effectiveUserId);
         } catch (e) {}
+      }
+
+      if (criticalSnapshotMissing && isForce) {
+        console.warn('[CloudSync] Critical inventory snapshot did not finish during initial sync; triggering retry.');
+        return false;
       }
 
       return true;
@@ -5347,7 +5451,9 @@ export function useCloudSync({
       return;
     }
 
-    if (currentUser?.id) {
+    // When FirstLoginLoadingScreen is active (isInitialSyncing), it is the sole owner of initial hydration.
+    // Skipping duplicate Initial app mount sync prevents two parallel full hydrations from racing on login.
+    if (currentUser?.id && !isInitialSyncingRef.current) {
       autoRefreshData({ silent: true, force: false, reason: 'Initial app mount' });
     }
     try {
