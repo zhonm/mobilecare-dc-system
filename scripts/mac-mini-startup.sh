@@ -47,6 +47,8 @@ else
 fi
 
 # 3. Ensure Caddy compression + CORS-caching edge proxy is running on port 54328
+mkdir -p "${HOME}/.config/mdc-system"
+cp -f "${PROJECT_DIR}/scripts/Caddyfile" "${HOME}/.config/mdc-system/Caddyfile"
 if ! docker ps --format '{{.Names}}' | grep -qx 'mdc_edge_proxy'; then
   log "Starting mdc_edge_proxy (gzip/zstd + CORS preflight caching)..."
   docker start mdc_edge_proxy >> "${LOG_FILE}" 2>&1 || {
@@ -56,7 +58,7 @@ if ! docker ps --format '{{.Names}}' | grep -qx 'mdc_edge_proxy'; then
       --restart unless-stopped \
       --network supabase_network_mdc-system2 \
       -p 127.0.0.1:54328:54328 \
-      -v "${PROJECT_DIR}/scripts/Caddyfile:/etc/caddy/Caddyfile:ro" \
+      -v "${HOME}/.config/mdc-system/Caddyfile:/etc/caddy/Caddyfile:ro" \
       caddy:2-alpine >> "${LOG_FILE}" 2>&1 || true
   }
 fi
