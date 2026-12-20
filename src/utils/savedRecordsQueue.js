@@ -43,21 +43,23 @@ const lastPersistedFingerprints = new Map();
 // Track force flags per record ID so explicit forced writes bypass fingerprint deduplication
 const pendingForceFlags = new Map();
 
-// Default debounce cooldown in milliseconds
-const DEFAULT_DEBOUNCE_MS = 1200;
+// Default debounce cooldown in milliseconds (tuned for dedicated Mac Mini Postgres)
+const DEFAULT_DEBOUNCE_MS = 600;
 
-// Minimum trailing debounce for multi-MB singleton JSONB snapshots (prevents rapid TOAST rewrites & Neon CU-hr burn)
-const HEAVY_SINGLETON_MIN_DEBOUNCE_MS = 2500;
+// Minimum trailing debounce for multi-MB singleton JSONB snapshots (prevents rapid TOAST rewrites)
+const HEAVY_SINGLETON_MIN_DEBOUNCE_MS = 1500;
 const HEAVY_SINGLETON_IDS = new Set([
   'live_master_dc_inventory',
   'master_branch_inventory_registry',
   'master_used_parts_registry',
   'master_masterlist_data_registry',
+  'master_fixably_inventory_snapshot',
   '00000000-0000-0000-0000-000000000001'
 ]);
 
 // Hard timeout per Supabase upsert so a stalled socket can never permanently deadlock the queue
-const UPSERT_TIMEOUT_MS = 15000;
+const UPSERT_TIMEOUT_MS = 25000;
+const HEAVY_UPSERT_TIMEOUT_MS = 45000;
 
 /**
  * Fast deterministic FNV-1a 32-bit + length content fingerprint for saved_records payloads.
@@ -202,9 +204,10 @@ async function executeSequentialUpsert(recordId) {
   }
 
   try {
+    const timeoutMs = HEAVY_SINGLETON_IDS.has(recordId) ? HEAVY_UPSERT_TIMEOUT_MS : UPSERT_TIMEOUT_MS;
     const { error, timedOut } = await raceWithTimeout(
       client.from('saved_records').upsert(payload, { onConflict: 'id' }),
-      UPSERT_TIMEOUT_MS,
+      timeoutMs,
       recordId
     );
     if (error) {

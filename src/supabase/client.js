@@ -22,6 +22,11 @@ export const supabase = isNeonConfigured
           autoRefreshToken: true,
           persistSession: true,
           detectSessionInUrl: true
+        },
+        realtime: {
+          params: {
+            eventsPerSecond: 20
+          }
         }
       })
     : null;

@@ -727,17 +727,15 @@ export function useCloudSync({
         const pageSize = 1000;
         const INVENTORY_COLUMNS = 'id, part_id, serial_number, current_site_id, po_id, status, box_number, received_at, received_by, allocated_at, allocated_by, shipped_at, shipped_by, received_confirmed_at, received_confirmed_by, notes, created_at, updated_at, is_deleted';
 
-        // Run fast (~220ms) index-only updated_at probe scoped to active rows.
-        // Do NOT request count:'estimated' here because Postgres planner estimates on filtered OR
-        // predicates return wildly inaccurate counts (e.g. 1001 vs 3036 active rows), causing
-        // permanent cache misses and forcing a full re-download on every sync.
+        // Run fast (~200ms) index-only updated_at probe across ALL inventory_units rows
+        // (including newly 'used' or 'deleted' transitions!) so marking a part as Used or
+        // uploading a KGB Used Report ALWAYS advances remoteUpdatedAt and triggers incremental
+        // delta sync for every cached user session.
         if (!isForce && hasValidLocalCache && localInvUpdatedAt) {
           try {
             const { data: latestRow, error: probeErr } = await supabase
               .from('inventory_units')
               .select('updated_at')
-              .or('is_deleted.is.null,is_deleted.eq.false')
-              .neq('status', 'used')
               .order('updated_at', { ascending: false })
               .limit(1)
               .maybeSingle();
@@ -833,14 +831,14 @@ export function useCloudSync({
           }
         }
 
-        // Fetch active inventory_units in 2-page waves to balance round-trips without saturating
-        // remote/Tailscale tunnels, falling back to keyset backoff on transient 57014/5xx errors.
+        // Fetch active inventory_units in 4-page parallel waves (tuned for dedicated Mac Mini + Cloudflare Tunnel)
+        // so ~3,000 active units load in a single wave, with keyset backoff on transient 57014/5xx errors.
         const rows = [];
         let useStarFallback = false;
         let filterIsDeleted = true;
         let currentLimit = pageSize;
         let parallelFailed = false;
-        const PARALLEL_INV_PAGES = 2;
+        const PARALLEL_INV_PAGES = 4;
         let waveOffset = 0;
 
         while (!parallelFailed) {
@@ -1943,7 +1941,7 @@ export function useCloudSync({
 
           const allParts = [];
           const pageSize = 1000;
-          const PARALLEL_PART_PAGES = 3;
+          const PARALLEL_PART_PAGES = 5;
           let batchOffset = 0;
           while (true) {
             const offsets = Array.from({ length: PARALLEL_PART_PAGES }, (_, idx) => batchOffset + idx * pageSize);
@@ -4224,20 +4222,39 @@ export function useCloudSync({
               }
             });
 
-            // If Fixably Snapshot includes DC stock, prune stale previously-synced Fixably DC in_stock units absent from the latest snapshot
-            // (NEVER remove protected CTS units — CTS stock is independent of Inventory Value files)
-            if (hasFixablyDcInSnapshot) {
-              for (const [sn, unitVal] of map.entries()) {
-                if (activeFixablySerials.has(sn)) continue;
-                if (isProtectedCtsUnit(unitVal)) continue;
-                const uCode = String(unitVal?.site_code || '').toUpperCase();
-                const uSiteId = String(unitVal?.current_site_id || '').toLowerCase();
-                const isUnitAtDc = uCode === 'DC-MDC' || uCode === 'DC' || uSiteId === 'site-dc' || (dcSiteJoinedGlobal?.id && unitVal?.current_site_id === dcSiteJoinedGlobal.id);
-                const isStaleFixablyDc = isUnitAtDc && unitVal?.status === 'in_stock' && (unitVal?.is_fixably_synced || String(unitVal?.id || '').startsWith('unit-fixably-'));
-                if (isStaleFixablyDc) {
+            // Prune stale previously-synced Fixably in_stock units absent from the latest authoritative snapshot
+            // so branches/users with older browser caches drop consumed/removed Fixably units immediately
+            // and match fresh logins 100%.
+            // (NEVER remove protected CTS units, packed/shipped/used units, or manual scans newer than the snapshot.)
+            for (const [sn, unitVal] of map.entries()) {
+              if (activeFixablySerials.has(sn)) continue;
+              if (isProtectedCtsUnit(unitVal)) continue;
+              if (unitVal?.status !== 'in_stock') continue;
+              const isFixablyOrigin = Boolean(
+                unitVal?.is_fixably_synced ||
+                unitVal?.source === 'fixably_inventory_value' ||
+                String(unitVal?.id || '').startsWith('unit-fixably-')
+              );
+              if (!isFixablyOrigin) continue;
+
+              const uCode = String(unitVal?.site_code || '').toUpperCase();
+              const uSiteId = String(unitVal?.current_site_id || '').toLowerCase();
+              const isUnitAtDc = uCode === 'DC-MDC' || uCode === 'DC' || uSiteId === 'site-dc' || (dcSiteJoinedGlobal?.id && unitVal?.current_site_id === dcSiteJoinedGlobal.id);
+
+              if (isUnitAtDc) {
+                if (hasFixablyDcInSnapshot) {
                   map.delete(sn);
                 }
+                continue;
               }
+
+              // Branch Fixably unit absent from latest snapshot: preserve ONLY if explicitly updated after snapshot
+              const uMs = Math.max(
+                unitVal?.updated_at ? new Date(unitVal.updated_at).getTime() : 0,
+                unitVal?.received_at ? new Date(unitVal.received_at).getTime() : 0
+              );
+              if (fixablySnapshotMs > 0 && uMs > fixablySnapshotMs) continue;
+              map.delete(sn);
             }
           }
 
@@ -5946,7 +5963,7 @@ export function useCloudSync({
               const isSelf = Boolean(curId && (sender === curId || sender === currentUser?.email));
               if (!isSelf) {
                 console.info('[Realtime Global Alerts] FIXABLY_SNAPSHOT_UPDATED received from peer. Syncing latest snapshot...');
-                autoRefreshData({ force: false, silent: true, isManual: false, reason: 'WebSocket Broadcast [FIXABLY_SNAPSHOT_UPDATED]', tables: ['saved_records'] });
+                autoRefreshData({ force: true, silent: true, isManual: false, reason: 'WebSocket Broadcast [FIXABLY_SNAPSHOT_UPDATED]', tables: ['saved_records', 'inventory_units'] });
               }
             } else if (bType === 'FIXABLY_SNAPSHOT_CLEARED') {
               try {
@@ -6063,12 +6080,19 @@ export function useCloudSync({
           });
         });
 
+        let hadRealtimeDisconnect = false;
         realtimeChannel.subscribe((status) => {
           console.debug(`[Realtime WebSocket] Room [${primaryRoomName}] status:`, status);
           if (status === 'SUBSCRIBED') {
             setRealtimeConnected(true);
             setCloudSyncStatus(prev => ({ ...prev, isOnline: true }));
+            if (hadRealtimeDisconnect) {
+              hadRealtimeDisconnect = false;
+              // Catch up on any Postgres changes or broadcasts missed during the WebSocket drop
+              autoRefreshDataRef.current?.({ silent: true, force: false, reason: 'Realtime WebSocket reconnected catch-up' });
+            }
           } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            hadRealtimeDisconnect = true;
             setRealtimeConnected(false);
           }
         });
@@ -6118,25 +6142,25 @@ export function useCloudSync({
     }
   }, [currentUser?.id]);
 
-  // 2. Auto-Refresh on Page Navigation (Smart cache TTL: 30 mins, skipped when Realtime is active)
+  // 2. Auto-Refresh on Page Navigation (Smart fallback TTL: 60s when Realtime is disconnected, skipped when Realtime is active)
   useEffect(() => {
     if (currentUser?.id && activeTab) {
       if (realtimeConnected) return;
       const now = Date.now();
-      if (now - lastRefreshTimeRef.current >= 1800000) {
+      if (now - lastRefreshTimeRef.current >= 60000) {
         autoRefreshData({ silent: true, force: false, reason: `Page visit: ${activeTab}` });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, currentUser?.id, realtimeConnected]);
 
-  // 3. Auto-Refresh on Window Focus, Tab Visibility Change, and Network Reconnection (Throttled to 30 mins, skipped when Realtime is active)
+  // 3. Auto-Refresh on Window Focus, Tab Visibility Change, and Network Reconnection (Fallback TTL: 60s, skipped when Realtime is active)
   useEffect(() => {
     const handleFocusOrVisibility = () => {
       if (document.visibilityState === 'visible' && currentUser?.id) {
         if (realtimeConnected || realtimeConnectedRef.current) return;
         const now = Date.now();
-        if (now - lastRefreshTimeRef.current >= 1800000) {
+        if (now - lastRefreshTimeRef.current >= 60000) {
           autoRefreshData({ silent: true, force: false, reason: 'Tab/Window refocus' });
         }
       }
@@ -6170,10 +6194,10 @@ export function useCloudSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.id, processOfflineSyncQueue, realtimeConnected]);
 
-  // 4. Periodic background safety-net heartbeat revalidation (every 10 mins, only if offline or disconnected and active)
+  // 4. Periodic background safety-net heartbeat revalidation (every 2 mins, only if offline or disconnected and active)
   useEffect(() => {
     if (!currentUser?.id || isDataSyncPaused) return;
-    const intervalMs = 600000; // 10 minutes
+    const intervalMs = 120000; // 2 minutes (dedicated Mac Mini fallback)
     const heartbeatInterval = setInterval(async () => {
       if (isDataSyncPaused) return;
       if (document.visibilityState === 'visible') {
