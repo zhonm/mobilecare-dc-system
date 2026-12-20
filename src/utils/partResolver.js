@@ -2,6 +2,7 @@
  * Intelligent Apple Part Number, Serial Number Validator & Barcode Security System
  */
 import { defaultPartsCatalog } from '../data/defaultCatalog.js';
+import appleStockingPrices from '../data/appleStockingPrices.json' with { type: 'json' };
 import { formatSiteOwner, normalizeSiteCode } from '../services/transferHistoryService.js';
 
 const catalogIndexCache = new WeakMap();
@@ -440,6 +441,8 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
         return enrichUnitWithOwnership(u, u);
       }
       const rawPn = u.part_number || '';
+      const cleanRawPn = String(rawPn || '').trim().toUpperCase();
+      const hasExplicitValidApplePn = /^(?:[A-Z]{0,3}\d{3}-\d{4,6}|[A-Z0-9]{2,4}-\d{4,6})$/i.test(cleanRawPn);
       const rawDesc = u.description || '';
       const rawNotes = u.notes || '';
       const rawNotesUpper = rawNotes.toUpperCase();
@@ -469,9 +472,11 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
         : (rawNotes || intakeAssignment);
 
       // 0. Primary Resolution: Match by part_id in catalog (e.g., from relational Supabase inventory_units)
+      // GUARD: Never let a stale/fallback part_id overwrite a different explicit valid Apple Part Number.
       if (u.part_id) {
         const foundById = index.byId.get(u.part_id);
-        if (foundById) {
+        if (foundById && (!hasExplicitValidApplePn || String(foundById.part_number || '').trim().toUpperCase() === cleanRawPn)) {
+          const gsxPrice = Number(appleStockingPrices?.[String(foundById.part_number || '').toUpperCase()]) || 0;
           return enrichUnitWithOwnership({
             ...u,
             part_id: foundById.id,
@@ -480,11 +485,11 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
             category_id: foundById.category_id || u.category_id,
             intake_assignment: intakeAssignment,
             notes: notes,
-            stocking_price: foundById.stocking_price || u.stocking_price || 99
+            stocking_price: gsxPrice || foundById.stocking_price || u.stocking_price || 99
           }, u);
         }
         // Handle part_id containing embedded PN (e.g. "part-661-56125" or "part-661-30373")
-        const embeddedInId = String(u.part_id).match(/66[0-9]-?[0-9]{4,6}/i);
+        const embeddedInId = !hasExplicitValidApplePn ? String(u.part_id).match(/66[0-9]-?[0-9]{4,6}/i) : null;
         if (embeddedInId) {
           const resolvedFromId = resolveCached(embeddedInId[0]);
           if (resolvedFromId) {
@@ -536,8 +541,8 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
         }
       }
 
-      // 3. Resolve by Description (if description is not generic placeholder)
-      if (rawDesc && rawDesc.toLowerCase() !== 'service replacement part' && !rawDesc.toLowerCase().includes('replacement part (')) {
+      // 3. Resolve by Description (ONLY when unit has no explicit valid Apple Part Number)
+      if (!hasExplicitValidApplePn && rawDesc && rawDesc.toLowerCase() !== 'service replacement part' && !rawDesc.toLowerCase().includes('replacement part (')) {
         const resolvedDesc = resolveCached(rawDesc);
         if (resolvedDesc) {
           return enrichUnitWithOwnership({
@@ -553,8 +558,8 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
         }
       }
 
-      // 4. Fallback extraction of 4-6 digit numeric suffix (e.g., from "660-30373", "668-30373" or "Replacement Part (660-30373)")
-      const numMatch = `${rawPn} ${rawDesc}`.match(/(\d{4,6})/);
+      // 4. Fallback extraction of 4-6 digit numeric suffix (ONLY when unit has no explicit valid Apple Part Number)
+      const numMatch = !hasExplicitValidApplePn ? `${rawPn} ${rawDesc}`.match(/(\d{4,6})/) : null;
       if (numMatch) {
         const suffix = numMatch[1];
         const matchBySuffix = index.bySuffix.get(suffix);
@@ -572,22 +577,24 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
         }
       }
 
-      // 5. Ultimate Fallback: Never display 'PART' or empty part number. Provide genuine Apple default part info
+      // 5. Ultimate Fallback: Preserve valid Apple Part Numbers & GSX prices without stamping an unrelated fallbackPart.id
       const fallbackPart = defaultFallbackPart;
-      const safePn = (rawPn && rawPn.toUpperCase() !== 'PART' && rawPn.toUpperCase() !== 'PART-UNKNOWN')
-        ? rawPn
+      const safePn = (cleanRawPn && cleanRawPn !== 'PART' && cleanRawPn !== 'PART-UNKNOWN')
+        ? cleanRawPn
         : (fallbackPart?.part_number || '661-30373');
       const safeDesc = (rawDesc && rawDesc.toLowerCase() !== 'service replacement part' && !rawDesc.toLowerCase().includes('replacement part ('))
         ? rawDesc
         : (fallbackPart?.description || 'Apple Genuine Service Part');
+      const gsxLookupPrice = Number(appleStockingPrices?.[safePn]) || 0;
 
       return enrichUnitWithOwnership({
         ...u,
-        part_id: fallbackPart?.id || u.part_id,
+        part_id: hasExplicitValidApplePn ? null : (fallbackPart?.id || u.part_id),
         part_number: safePn,
         description: safeDesc,
         intake_assignment: intakeAssignment,
-        notes: notes
+        notes: notes,
+        stocking_price: gsxLookupPrice || u.stocking_price || 100
       }, u);
     });
 }

@@ -5573,7 +5573,9 @@ export function useCloudSync({
                   setActivePeriod(ev.data.payload.period);
                 }
                 autoRefreshData({ force: false, silent: true, isManual: false, tables: ['saved_records'], reason: `Local Broadcast [${ev.data.type}]` });
-              } else if (['STOCK_UPDATED', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(ev.data.type)) {
+              } else if (['STOCK_UPDATED', 'CTS_SUBMITTED_TO_DC', 'UNITS_IMPORTED'].includes(ev.data.type)) {
+                autoRefreshData({ force: true, silent: true, isManual: false, tables: ['inventory_units', 'saved_records'], reason: `Local Broadcast [${ev.data.type}]` });
+              } else if (['INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(ev.data.type)) {
                 triggerDebouncedRealtimeSync(`Local Broadcast [${ev.data.type}]`, 'inventory_units');
               } else {
                 if (ev.data.payload?.period && setActivePeriod) {
@@ -5772,11 +5774,13 @@ export function useCloudSync({
               }
             } else if (['SHIPMENT_RECEIVED', 'BRANCH_STOCK_UPDATED'].includes(bType)) {
               autoRefreshData({ force: false, silent: true, isManual: false, reason: `WebSocket Broadcast [${bType}]`, tables: ['shipments', 'saved_records', 'inventory_units'] });
-            } else if (['SHIPMENT_SAVED', 'SHIPMENTS_IMPORTED', 'SHIPMENTS_CLEARED', 'SHIPMENT_DELETED', 'STOCK_UPDATED', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(bType)) {
+            } else if (['SHIPMENT_SAVED', 'SHIPMENTS_IMPORTED', 'SHIPMENTS_CLEARED', 'SHIPMENT_DELETED', 'STOCK_UPDATED', 'CTS_SUBMITTED_TO_DC', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(bType)) {
               if (bType === 'UNIT_DELETED' && bPayload?.serialNumber) {
                 handleRealtimeInventoryEvent('UNIT_DELETED', bPayload);
                 autoRefreshData({ force: true, silent: true, isManual: false, reason: 'WebSocket Broadcast [UNIT_DELETED]', tables: ['inventory_units', 'saved_records'] });
-              } else if (['STOCK_UPDATED', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'STOCK_UNITS_CLEARED'].includes(bType)) {
+              } else if (['STOCK_UPDATED', 'CTS_SUBMITTED_TO_DC', 'UNITS_IMPORTED'].includes(bType)) {
+                autoRefreshData({ force: true, silent: true, isManual: false, reason: `WebSocket Broadcast [${bType}]`, tables: ['inventory_units', 'saved_records'] });
+              } else if (['INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'STOCK_UNITS_CLEARED'].includes(bType)) {
                 triggerDebouncedRealtimeSync(`WebSocket Broadcast [${bType}]`, 'inventory_units');
               } else {
                 autoRefreshData({ force: false, silent: true, isManual: false, reason: `WebSocket Broadcast [${bType}]`, tables: ['shipments', 'saved_records'] });
