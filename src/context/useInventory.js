@@ -1148,6 +1148,7 @@ export function useInventory({
             current_site_id: targetSiteId,
             serial_number: cleanSerial,
             status: dbStatus,
+            is_deleted: false,
             box_number: u.box_number || 1,
             notes: encodedNotes,
             received_at: u.received_at || new Date().toISOString(),

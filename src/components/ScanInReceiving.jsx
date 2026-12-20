@@ -51,7 +51,7 @@ import { loadScanInAuditLedger, subscribeScanInAuditSync } from '../services/sca
 import CtsImportExportModal from './CtsImportExportModal';
 import { generateCtsSiteToDcPackingListPDF } from '../utils/pdfGenerator';
 import { resolveCtsOriginSite } from '../utils/ctsSpreadsheetEngine';
-import { calculateDeclaredValuePHP } from '../utils/shipmentHelpers';
+import { calculateDeclaredValuePHP, resolveItemStockingPrice, DECLARED_VALUE_EXCHANGE_RATE } from '../utils/shipmentHelpers';
 
 // Pure category & assignment classification helpers
 function isUnitCts(u) {
@@ -3847,7 +3847,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       fontWeight: 700
                     }}
                   >
-                    Total Declared: PHP {calculateDeclaredValuePHP(onHoldCtsUnits, parts).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    Total: ${(calculateDeclaredValuePHP(onHoldCtsUnits, parts) / DECLARED_VALUE_EXCHANGE_RATE).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD · PHP {calculateDeclaredValuePHP(onHoldCtsUnits, parts).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                 </div>
                 <div style={{ fontSize: '11px', color: '#78350f', marginTop: '1px' }}>
@@ -4185,6 +4185,19 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                           <span
                             className="badge"
                             style={{
+                              background: '#eff6ff',
+                              color: '#1d4ed8',
+                              border: '1px solid #bfdbfe',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              padding: '1px 7px'
+                            }}
+                          >
+                            ${(declaredValuePhp / DECLARED_VALUE_EXCHANGE_RATE).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                          </span>
+                          <span
+                            className="badge"
+                            style={{
                               background: '#ecfdf5',
                               color: '#047857',
                               border: '1px solid #a7f3d0',
@@ -4299,7 +4312,10 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                               {idx + 1}
                             </td>
                             <td className="font-mono col-nowrap" style={{ fontWeight: 700, color: '#0f172a' }}>
-                              {unit.part_number}
+                              <div>{unit.part_number}</div>
+                              <div style={{ fontSize: '10.5px', fontWeight: 600, color: '#1d4ed8', marginTop: '2px' }}>
+                                ${resolveItemStockingPrice(unit, parts).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                              </div>
                             </td>
                             <td className="col-desc">
                               <div className="desc-title">{unit.cts_part_description || unit.description}</div>

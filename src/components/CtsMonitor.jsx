@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { resolveSite } from '../utils/appContextHelpers';
+import { resolveItemStockingPrice, DECLARED_VALUE_EXCHANGE_RATE } from '../utils/shipmentHelpers';
 import { CTS_STOCK_TYPES, downloadCtsTemplateXLSX, exportCtsStockXLSX } from '../utils/ctsSpreadsheetEngine';
 import {
   getCtsAccessPolicy,
@@ -68,6 +69,7 @@ export default function CtsMonitor() {
   const {
     inventoryUnits = [],
     sites = [],
+    parts = [],
     currentUser,
     updateUnitDetails,
     submitCtsUnitToDc,
@@ -127,12 +129,16 @@ export default function CtsMonitor() {
             ? 'DC-MDC'
             : currentSiteObj?.code || String(u.site_code || originCode || '—').toUpperCase();
 
+      const usdPrice = resolveItemStockingPrice(u, parts);
+
       list.push({
         unit: u,
         key,
         serial_number: u.serial_number || '—',
         part_number: u.part_number || u.partNumber || '—',
         description: u.cts_part_description || u.description || u.part_description || '—',
+        usd_price: usdPrice,
+        php_price: usdPrice * DECLARED_VALUE_EXCHANGE_RATE,
         cts_model: u.cts_model || '',
         cts_origin_site: originCode || '—',
         current_site_code: currentSiteCode,
@@ -154,7 +160,7 @@ export default function CtsMonitor() {
     }
 
     return list.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-  }, [inventoryUnits, currentUser, sites]);
+  }, [inventoryUnits, currentUser, sites, parts]);
 
   const metrics = useMemo(() => {
     let mySiteEditable = 0;
@@ -227,6 +233,23 @@ export default function CtsMonitor() {
       return true;
     });
   }, [allCtsRows, scopeFilter, stageFilter, siteFilter, stockTypeFilter, searchQuery]);
+
+  const siteUsdSummaries = useMemo(() => {
+    const bySite = new Map();
+    for (const r of allCtsRows) {
+      const code = r.cts_origin_site && r.cts_origin_site !== '—' ? r.cts_origin_site : 'UNASSIGNED';
+      const entry = bySite.get(code) || { code, count: 0, usd: 0 };
+      entry.count += 1;
+      entry.usd += Number(r.usd_price) || 0;
+      bySite.set(code, entry);
+    }
+    return Array.from(bySite.values()).sort((a, b) => b.usd - a.usd || a.code.localeCompare(b.code));
+  }, [allCtsRows]);
+
+  const filteredTotalUsd = useMemo(
+    () => filteredRows.reduce((sum, r) => sum + (Number(r.usd_price) || 0), 0),
+    [filteredRows]
+  );
 
   const openModal = (row, mode) => {
     const effectiveMode = mode === 'edit' && row.policy.canEdit ? 'edit' : 'view';
@@ -612,6 +635,56 @@ export default function CtsMonitor() {
         )}
       </div>
 
+      {/* Per-Site USD Valuation Breakdown */}
+      {siteUsdSummaries.length > 0 && (
+        <div
+          style={{
+            background: '#ffffff',
+            border: '1px solid #e2e8f0',
+            borderRadius: '12px',
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap'
+          }}
+        >
+          <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+            Site USD Value:
+          </span>
+          {siteUsdSummaries.map((s) => {
+            const isSelected = siteFilter === s.code;
+            return (
+              <button
+                key={s.code}
+                type="button"
+                onClick={() => setSiteFilter(isSelected ? 'all' : s.code)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: isSelected ? '#0284c7' : '#f8fafc',
+                  color: isSelected ? '#ffffff' : '#0f172a',
+                  border: `1px solid ${isSelected ? '#0284c7' : '#cbd5e1'}`
+                }}
+                title={`Filter CTS records for ${s.code}`}
+              >
+                <span>{s.code}</span>
+                <span style={{ opacity: 0.75, fontWeight: 600 }}>({s.count})</span>
+                <span style={{ color: isSelected ? '#e0f2fe' : '#1d4ed8', fontFamily: 'monospace' }}>
+                  ${s.usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Table */}
       <div
         style={{
@@ -632,9 +705,39 @@ export default function CtsMonitor() {
             gap: '8px'
           }}
         >
-          <span style={{ fontSize: '13.5px', fontWeight: 700, color: '#0f172a' }}>
-            CTS Records ({filteredRows.length})
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '13.5px', fontWeight: 700, color: '#0f172a' }}>
+              CTS Records ({filteredRows.length})
+            </span>
+            <span
+              style={{
+                background: '#eff6ff',
+                color: '#1d4ed8',
+                border: '1px solid #bfdbfe',
+                borderRadius: '999px',
+                padding: '2px 9px',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                fontFamily: 'monospace'
+              }}
+            >
+              Total: ${filteredTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+            </span>
+            <span
+              style={{
+                background: '#ecfdf5',
+                color: '#047857',
+                border: '1px solid #a7f3d0',
+                borderRadius: '999px',
+                padding: '2px 9px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                fontFamily: 'monospace'
+              }}
+            >
+              PHP {(filteredTotalUsd * DECLARED_VALUE_EXCHANGE_RATE).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
           <span style={{ fontSize: '11.5px', color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
             <ShieldCheck size={13} color="#0284c7" />
             Own site editable before transfer • Other sites & DC stock are view-only
@@ -650,6 +753,7 @@ export default function CtsMonitor() {
                 <th style={thStyle}>Origin → Location</th>
                 <th style={thStyle}>Stage & Status</th>
                 <th style={thStyle}>Stock Type & Refs</th>
+                <th style={{ ...thStyle, textAlign: 'right' }}>Price (USD)</th>
                 <th style={thStyle}>Access</th>
                 <th style={{ ...thStyle, textAlign: 'right' }}>Action</th>
               </tr>
@@ -657,7 +761,7 @@ export default function CtsMonitor() {
             <tbody>
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ padding: '40px 16px', textAlign: 'center', color: '#64748b' }}>
+                  <td colSpan={8} style={{ padding: '40px 16px', textAlign: 'center', color: '#64748b' }}>
                     No CTS records match the current filters.
                   </td>
                 </tr>
@@ -714,6 +818,14 @@ export default function CtsMonitor() {
                           ]
                             .filter(Boolean)
                             .join(' • ') || '—'}
+                        </div>
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontWeight: 700, color: '#1d4ed8', fontFamily: 'monospace', fontSize: '12px' }}>
+                          ${Number(r.usd_price || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                        <div style={{ fontSize: '10px', color: '#64748b', fontFamily: 'monospace', marginTop: '2px' }}>
+                          PHP {Number(r.php_price || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </div>
                       </td>
                       <td style={tdStyle}>
