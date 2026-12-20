@@ -428,7 +428,7 @@ export default function CtsImportExportModal({
                   >
                     {onHoldShipments.map(sh => (
                       <option key={sh.batchKey} value={sh.batchKey}>
-                        {sh.origin} · Imported {sh.dateLabel} ({sh.units.length} unit{sh.units.length === 1 ? '' : 's'} On Hold)
+                        {sh.manifestRef ? `[${sh.manifestRef}] ` : ''}{sh.origin} · Imported {sh.dateLabel} ({sh.units.length} unit{sh.units.length === 1 ? '' : 's'} On Hold)
                       </option>
                     ))}
                   </select>

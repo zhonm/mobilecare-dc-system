@@ -317,9 +317,8 @@ export default function CommandPalette({ isOpen, onClose }) {
         .slice(0, 8);
 
       matchedParts.forEach(p => {
-        const usd = Number(p.stocking_price) > 0
-          ? Number(p.stocking_price)
-          : resolveItemStockingPrice({ part_number: p.part_number, description: p.description }, parts);
+        const usd = resolveItemStockingPrice({ part_number: p.part_number, description: p.description }, parts)
+          || (Number(p.stocking_price) > 0 ? Number(p.stocking_price) : 0);
         const php = usd * DECLARED_VALUE_EXCHANGE_RATE;
         const priceLabel = usd > 0
           ? `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD · PHP ${php.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`

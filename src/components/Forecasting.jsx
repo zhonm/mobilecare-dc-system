@@ -5,7 +5,7 @@ import {
   calculateForecastTrendMetrics,
   filterAnomaliesWinsorized
 } from '../utils/forecastEngine';
-import { exportForecastToExcel } from '../utils/excelParser';
+import { exportCombinedForecastAndAllocationToExcel } from '../utils/excelParser';
 import { getPartCategory, getCategoryBadgeStyle } from '../utils/categoryFilter';
 import { clearOperationalLocalStorage } from '../utils/cacheManager';
 import { USD_TO_PHP_RATE } from '../constants/config';
@@ -31,6 +31,8 @@ import {
 export default function Forecasting() {
   const {
     forecastItems,
+    allocations,
+    sites,
     parts,
     selectedCategory,
     selectedCategories,
@@ -214,12 +216,21 @@ export default function Forecasting() {
   const exportForecastExcelHandler = async (scope = 'all') => {
     const isFiltered = filteredItems.length < enrichedItems.length;
     const itemsToExport = (scope === 'filtered' && isFiltered) ? filteredItems : (enrichedItems.length > 0 ? enrichedItems : filteredItems);
-    if (itemsToExport.length === 0) {
-      showToast('No forecast items to export', 'warning');
+    if (itemsToExport.length === 0 && (!allocations || allocations.length === 0)) {
+      showToast('No forecast or allocation items to export', 'warning');
       return;
     }
-    await exportForecastToExcel(itemsToExport, targetPeriodLabel);
-    showToast(`Exported ${targetPeriodLabel} Forecast (${itemsToExport.length} parts) with styled Excel format`, 'success');
+    const exportedPartNums = new Set(itemsToExport.map(i => String(i.part_number || '').trim().toUpperCase()).filter(Boolean));
+    const allocsToExport = (scope === 'filtered' && isFiltered)
+      ? (allocations || []).filter(a => exportedPartNums.has(String(a.part_number || '').trim().toUpperCase()))
+      : (allocations || []);
+    const { sheetNames } = await exportCombinedForecastAndAllocationToExcel(
+      itemsToExport,
+      allocsToExport,
+      sites || [],
+      targetPeriodLabel
+    );
+    showToast(`Exported ${targetPeriodLabel} Combined Workbook (${sheetNames.join(', ')})`, 'success');
   };
 
   return (

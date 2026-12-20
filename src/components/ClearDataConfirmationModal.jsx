@@ -19,7 +19,7 @@ import {
   Clock,
   RefreshCw
 } from 'lucide-react';
-import { exportForecastToExcel, exportAllocationToExcel } from '../utils/excelParser';
+import { exportCombinedForecastAndAllocationToExcel } from '../utils/excelParser';
 import { autoArchiveDatasetToDrive, checkDriveDatasetStatusForPeriod } from '../services/driveAutoSyncService';
 
 export default function ClearDataConfirmationModal({
@@ -44,8 +44,7 @@ export default function ClearDataConfirmationModal({
   const [reason, setReason] = useState(customReason || 'User initialized clean slate for new forecasting & allocation ingestion');
   const [isDeleting, setIsDeleting] = useState(false);
   const [inputError, setInputError] = useState('');
-  const [isExportingForecast, setIsExportingForecast] = useState(false);
-  const [isExportingAllocation, setIsExportingAllocation] = useState(false);
+  const [isExportingCombined, setIsExportingCombined] = useState(false);
   
   // Google Drive Automated Cloud Backup States
   const [driveStatus, setDriveStatus] = useState(null);
@@ -80,8 +79,7 @@ export default function ClearDataConfirmationModal({
       setReason(customReason || 'User initialized clean slate for new forecasting & allocation ingestion');
       setIsDeleting(false);
       setInputError('');
-      setIsExportingForecast(false);
-      setIsExportingAllocation(false);
+      setIsExportingCombined(false);
       setBackupStage('idle');
       setBackupProgressPercent(0);
       setBackupStepMessage('');
@@ -89,37 +87,25 @@ export default function ClearDataConfirmationModal({
     }
   }, [isOpen, customReason, fetchDriveStatus]);
 
-  const handleExportForecast = async () => {
-    if (!forecastItems || forecastItems.length === 0) {
-      showToast('No forecasting data available to export', 'warning');
+  const handleExportCombined = async () => {
+    if ((!forecastItems || forecastItems.length === 0) && (!allocations || allocations.length === 0)) {
+      showToast('No forecasting or allocation data available to export', 'warning');
       return;
     }
-    setIsExportingForecast(true);
+    setIsExportingCombined(true);
     try {
-      await exportForecastToExcel(forecastItems, currentPeriodLabel);
-      showToast(`Exported ${currentPeriodLabel} Forecasting XLSX successfully.`, 'success');
+      const { sheetNames } = await exportCombinedForecastAndAllocationToExcel(
+        forecastItems || [],
+        allocations || [],
+        sites || [],
+        currentPeriodLabel
+      );
+      showToast(`Exported ${currentPeriodLabel} Combined Forecast & Allocation XLSX (${sheetNames.length} sheets).`, 'success');
     } catch (err) {
-      console.error('Error exporting forecast:', err);
-      showToast('Failed to export forecasting XLSX', 'error');
+      console.error('Error exporting combined workbook:', err);
+      showToast('Failed to export combined Forecast & Allocation XLSX', 'error');
     } finally {
-      setIsExportingForecast(false);
-    }
-  };
-
-  const handleExportAllocation = async () => {
-    if (!allocations || allocations.length === 0) {
-      showToast('No allocation data available to export', 'warning');
-      return;
-    }
-    setIsExportingAllocation(true);
-    try {
-      await exportAllocationToExcel(allocations, sites || [], currentPeriodLabel);
-      showToast(`Exported ${currentPeriodLabel} Allocation Matrix XLSX successfully.`, 'success');
-    } catch (err) {
-      console.error('Error exporting allocation:', err);
-      showToast('Failed to export allocation XLSX', 'error');
-    } finally {
-      setIsExportingAllocation(false);
+      setIsExportingCombined(false);
     }
   };
 
@@ -504,46 +490,25 @@ export default function ClearDataConfirmationModal({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                 <button
                   type="button"
-                  onClick={handleExportForecast}
-                  disabled={isDeleting || isExportingForecast || totalForecastCount === 0}
+                  onClick={handleExportCombined}
+                  disabled={isDeleting || isExportingCombined || (totalForecastCount === 0 && totalAllocCount === 0)}
                   className="btn btn-secondary btn-sm"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '5px',
-                    fontSize: '11px',
-                    padding: '4px 8px',
+                    gap: '6px',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    padding: '5px 10px',
                     background: '#ffffff',
                     borderColor: '#cbd5e1',
-                    color: '#475569',
-                    cursor: (isDeleting || isExportingForecast || totalForecastCount === 0) ? 'not-allowed' : 'pointer'
+                    color: '#0f172a',
+                    cursor: (isDeleting || isExportingCombined || (totalForecastCount === 0 && totalAllocCount === 0)) ? 'not-allowed' : 'pointer'
                   }}
-                  title={totalForecastCount === 0 ? 'No forecasting data to export' : 'Export current forecasting to Excel'}
+                  title={(totalForecastCount === 0 && totalAllocCount === 0) ? 'No forecasting or allocation data to export' : 'Export Forecasting & Allocation Matrix together in one multi-sheet XLSX file'}
                 >
-                  <Download size={12} className={isExportingForecast ? 'animate-spin' : ''} />
-                  <span>{isExportingForecast ? 'Exporting Forecasting...' : 'Export Forecasting (.xlsx)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleExportAllocation}
-                  disabled={isDeleting || isExportingAllocation || totalAllocCount === 0}
-                  className="btn btn-secondary btn-sm"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    fontSize: '11px',
-                    padding: '4px 8px',
-                    background: '#ffffff',
-                    borderColor: '#cbd5e1',
-                    color: '#475569',
-                    cursor: (isDeleting || isExportingAllocation || totalAllocCount === 0) ? 'not-allowed' : 'pointer'
-                  }}
-                  title={totalAllocCount === 0 ? 'No allocation data to export' : 'Export current allocation matrix to Excel'}
-                >
-                  <Download size={12} className={isExportingAllocation ? 'animate-spin' : ''} />
-                  <span>{isExportingAllocation ? 'Exporting Allocation...' : 'Export Allocation (.xlsx)'}</span>
+                  <Download size={12} className={isExportingCombined ? 'animate-spin' : ''} />
+                  <span>{isExportingCombined ? 'Exporting Combined XLSX...' : 'Export Forecast & Allocation (.xlsx)'}</span>
                 </button>
               </div>
             </div>

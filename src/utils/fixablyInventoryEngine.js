@@ -31,7 +31,6 @@ export const STANDARDIZED_SITE_CODES = [
   { code: 'GB3', name: 'MOBILECARE - APP GREENBELT 3', city: 'Greenbelt 3' },
   { code: 'GL5', name: 'MOBILECARE - GLORIETTA 5', city: 'Glorietta 5' },
   { code: 'ILO', altCode: 'APP ILO', name: 'MOBILECARE - FESTIVE WALK ILOILO', city: 'Iloilo' },
-  { code: 'LAN', name: 'MOBILECARE - APP SM LANANG', city: 'SM Lanang' },
   { code: 'LAU', name: 'MOBILECARE - LA UNION', city: 'La Union' },
   { code: 'LIM', name: 'MOBILECARE - LIMA ESTATE', city: 'Lima Estate' },
   { code: 'MAG', altCode: 'RM', name: 'MOBILECARE - APP MAGNOLIA', city: 'Magnolia' },

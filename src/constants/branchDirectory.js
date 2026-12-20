@@ -365,19 +365,6 @@ export const OFFICIAL_BRANCH_DIRECTORY = {
     sold_to: '0001029842',
     region: 'Cagayan de Oro',
     is_dc: false
-  },
-  'APP LAN': {
-    name: 'MOBILECARE - APP SM LANANG',
-    address: 'JP LAUREL AVE. DAVAO CITY 8000 Philippines',
-    full_address: 'MOBILECARE SERVICES PHILS. INC.-LAN, JP LAUREL AVE. DAVAO CITY 8000 Philippines',
-    contact_person: 'ROSHELL VANZUELA',
-    contact_phone: '0955-6020351',
-    contact_email: 'roshell.saballa@mobilecareph.com',
-    invoice_prefix: 'LANSSR#',
-    ship_to: '0001836101',
-    sold_to: '0001597912',
-    region: 'Davao',
-    is_dc: false
   }
 };
 
@@ -433,8 +420,7 @@ export const SITE_CODE_ALIAS_TO_CANONICAL = {
   'CEB': 'ASP CEB',
   'ZAM': 'ASP ZAM',
   'ABR': 'ASP ABR',
-  'CDO': 'ASP CDO',
-  'LAN': 'APP LAN'
+  'CDO': 'ASP CDO'
 };
 
 /**

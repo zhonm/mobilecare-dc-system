@@ -7,7 +7,7 @@ export const CANONICAL_SITE_CODES = [
   'APP BHS', 'APP GB3', 'APP PPM', 'ASP GL5', 'ASP SMS', 'APP MOA', 'ASP POD',
   'APP MEG', 'APP ANX', 'APP TRI', 'ASP VN', 'ASP NES', 'APP FES', 'ASP MRK',
   'APP RM', 'ASP LIM', 'ASP NPM', 'ASP NAG', 'ASP LAU', 'ASP ILO', 'ASP CEB',
-  'ASP ZAM', 'ASP ABR', 'ASP COT', 'ASP CDO', 'APP LAN'
+  'ASP ZAM', 'ASP ABR', 'ASP COT', 'ASP CDO'
 ];
 
 export const CANONICAL_SITE_LIST = [
@@ -35,8 +35,7 @@ export const CANONICAL_SITE_LIST = [
   { code: 'ASP ZAM', name: 'MOBILECARE - ZAMBOANGA' },
   { code: 'ASP ABR', name: 'MOBILECARE - DAVAO' },
   { code: 'ASP COT', name: 'MOBILECARE SERVICES' },
-  { code: 'ASP CDO', name: 'MOBILECARE - CAGAYAN DE ORO' },
-  { code: 'APP LAN', name: 'MOBILECARE - APP SM LANANG' }
+  { code: 'ASP CDO', name: 'MOBILECARE - CAGAYAN DE ORO' }
 ];
 
 export const CANONICAL_SITE_REGIONS = {

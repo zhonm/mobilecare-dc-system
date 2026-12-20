@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import { exportAllocationToExcel } from '../utils/excelParser';
+import { exportCombinedForecastAndAllocationToExcel } from '../utils/excelParser';
 import { exportAllocationToPDF } from '../utils/pdfGenerator';
 import { calculateWeeklySplit, calculateWeeklySiteAllocations, generateAllocationsFromForecasts } from '../utils/allocationEngine';
 import { getPartCategory, getCategoryBadgeStyle } from '../utils/categoryFilter';
@@ -436,20 +436,29 @@ export default function AllocationMatrix() {
 
   const isMatrixFiltered = filteredAllocations.length < (effectiveAllocations || []).length;
 
-  const handleExport = (scope) => {
+  const handleExport = async (scope) => {
     // If scope is explicitly 'all', export all effective allocations.
     // By default (clicking the button, scope === 'filtered', or undefined/event), respect active filter state!
     const dataToExport = (scope === 'all')
       ? (effectiveAllocations && effectiveAllocations.length > 0 ? effectiveAllocations : filteredAllocations)
       : (filteredAllocations && filteredAllocations.length > 0 ? filteredAllocations : effectiveAllocations);
-    if (!dataToExport || dataToExport.length === 0) {
-      showToast('No allocations available to export', 'warning');
+    if ((!dataToExport || dataToExport.length === 0) && (!forecastItems || forecastItems.length === 0)) {
+      showToast('No allocations or forecasting data available to export', 'warning');
       return;
     }
     const currentPeriodLabel = activePeriod?.label || `${new Date().toLocaleString('en-US', { month: 'long' })} ${new Date().getFullYear()}`;
-    exportAllocationToExcel(dataToExport, orderedServiceSites, currentPeriodLabel);
+    const exportedPartNums = new Set((dataToExport || []).map(a => String(a.part_number || '').trim().toUpperCase()).filter(Boolean));
+    const forecastsToExport = (isMatrixFiltered && scope !== 'all' && exportedPartNums.size > 0)
+      ? (forecastItems || []).filter(f => exportedPartNums.has(String(f.part_number || '').trim().toUpperCase()))
+      : (forecastItems || []);
+    const { sheetNames } = await exportCombinedForecastAndAllocationToExcel(
+      forecastsToExport,
+      dataToExport,
+      orderedServiceSites,
+      currentPeriodLabel
+    );
     const filterNote = isMatrixFiltered && scope !== 'all' ? ` (${dataToExport.length} filtered parts)` : ` (${dataToExport.length} parts)`;
-    showToast(`Exported Comprehensive Allocation Workbook${filterNote} (${currentPeriodLabel}) to Excel`, 'success');
+    showToast(`Exported Combined Forecast & Allocation Workbook${filterNote} (${sheetNames.length} sheets) — ${currentPeriodLabel}`, 'success');
   };
 
   const handleDownloadPDF = (scope) => {

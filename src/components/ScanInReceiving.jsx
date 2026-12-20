@@ -1732,44 +1732,92 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   }, [isPmgUser, activeReceiveTab, enrichedReceivedUnits]);
 
   const buildOnHoldShipmentGroups = useCallback((unitsList) => {
-    const groups = new Map();
+    const byOriginDate = new Map();
     (unitsList || []).forEach(u => {
       const origin = String(u.cts_origin_site || 'Origin Site').trim() || 'Origin Site';
       const rawImportTs = u?.cts_imported_at || u?.created_at || '';
       const dateObj = rawImportTs ? new Date(rawImportTs) : null;
-      const dateKey = dateObj && !Number.isNaN(dateObj.getTime())
-        ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`
+      const validDate = dateObj && !Number.isNaN(dateObj.getTime()) ? dateObj : null;
+      const dateKey = validDate
+        ? `${validDate.getFullYear()}-${String(validDate.getMonth() + 1).padStart(2, '0')}-${String(validDate.getDate()).padStart(2, '0')}`
         : 'undated';
-      const dateLabel = dateObj && !Number.isNaN(dateObj.getTime())
-        ? dateObj.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
+      const dateLabel = validDate
+        ? validDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
         : '—';
-      const batchKey = `${origin}::${dateKey}`;
-      if (!groups.has(batchKey)) {
-        groups.set(batchKey, { batchKey, origin, dateKey, dateLabel, units: [] });
+      const dateStamp = validDate
+        ? `${String(validDate.getMonth() + 1).padStart(2, '0')}${String(validDate.getDate()).padStart(2, '0')}${String(validDate.getFullYear()).slice(-2)}`
+        : '000000';
+      const odKey = `${origin}::${dateKey}`;
+      if (!byOriginDate.has(odKey)) {
+        byOriginDate.set(odKey, { origin, dateKey, dateLabel, dateStamp, units: [] });
       }
-      groups.get(batchKey).units.push(u);
+      byOriginDate.get(odKey).units.push(u);
     });
-    return Array.from(groups.values())
-      .map(g => {
-        const timestamps = g.units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort();
-        return {
-          ...g,
-          declaredValuePhp: calculateDeclaredValuePHP(g.units, parts),
+
+    const BATCH_SPLIT_GAP_MS = 2 * 60 * 1000; // Separate distinct same-day imports (>2 mins apart)
+    const result = [];
+
+    for (const group of byOriginDate.values()) {
+      const originResolved = resolveCtsOriginSite(group.origin, sites);
+      const cleanCode = String(originResolved.code || group.origin).replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+
+      // Sort chronologically by import timestamp so Batch 1 is earliest, Batch 2 is next, etc.
+      const sortedUnits = [...group.units].sort((a, b) => {
+        const tsA = new Date(a?.cts_imported_at || a?.created_at || 0).getTime() || 0;
+        const tsB = new Date(b?.cts_imported_at || b?.created_at || 0).getTime() || 0;
+        return tsA - tsB;
+      });
+
+      const subBatches = [];
+      for (const u of sortedUnits) {
+        const explicitRef = String(u?.cts_batch_ref || u?.cts_manifest_ref || '').trim();
+        const ts = new Date(u?.cts_imported_at || u?.created_at || 0).getTime() || 0;
+        const prevBatch = subBatches[subBatches.length - 1];
+        const canJoinPrev = Boolean(
+          prevBatch &&
+          ((explicitRef && prevBatch.explicitRef && explicitRef === prevBatch.explicitRef) ||
+            (!explicitRef && !prevBatch.explicitRef && Math.abs(ts - prevBatch.lastTs) <= BATCH_SPLIT_GAP_MS))
+        );
+        if (canJoinPrev) {
+          prevBatch.units.push(u);
+          if (ts > prevBatch.lastTs) prevBatch.lastTs = ts;
+        } else {
+          subBatches.push({ explicitRef, lastTs: ts, units: [u] });
+        }
+      }
+
+      subBatches.forEach((sb, idx) => {
+        const seq = idx + 1;
+        const seqSuffix = seq > 1 ? `-${seq}` : '';
+        const manifestRef = sb.explicitRef || `CTS-${cleanCode}-${group.dateStamp}${seqSuffix}`;
+        const batchKey = `${group.origin}::${group.dateKey}::${seq}`;
+        const timestamps = sb.units.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort();
+        result.push({
+          batchKey,
+          manifestRef,
+          batchSequence: seq,
+          origin: group.origin,
+          dateKey: group.dateKey,
+          dateLabel: group.dateLabel,
+          units: sb.units,
+          declaredValuePhp: calculateDeclaredValuePHP(sb.units, parts),
           importedAt: timestamps[timestamps.length - 1] || null,
           latestImportedAt: timestamps[timestamps.length - 1] || null
-        };
-      })
-      .sort((a, b) => {
-        const timeB = b.latestImportedAt ? new Date(b.latestImportedAt).getTime() : 0;
-        const timeA = a.latestImportedAt ? new Date(a.latestImportedAt).getTime() : 0;
-        if (timeB !== timeA) return timeB - timeA;
-        return b.dateKey.localeCompare(a.dateKey) || a.origin.localeCompare(b.origin);
+        });
       });
-  }, [parts]);
+    }
+
+    return result.sort((a, b) => {
+      const timeB = b.latestImportedAt ? new Date(b.latestImportedAt).getTime() : 0;
+      const timeA = a.latestImportedAt ? new Date(a.latestImportedAt).getTime() : 0;
+      if (timeB !== timeA) return timeB - timeA;
+      return b.dateKey.localeCompare(a.dateKey) || a.origin.localeCompare(b.origin) || b.batchSequence - a.batchSequence;
+    });
+  }, [parts, sites]);
 
   const onHoldCtsByOrigin = useMemo(() => buildOnHoldShipmentGroups(onHoldCtsUnits), [buildOnHoldShipmentGroups, onHoldCtsUnits]);
 
-  const handleDownloadOnHoldCtsPdf = (origin, units) => {
+  const handleDownloadOnHoldCtsPdf = (origin, units, explicitManifestRef = null) => {
     if (!Array.isArray(units) || units.length === 0) return;
     try {
       const originResolved = resolveCtsOriginSite(origin, sites);
@@ -1784,6 +1832,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         originSiteAddress: originResolved.address || '',
         courier: 'Warehouse Team',
         createdAt: latestImportedAt,
+        manifestRef: explicitManifestRef || undefined,
         parts
       });
       showToast?.(`Downloaded CTS Packing List PDF: ${fileName}`, 'success');
@@ -4070,7 +4119,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         ) : !isPmgUser && assignmentFilter === 'ON_HOLD' ? (
           /* Organized Site-Grouped View for On Hold CTS Transfers */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            {displayedOnHoldByOrigin.map(({ batchKey, origin, dateLabel, units: siteUnits, declaredValuePhp }) => {
+            {displayedOnHoldByOrigin.map(({ batchKey, manifestRef, origin, dateLabel, units: siteUnits, declaredValuePhp }) => {
               const importedDateLabel = dateLabel && dateLabel !== '—' ? dateLabel : null;
               return (
                 <div
@@ -4104,6 +4153,22 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       <div>
                         <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           <span>{origin}</span>
+                          {manifestRef && (
+                            <span
+                              className="badge"
+                              style={{
+                                background: '#f0fdfa',
+                                color: '#0f766e',
+                                border: '1px solid #99f6e4',
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                fontFamily: 'monospace',
+                                padding: '1px 7px'
+                              }}
+                            >
+                              {manifestRef}
+                            </span>
+                          )}
                           <span
                             className="badge"
                             style={{
@@ -4166,7 +4231,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => handleDownloadOnHoldCtsPdf(origin, siteUnits)}
+                        onClick={() => handleDownloadOnHoldCtsPdf(origin, siteUnits, manifestRef)}
                         style={{
                           padding: '5px 11px',
                           fontSize: '11.5px',

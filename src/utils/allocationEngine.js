@@ -175,7 +175,7 @@ const HISTORICAL_MATRIX_COLUMNS = [
   'APP BHS', 'APP GB3', 'APP PPM', 'ASP GL5', 'ASP SMS', 'APP MOA', 'ASP POD',
   'APP MEG', 'APP ANX', 'APP TRI', 'ASP VN', 'ASP NES', 'APP FES', 'ASP MRK',
   'APP RM', 'ASP LIM', 'ASP NPM', 'ASP NAG', 'ASP LAU', 'ASP ILO', 'APP ILO', 'ASP CEB',
-  'ASP ZAM', 'ASP ABR', 'ASP COT', 'ASP CDO', 'APP LAN'
+  'ASP ZAM', 'ASP ABR', 'ASP COT', 'ASP CDO'
 ];
 
 export function validateSiteSharesConsistency(sitesList = []) {

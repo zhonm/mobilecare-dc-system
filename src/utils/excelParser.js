@@ -87,8 +87,7 @@ export const CANONICAL_SITE_LIST = [
   { code: 'ASP ZAM', name: 'MOBILECARE - ZAMBOANGA' },
   { code: 'ASP ABR', name: 'MOBILECARE - DAVAO' },
   { code: 'ASP COT', name: 'MOBILECARE SERVICES' },
-  { code: 'ASP CDO', name: 'MOBILECARE - CAGAYAN DE ORO' },
-  { code: 'APP LAN', name: 'MOBILECARE - APP SM LANANG' }
+  { code: 'ASP CDO', name: 'MOBILECARE - CAGAYAN DE ORO' }
 ];
 
 /**
@@ -2050,11 +2049,13 @@ export async function exportAllocationToExcel(allocations, sites, period = 'Augu
     sites
   );
 
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Mobile Care Services Phils. Inc.';
-  workbook.lastModifiedBy = 'MDC DC System 2';
-  workbook.created = new Date();
-  workbook.modified = new Date();
+  const workbook = options?.workbook || new ExcelJS.Workbook();
+  if (!options?.workbook) {
+    workbook.creator = 'Mobile Care Services Phils. Inc.';
+    workbook.lastModifiedBy = 'MDC DC System 2';
+    workbook.created = new Date();
+    workbook.modified = new Date();
+  }
 
   const worksheet = workbook.addWorksheet('Master Allocation', {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 }, // A4 Landscape
@@ -2684,6 +2685,10 @@ export async function exportAllocationToExcel(allocations, sites, period = 'Augu
     });
   }
 
+  if (options?.skipWriteBuffer) {
+    return { workbook, buffer: null };
+  }
+
   const buffer = await workbook.xlsx.writeBuffer();
   if (typeof document !== 'undefined' && options?.saveFile !== false) {
     const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -2700,12 +2705,15 @@ export async function exportAllocationToExcel(allocations, sites, period = 'Augu
 }
 
 export async function exportForecastToExcel(forecastItems, period = 'September 2026', options = {}) {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Mobile Care Services Phils. Inc.';
-  workbook.lastModifiedBy = 'MDC DC System 2';
-  workbook.created = new Date();
+  const workbook = options?.workbook || new ExcelJS.Workbook();
+  if (!options?.workbook) {
+    workbook.creator = 'Mobile Care Services Phils. Inc.';
+    workbook.lastModifiedBy = 'MDC DC System 2';
+    workbook.created = new Date();
+  }
 
-  const worksheet = workbook.addWorksheet(`${period} Forecast`, {
+  const safeForecastSheetName = `${period} Forecast`.replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Demand Forecast';
+  const worksheet = workbook.addWorksheet(safeForecastSheetName, {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
   });
 
@@ -2830,6 +2838,10 @@ export async function exportForecastToExcel(forecastItems, period = 'September 2
   worksheet.getColumn(fOffset + 1).width = 16;
   worksheet.getColumn(fOffset + 2).width = 24;
 
+  if (options?.skipWriteBuffer) {
+    return { workbook, buffer: null };
+  }
+
   const buffer = await workbook.xlsx.writeBuffer();
   if (typeof document !== 'undefined' && options?.saveFile !== false) {
     const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -2843,6 +2855,68 @@ export async function exportForecastToExcel(forecastItems, period = 'September 2
     URL.revokeObjectURL(url);
   }
   return { workbook, buffer };
+}
+
+/**
+ * Exports BOTH Demand Forecasting and Master Allocation (+ Week 1–4 batches)
+ * into a single unified multi-sheet XLSX workbook.
+ */
+export async function exportCombinedForecastAndAllocationToExcel(
+  forecastItems = [],
+  allocations = [],
+  sites = [],
+  period = 'January 2027',
+  options = {}
+) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Mobile Care Services Phils. Inc.';
+  workbook.lastModifiedBy = 'MDC DC System 2';
+  workbook.created = new Date();
+  workbook.modified = new Date();
+
+  const cleanForecasts = Array.isArray(forecastItems) ? forecastItems : [];
+  const cleanAllocations = Array.isArray(allocations) ? allocations : [];
+  const activeServiceSites = (Array.isArray(sites) ? sites : []).filter(s =>
+    s &&
+    s.is_active !== false &&
+    !s.is_dc &&
+    String(s.code || '').trim().toUpperCase() !== 'DC-MDC' &&
+    !String(s.name || '').toLowerCase().includes('distribution center')
+  );
+
+  if (cleanForecasts.length > 0) {
+    await exportForecastToExcel(cleanForecasts, period, {
+      workbook,
+      saveFile: false,
+      skipWriteBuffer: true
+    });
+  }
+
+  if (cleanAllocations.length > 0) {
+    await exportAllocationToExcel(cleanAllocations, activeServiceSites, period, {
+      workbook,
+      saveFile: false,
+      skipWriteBuffer: true
+    });
+  }
+
+  const sheetNames = workbook.worksheets.map(ws => ws.name);
+  const fileName = `Forecast_and_Allocation_${String(period || 'Report').replace(/\s+/g, '_')}.xlsx`;
+  const buffer = await workbook.xlsx.writeBuffer();
+
+  if (typeof document !== 'undefined' && options?.saveFile !== false) {
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  return { workbook, buffer, fileName, sheetNames };
 }
 
 export function downloadSampleGsxFixablyCsv() {

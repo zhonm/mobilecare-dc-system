@@ -26,7 +26,6 @@ export const SITE_CODE_MAPPINGS = [
   { code: 'GB3', pattern: /\bGB3\b|\bGREENBELT\b/i, name: 'MOBILECARE - APP GREENBELT 3', shortName: 'Greenbelt 3', standardExcelLabel: 'MOBILECARE - APP GREENBELT 3' },
   { code: 'GL5', pattern: /\bGL5\b|\bGLORIETTA\b/i, name: 'MOBILECARE - GLORIETTA 5', shortName: 'Glorietta 5', standardExcelLabel: 'MOBILECARE - GLORIETTA 5' },
   { code: 'ILO', pattern: /\bILO\b|\bILOILO\b|\bFESTIVE\b|APPILO/i, name: 'MOBILECARE - FESTIVE WALK ILOILO', shortName: 'Iloilo', standardExcelLabel: 'ILOILO' },
-  { code: 'LAN', pattern: /\bLAN\b|\bLANANG\b/i, name: 'MOBILECARE - APP SM LANANG', shortName: 'SM Lanang', standardExcelLabel: 'SM LANANG' },
   { code: 'LAU', pattern: /\bLAU\b|\bUNION\b/i, name: 'MOBILECARE - LA UNION', shortName: 'La Union', standardExcelLabel: 'MOBILECARE - LA UNION' },
   { code: 'LIM', pattern: /\bLIM\b|\bLIMA\b/i, name: 'MOBILECARE - LIMA ESTATE', shortName: 'Lima Estate', standardExcelLabel: 'MOBILECARE - LIMA ESTATE' },
   { code: 'MAG', pattern: /\bMAG\b|\bMAGNOLIA\b|\bRM\b/i, name: 'MOBILECARE - APP MAGNOLIA', shortName: 'Magnolia', standardExcelLabel: 'MOBILECARE - APP MAGNOLIA' },

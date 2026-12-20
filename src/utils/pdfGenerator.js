@@ -3785,7 +3785,45 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
   const anchorDate = resolveAnchorDate();
   const dateStamp = `${String(anchorDate.getMonth() + 1).padStart(2, '0')}${String(anchorDate.getDate()).padStart(2, '0')}${String(anchorDate.getFullYear()).slice(-2)}`;
   const cleanCode = String(originSiteCode).replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
-  const manifestRef = options.manifestRef || `CTS-${cleanCode}-${dateStamp}`;
+
+  // Assign a deterministic sequence suffix (-2, -3, ...) when multiple distinct CTS batches
+  // are generated for the same site on the same date so CTS REF # and filename are never identical.
+  const resolveCtsBatchSequence = () => {
+    if (Number.isInteger(options.batchSequence) && options.batchSequence >= 1) {
+      return options.batchSequence;
+    }
+    const baseKey = `${cleanCode}_${dateStamp}`;
+    const batchSignature = (Array.isArray(items) ? items : [])
+      .map((it) => `${String(it?.part_number || '').trim().toUpperCase()}|${String(it?.serial_number || 'N/A').trim().toUpperCase()}|${String(it?.cts_repair_id || '').trim().toUpperCase()}`)
+      .sort()
+      .join(';;');
+    if (typeof localStorage === 'undefined' || !batchSignature) return 1;
+    try {
+      const storageKey = 'mdc_cts_manifest_seq_v1';
+      const raw = localStorage.getItem(storageKey);
+      const registry = raw ? JSON.parse(raw) : {};
+      const entries = Array.isArray(registry[baseKey]) ? registry[baseKey] : [];
+      const existingIdx = entries.indexOf(batchSignature);
+      if (existingIdx !== -1) {
+        return existingIdx + 1;
+      }
+      entries.push(batchSignature);
+      registry[baseKey] = entries;
+      // Keep registry bounded to the most recent 120 site-date keys
+      const keys = Object.keys(registry);
+      if (keys.length > 120) {
+        keys.slice(0, keys.length - 120).forEach((k) => delete registry[k]);
+      }
+      localStorage.setItem(storageKey, JSON.stringify(registry));
+      return entries.length;
+    } catch {
+      return 1;
+    }
+  };
+
+  const batchSeq = options.manifestRef ? 1 : resolveCtsBatchSequence();
+  const seqSuffix = batchSeq > 1 ? `-${batchSeq}` : '';
+  const manifestRef = options.manifestRef || `CTS-${cleanCode}-${dateStamp}${seqSuffix}`;
   const createdDateStr = anchorDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
   const formatDateDisp = (rawDate) => {
@@ -4093,7 +4131,9 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
     doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 6, { align: 'right' });
   }
 
-  const fileName = `CTS_PACKING_LIST_${cleanCode}_${dateStamp}.pdf`;
+  const explicitSuffixMatch = String(manifestRef || '').match(/(-\d+)$/);
+  const fileSeqSuffix = explicitSuffixMatch ? explicitSuffixMatch[1] : seqSuffix;
+  const fileName = `CTS_PACKING_LIST_${cleanCode}_${dateStamp}${fileSeqSuffix}.pdf`;
   if (typeof window !== 'undefined' && doc.save) {
     doc.save(fileName);
   }

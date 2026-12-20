@@ -583,13 +583,15 @@ export function resolveItemStockingPrice(item, partsCatalog = null) {
       });
       if (match) {
         const val = Number(match.stocking_price ?? match.price ?? match.priceUSD);
-        if (!isNaN(val) && val > 0) return val;
+        const gsxOverride = (rawPn && Number(appleStockingPrices?.[rawPn])) || (cleanPn && Number(appleStockingPrices?.[cleanPn])) || 0;
+        if (!isNaN(val) && val > 0 && !((val === 99 || val === 100) && gsxOverride > 0)) return val;
       }
     } else if (typeof partsCatalog === 'object') {
       const match = partsCatalog[rawPn] || partsCatalog[cleanPn];
       if (match) {
         const val = typeof match === 'number' ? match : Number(match.stocking_price ?? match.price ?? match.priceUSD);
-        if (!isNaN(val) && val > 0) return val;
+        const gsxOverride = (rawPn && Number(appleStockingPrices?.[rawPn])) || (cleanPn && Number(appleStockingPrices?.[cleanPn])) || 0;
+        if (!isNaN(val) && val > 0 && !((val === 99 || val === 100) && gsxOverride > 0)) return val;
       }
     }
   }

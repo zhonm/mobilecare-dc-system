@@ -6,6 +6,7 @@ import { normalizeInventoryUnits, isProvincialSite } from '../utils/partResolver
 import { resolveSafeRegion, normalizeCanonicalPartDescription } from '../constants/config';
 import { enrichSiteWithDirectory } from '../constants/branchDirectory.js';
 import { defaultPartsCatalog } from '../data/defaultCatalog.js';
+import appleStockingPrices from '../data/appleStockingPrices.json' with { type: 'json' };
 import {
   reconcileUnitsWithPackedDrafts,
   toValidUUID,
@@ -2379,9 +2380,12 @@ export function useCloudSync({
       if (shouldFetch('sites') && dbSites && dbSites.length > 0) {
         const cleanSites = dbSites
           .filter(s =>
+            s.is_active !== false &&
             !String(s.name || '').toUpperCase().includes('SM ILOILO') &&
             !String(s.address || '').toUpperCase().includes('SM ILOILO') &&
-            (s.code || '').toUpperCase() !== 'APP ILO'
+            (s.code || '').toUpperCase() !== 'APP ILO' &&
+            (s.code || '').toUpperCase() !== 'APP LAN' &&
+            !String(s.name || '').toUpperCase().includes('SM LANANG')
           )
           .map(s => enrichSiteWithDirectory({
             id: s.id,
@@ -2424,7 +2428,11 @@ export function useCloudSync({
               const existing = map.get(cleanPn);
               const numPrice = parseFloat(p.stocking_price ?? existing?.stocking_price);
               const defaultMatch = defaultCatalogByPn.get(cleanPn);
-              const validStockPrice = (numPrice && numPrice > 0) ? numPrice : (defaultMatch?.stocking_price || 99);
+              const gsxOfficialPrice = Number(appleStockingPrices?.[cleanPn]) || 0;
+              const isPlaceholderPrice = !numPrice || numPrice <= 0 || numPrice === 99 || numPrice === 100;
+              const validStockPrice = (gsxOfficialPrice > 0 && isPlaceholderPrice)
+                ? gsxOfficialPrice
+                : ((numPrice && numPrice > 0) ? numPrice : (gsxOfficialPrice || defaultMatch?.stocking_price || 99));
 
               // Auto-heal category_id so no part is falsely tagged under Battery
               const trueCatCode = getPartCategory({ ...p, description: p.description || existing?.description });
