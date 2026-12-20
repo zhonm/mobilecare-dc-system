@@ -72,9 +72,26 @@ export default function DataImport() {
     'July', 'August', 'September', 'October', 'November', 'December'
   ];
 
-  // Do not pre-select any month by default; require explicit manual selection
+  // Do not pre-select any month by default; require explicit manual selection.
+  // Default Target Year smartly rolls over to next year on Dec 20–31 (monthly 20th cutoff).
   const [selectedMonth, setSelectedMonth] = useState('');
+  const [selectedYear, setSelectedYear] = useState(() => {
+    const now = new Date();
+    const baseYear = now.getFullYear();
+    const isDecRollover = now.getMonth() === 11 && now.getDate() >= 20;
+    return String(isDecRollover ? baseYear + 1 : (activePeriod?.year || baseYear));
+  });
   const monthSelectRef = useRef(null);
+
+  const yearOptions = useMemo(() => {
+    const currentYr = new Date().getFullYear();
+    const activeYr = activePeriod?.year || currentYr;
+    const minYr = Math.min(currentYr - 1, activeYr - 1);
+    const maxYr = Math.max(currentYr + 3, activeYr + 2);
+    const list = [];
+    for (let y = minYr; y <= maxYr; y++) list.push(y);
+    return list;
+  }, [activePeriod?.year]);
 
   const [previewTab, setPreviewTab] = useState('forecast'); // 'forecast' | 'allocation' | 'raw'
   const [activePipelineView, setActivePipelineView] = useState('all'); // 'all' | 'operational' | 'forecasting'
@@ -161,16 +178,18 @@ export default function DataImport() {
 
     setLastFileObj(file);
     setFileName(file.name);
-    await processFile(file, filterScope, selectedMonth, allocationMode);
+    await processFile(file, filterScope, selectedMonth, allocationMode, selectedYear);
   };
 
-  const processFile = async (file, scope, month, mode = allocationMode) => {
+  const processFile = async (file, scope, month, mode = allocationMode, year = selectedYear) => {
     setIsProcessing(true);
     try {
       const activeModel = forecastingModel || (typeof window !== 'undefined' ? localStorage.getItem('mdc_forecasting_model') : null) || 'linear';
+      const parsedYearNum = parseInt(year, 10);
       const result = await parseUniversalExcel(file, sites, parts, {
         filterScope: scope,
         selectedMonth: month,
+        selectedYear: !isNaN(parsedYearNum) ? parsedYearNum : undefined,
         allocationMode: mode,
         forecastingModel: activeModel
       });
@@ -198,7 +217,7 @@ export default function DataImport() {
       localStorage.setItem('mdc_filter_scope', newScope);
     } catch (e) {}
     if (lastFileObj) {
-      await processFile(lastFileObj, newScope, selectedMonth, allocationMode);
+      await processFile(lastFileObj, newScope, selectedMonth, allocationMode, selectedYear);
     }
   };
 
@@ -208,12 +227,19 @@ export default function DataImport() {
 
     const mIdx = parseInt(newMonth, 10);
     if (!isNaN(mIdx) && mIdx >= 0 && mIdx <= 11) {
+      // Smart year rollover: if user selects January while in December, auto-advance to next year
+      const now = new Date();
+      let effectiveYear = parseInt(selectedYear, 10) || now.getFullYear();
+      if (mIdx === 0 && now.getMonth() === 11 && effectiveYear === now.getFullYear()) {
+        effectiveYear = now.getFullYear() + 1;
+        setSelectedYear(String(effectiveYear));
+      }
+
       if (!hasExistingData) {
-        const targetYear = activePeriod?.year || new Date().getFullYear();
         const newPeriod = {
           month: mIdx + 1,
-          year: targetYear,
-          label: `${MONTH_FULL_NAMES[mIdx]} ${targetYear}`
+          year: effectiveYear,
+          label: `${MONTH_FULL_NAMES[mIdx]} ${effectiveYear}`
         };
         setActivePeriod(newPeriod);
         try {
@@ -222,7 +248,30 @@ export default function DataImport() {
       }
 
       if (lastFileObj) {
-        await processFile(lastFileObj, filterScope, newMonth, allocationMode);
+        await processFile(lastFileObj, filterScope, newMonth, allocationMode, String(effectiveYear));
+      }
+    }
+  };
+
+  const handleYearChange = async (newYear) => {
+    setSelectedYear(newYear);
+    const yrNum = parseInt(newYear, 10);
+    const mIdx = parseInt(selectedMonth, 10);
+    if (!isNaN(yrNum) && !isNaN(mIdx) && mIdx >= 0 && mIdx <= 11) {
+      if (!hasExistingData) {
+        const newPeriod = {
+          month: mIdx + 1,
+          year: yrNum,
+          label: `${MONTH_FULL_NAMES[mIdx]} ${yrNum}`
+        };
+        setActivePeriod(newPeriod);
+        try {
+          localStorage.setItem('mdc_active_period', JSON.stringify(newPeriod));
+        } catch (e) {}
+      }
+
+      if (lastFileObj) {
+        await processFile(lastFileObj, filterScope, selectedMonth, allocationMode, newYear);
       }
     }
   };
@@ -250,9 +299,20 @@ export default function DataImport() {
     const partsCount = parsedData.payload?.allocations?.length || parsedData.summary?.partsCount || 0;
     const sitesCount = parsedData.payload?.sites?.length || parsedData.summary?.sitesCount || 26;
 
-    const periodYear = parsedData.detectedPeriod?.year || activePeriod?.year || new Date().getFullYear();
+    const parsedSelectedYear = parseInt(selectedYear, 10);
+    const periodYear = !isNaN(parsedSelectedYear)
+      ? parsedSelectedYear
+      : (parsedData.detectedPeriod?.year || activePeriod?.year || new Date().getFullYear());
     const periodMonth = selectedIdx + 1;
     const targetMonthName = `${MONTH_FULL_NAMES[selectedIdx]} ${periodYear}`;
+    const effectiveParsedData = {
+      ...parsedData,
+      detectedPeriod: {
+        month: periodMonth,
+        year: periodYear,
+        label: targetMonthName
+      }
+    };
 
     const auditMeta = {
       id: `log-import-${Date.now()}`,
@@ -287,7 +347,7 @@ export default function DataImport() {
     });
 
     try {
-      await applyParsedDataset(parsedData, auditMeta);
+      await applyParsedDataset(effectiveParsedData, auditMeta);
 
       const itemsForForecast = parsedData.payload?.forecastItems || parsedData.forecastItems || [];
       const allocsForCatalog = parsedData.payload?.allocations || parsedData.allocations || [];
@@ -657,42 +717,68 @@ export default function DataImport() {
             alignItems: 'center'
           }}
         >
-          {/* Target Month Selector */}
+          {/* Target Month & Year Selector */}
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
               <Calendar size={15} color="var(--primary)" />
               <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>
-                Target Ingestion Month:
+                Target Forecast Period (Month &amp; Year):
               </strong>
             </div>
-            <select
-              ref={monthSelectRef}
-              className="form-select"
-              value={selectedMonth}
-              onChange={(e) => handleMonthChange(e.target.value)}
-              disabled={!isSuperAdmin}
-              style={{
-                width: '100%',
-                fontSize: '12.5px',
-                padding: '7px 10px',
-                background: '#fff',
-                color: selectedMonth === '' ? 'var(--text-muted)' : 'var(--text-main)'
-              }}
-            >
-              <option value="" disabled>Select a Month</option>
-              <option value="0">January (Jan)</option>
-              <option value="1">February (Feb)</option>
-              <option value="2">March (Mar)</option>
-              <option value="3">April (Apr)</option>
-              <option value="4">May (May)</option>
-              <option value="5">June (Jun)</option>
-              <option value="6">July (Jul)</option>
-              <option value="7">August (Aug)</option>
-              <option value="8">September (Sep)</option>
-              <option value="9">October (Oct)</option>
-              <option value="10">November (Nov)</option>
-              <option value="11">December (Dec)</option>
-            </select>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <select
+                ref={monthSelectRef}
+                className="form-select"
+                value={selectedMonth}
+                onChange={(e) => handleMonthChange(e.target.value)}
+                disabled={!isSuperAdmin}
+                aria-label="Target Ingestion Month"
+                style={{
+                  flex: 2,
+                  minWidth: 0,
+                  fontSize: '12.5px',
+                  padding: '7px 10px',
+                  background: '#fff',
+                  color: selectedMonth === '' ? 'var(--text-muted)' : 'var(--text-main)'
+                }}
+              >
+                <option value="" disabled>Select a Month</option>
+                <option value="0">January (Jan)</option>
+                <option value="1">February (Feb)</option>
+                <option value="2">March (Mar)</option>
+                <option value="3">April (Apr)</option>
+                <option value="4">May (May)</option>
+                <option value="5">June (Jun)</option>
+                <option value="6">July (Jul)</option>
+                <option value="7">August (Aug)</option>
+                <option value="8">September (Sep)</option>
+                <option value="9">October (Oct)</option>
+                <option value="10">November (Nov)</option>
+                <option value="11">December (Dec)</option>
+              </select>
+              <select
+                className="form-select"
+                value={selectedYear}
+                onChange={(e) => handleYearChange(e.target.value)}
+                disabled={!isSuperAdmin}
+                aria-label="Target Forecast Year"
+                style={{
+                  flex: 1,
+                  minWidth: '92px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  padding: '7px 10px',
+                  background: '#fff',
+                  color: 'var(--text-main)'
+                }}
+              >
+                {yearOptions.map((yr) => (
+                  <option key={yr} value={String(yr)}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Part Filter Scope Selector */}
@@ -879,7 +965,7 @@ export default function DataImport() {
                     ? 'Please log in with a Superadmin account to upload new forecast and allocation masterlists.'
                     : selectedMonth === ''
                       ? 'Choose the desired reporting month from the "Target Ingestion Month" dropdown before uploading your dataset.'
-                      : <>Target Month: <strong>{MONTH_FULL_NAMES[parseInt(selectedMonth, 10)]} {activePeriod?.year || new Date().getFullYear()}</strong> • Accepts <strong>.CSV</strong> and <strong>.XLSX</strong></>}
+                      : <>Target Period: <strong>{MONTH_FULL_NAMES[parseInt(selectedMonth, 10)]} {parseInt(selectedYear, 10) || activePeriod?.year || new Date().getFullYear()}</strong> • Accepts <strong>.CSV</strong> and <strong>.XLSX</strong></>}
                 </p>
               </div>
             </div>

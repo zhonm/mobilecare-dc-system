@@ -482,6 +482,9 @@ export function isTargetIPhonePart(desc, _pn = '', filterScope = 'ALL_IPHONE_PAR
 export async function parseUniversalExcel(file, currentSites = [], currentParts = [], options = {}) {
   const filterScope = options.filterScope || 'ALL_IPHONE_PARTS';
   const selectedMonth = options.selectedMonth !== undefined ? options.selectedMonth : 'auto';
+  const selectedYear = options.selectedYear !== undefined && options.selectedYear !== '' && options.selectedYear !== 'auto'
+    ? parseInt(options.selectedYear, 10)
+    : null;
 
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -532,7 +535,9 @@ export async function parseUniversalExcel(file, currentSites = [], currentParts 
         }
 
         const yearMatch = nameToSearch.match(/\b(202[0-9]|203[0-9])\b/);
-        const detectedYear = yearMatch ? parseInt(yearMatch[1], 10) : nowDt.getFullYear();
+        const detectedYear = (selectedYear && !isNaN(selectedYear))
+          ? selectedYear
+          : (yearMatch ? parseInt(yearMatch[1], 10) : nowDt.getFullYear());
 
         const detectedPeriod = {
           month: detectedMonthIdx + 1,
@@ -560,6 +565,7 @@ export async function parseUniversalExcel(file, currentSites = [], currentParts 
           const usageResult = processRawUsageSheet(rawMasterRows, currentSites, currentParts, {
             filterScope,
             selectedMonth,
+            selectedYear: detectedYear,
             fileName: file.name,
             allocationMode: options.allocationMode || 'OPTION_B',
             forecastingModel: options.forecastingModel || 'linear'
@@ -1459,6 +1465,9 @@ export function processRawUsageSheet(
 
   const filterScope = options.filterScope || 'ALL_IPHONE_PARTS';
   const selectedMonth = options.selectedMonth !== undefined ? options.selectedMonth : 'auto';
+  const selectedYear = options.selectedYear !== undefined && options.selectedYear !== '' && options.selectedYear !== 'auto'
+    ? parseInt(options.selectedYear, 10)
+    : null;
   const fileName = options.fileName || '';
   const allocationMode = options.allocationMode || 'OPTION_B';
   const forecastingModel = options.forecastingModel || (typeof window !== 'undefined' ? (localStorage.getItem('mdc_forecasting_model') || localStorage.getItem('mdc_default_forecasting_model')) : null) || 'linear';
@@ -2000,7 +2009,9 @@ export function processRawUsageSheet(
   });
 
   const yearMatch = fileName ? String(fileName).match(/\b(202[0-9]|203[0-9])\b/) : null;
-  const detectedYear = yearMatch ? parseInt(yearMatch[1], 10) : new Date().getFullYear();
+  const detectedYear = (selectedYear && !isNaN(selectedYear))
+    ? selectedYear
+    : (yearMatch ? parseInt(yearMatch[1], 10) : new Date().getFullYear());
 
   const detectedPeriod = {
     month: targetMonthIdx + 1,

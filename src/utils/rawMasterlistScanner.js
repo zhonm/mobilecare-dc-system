@@ -827,7 +827,19 @@ export function isPeriodMatching(datasetPeriodLabel, targetPeriod) {
  * 3. `localStorage.getItem('mdc_masterlist_data')` (verified against targetPeriod)
  * 4. Authoritative baseline seed for targetPeriod (August 2026: 6,383 units | September 2026: 7,611 units)
  */
+/**
+ * Returns true when customData comes from the daily operational Unified Fixably
+ * Multi-File Ingestion Center (Slot 2: GSX KGB Used Report), which is strictly
+ * independent from monthly Forecasting & Allocation clears.
+ */
+function isUnifiedKgbData(customData) {
+  return Boolean(customData && customData.source === 'UNIFIED_KGB_USED' && Array.isArray(customData.partsSummary));
+}
+
 export function getActiveMasterlist(customData = null, targetPeriod = null) {
+  if (isUnifiedKgbData(customData)) {
+    return customData;
+  }
   if (isMasterlistCleared()) return null;
   let period = targetPeriod;
   if (!period && typeof window !== 'undefined') {
@@ -906,7 +918,7 @@ export function getActiveMasterlist(customData = null, targetPeriod = null) {
  * Get top-level masterlist intelligence summary metrics for iPhone parts
  */
 export function getMasterlistSummary(customData = null, targetPeriod = null) {
-  if (isMasterlistCleared()) {
+  if (isMasterlistCleared() && !isUnifiedKgbData(customData)) {
     return {
       totalRecords: 0,
       totalUnits: 0,
@@ -940,7 +952,7 @@ export function getMasterlistParts(
   customData = null,
   targetPeriod = null
 ) {
-  if (isMasterlistCleared()) {
+  if (isMasterlistCleared() && !isUnifiedKgbData(customData)) {
     return {
       totalCount: 0,
       totalFilteredUnits: 0,
@@ -1004,7 +1016,7 @@ export function getMasterlistParts(
  * Get all service sites ranked by iPhone demand
  */
 export function getMasterlistSites({ search = '', limit = 'ALL', region = 'ALL', categories = null } = {}, customData = null, targetPeriod = null) {
-  if (isMasterlistCleared()) {
+  if (isMasterlistCleared() && !isUnifiedKgbData(customData)) {
     return {
       totalSitesCount: 0,
       grandTotalUnits: 0,
@@ -1106,7 +1118,7 @@ export function getAllPartsServiceHubsRanking(
   customData = null,
   targetPeriod = null
 ) {
-  if (isMasterlistCleared()) {
+  if (isMasterlistCleared() && !isUnifiedKgbData(customData)) {
     return {
       totalSitesCount: 0,
       grandTotalUnits: 0,
@@ -1228,7 +1240,7 @@ export function getMasterlistPartsForSite(
   customData = null,
   targetPeriod = null
 ) {
-  if (isMasterlistCleared()) {
+  if (isMasterlistCleared() && !isUnifiedKgbData(customData)) {
     return {
       matchedSite: null,
       totalPartsCount: 0,
@@ -1307,7 +1319,7 @@ export function getPerSiteForecastVsActual(
   customData = null,
   targetPeriod = null
 ) {
-  if (isMasterlistCleared()) {
+  if (isMasterlistCleared() && !isUnifiedKgbData(customData)) {
     return {
       matchedSite: null,
       totalCount: 0,

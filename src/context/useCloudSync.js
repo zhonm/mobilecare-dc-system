@@ -107,7 +107,7 @@ export function useCloudSync({
   _activePackDraft,
   setActivePackDraft,
   _scanLogs,
-  setScanLogs,
+  setScanLogs: _setScanLogs,
   _repairUsageRecords,
   setRepairUsageRecords,
   stockTransferReports,
@@ -2475,11 +2475,12 @@ export function useCloudSync({
           const snap = liveSnapshot.snapshot_data;
 
           if (snap.isCleared) {
+            // Monthly Forecasting & Allocation cleared state: NEVER wipe operational inventoryUnits,
+            // shipments, or Unified Fixably Multi-File Ingestion Center datasets.
             localStorage.setItem('mdc_is_cleared', 'true');
             dbStorage.setItem('mdc_is_cleared', true);
             setForecastItems([]);
             setAllocations([]);
-            setInventoryUnits([]);
             setRepairUsageRecords([]);
             if (setMasterlistData) setMasterlistData(null);
             setActiveScannedMasterlist(null);
@@ -2487,7 +2488,6 @@ export function useCloudSync({
             try {
               localStorage.setItem('mdc_forecast', '[]');
               localStorage.setItem('mdc_allocations', '[]');
-              localStorage.setItem('mdc_inventory', '[]');
               localStorage.setItem('mdc_repair_usage', '[]');
               localStorage.removeItem('mdc_masterlist_data');
               localStorage.setItem('mdc_upload_audit_logs', '[]');
@@ -5540,15 +5540,22 @@ export function useCloudSync({
                   }).catch(err => console.warn('Cross-tab refresh note:', err));
                 }
               } else if (ev.data.type === 'MASTER_DATA_CLEARED') {
-                clearOperationalLocalStorage({
-                  keepSession: true,
-                  preservePeriod: ev.data.payload?.period || null
-                });
-                try { localStorage.removeItem('mdc_last_override_time'); } catch (e) {}
+                setForecastItems([]);
+                setAllocations([]);
+                setRepairUsageRecords([]);
+                if (setMasterlistData) setMasterlistData(null);
+                setActiveScannedMasterlist(null);
+                try {
+                  localStorage.setItem('mdc_is_cleared', 'true');
+                  localStorage.setItem('mdc_forecast', '[]');
+                  localStorage.setItem('mdc_allocations', '[]');
+                  localStorage.removeItem('mdc_masterlist_data');
+                  localStorage.removeItem('mdc_last_override_time');
+                } catch (e) {}
                 if (ev.data.payload?.period && setActivePeriod) {
                   setActivePeriod(ev.data.payload.period);
                 }
-                autoRefreshData({ force: true, silent: true, isManual: false, reason: `Local Broadcast [${ev.data.type}]` });
+                autoRefreshData({ force: false, silent: true, isManual: false, tables: ['saved_records'], reason: `Local Broadcast [${ev.data.type}]` });
               } else if (['STOCK_UPDATED', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(ev.data.type)) {
                 triggerDebouncedRealtimeSync(`Local Broadcast [${ev.data.type}]`, 'inventory_units');
               } else {
@@ -5912,15 +5919,22 @@ export function useCloudSync({
                 window.location.reload();
               }, 800);
             } else if (bType === 'MASTER_DATA_CLEARED') {
-              clearOperationalLocalStorage({
-                keepSession: true,
-                preservePeriod: bPayload?.period || null
-              });
-              try { localStorage.removeItem('mdc_last_override_time'); } catch (e) {}
+              setForecastItems([]);
+              setAllocations([]);
+              setRepairUsageRecords([]);
+              if (setMasterlistData) setMasterlistData(null);
+              setActiveScannedMasterlist(null);
+              try {
+                localStorage.setItem('mdc_is_cleared', 'true');
+                localStorage.setItem('mdc_forecast', '[]');
+                localStorage.setItem('mdc_allocations', '[]');
+                localStorage.removeItem('mdc_masterlist_data');
+                localStorage.removeItem('mdc_last_override_time');
+              } catch (e) {}
               if (bPayload?.period && setActivePeriod) {
                 setActivePeriod(bPayload.period);
               }
-              autoRefreshData({ force: true, silent: true, isManual: false, reason: `WebSocket Broadcast [${bType}]` });
+              autoRefreshData({ force: false, silent: true, isManual: false, tables: ['saved_records'], reason: `WebSocket Broadcast [${bType}]` });
             } else if (bType === 'MASTER_DATA_UPDATED') {
               const lastLocalTime = parseInt(localStorage.getItem('mdc_last_override_time') || '0', 10);
               if (Date.now() - lastLocalTime >= 3000) {
@@ -6554,35 +6568,23 @@ export function useCloudSync({
 
   // Clear All Operational Data
   const clearAllData = async ({ reason = 'User initialized clean slate for new forecasting & allocation ingestion', securityPhraseVerified = true } = {}) => {
+    // Scoped reset for Monthly Planning Pipeline (Forecasting, Allocation & Monthly Masterlist).
+    // Strictly preserves live operational data (Inventory Units, Shipments, Purchase Orders,
+    // Scan Logs, DC Intakes, CTS Stock, and Unified Fixably 3-Slot Ingestion Center).
     dbStorage.setItem('mdc_is_cleared', true);
     dbStorage.setItem('mdc_forecast', []);
     dbStorage.setItem('mdc_allocations', []);
-    dbStorage.setItem('mdc_inventory', []);
-    dbStorage.setItem('mdc_pos', []);
-    dbStorage.setItem('mdc_shipments', []);
-    dbStorage.setItem('mdc_scan_logs', []);
     dbStorage.setItem('mdc_repair_usage', []);
     dbStorage.setItem('mdc_upload_audit_logs', []);
-    dbStorage.setItem('mdc_stock_transfer_reports', []);
-    dbStorage.setItem('mdc_stock_transfer_metadata', null);
-    dbStorage.setItem('mdc_dc_intake_records', []);
 
     try {
       localStorage.setItem('mdc_is_cleared', 'true');
       localStorage.setItem('mdc_forecast', '[]');
       localStorage.setItem('mdc_allocations', '[]');
-      localStorage.setItem('mdc_inventory', '[]');
-      localStorage.removeItem('mdc_recent_scans');
-      localStorage.setItem('mdc_pos', '[]');
-      localStorage.setItem('mdc_shipments', '[]');
-      localStorage.setItem('mdc_scan_logs', '[]');
       localStorage.setItem('mdc_repair_usage', '[]');
-      localStorage.setItem('mdc_stock_transfer_reports', '[]');
-      localStorage.removeItem('mdc_stock_transfer_metadata');
       localStorage.setItem('mdc_upload_audit_logs', '[]');
       localStorage.removeItem('mdc_masterlist_data');
       localStorage.removeItem('mdc_selected_ingestion_month');
-      localStorage.setItem('mdc_dc_intake_records', '[]');
     } catch (e) {
       console.warn('LocalStorage clear error:', e);
     }
@@ -6594,13 +6596,8 @@ export function useCloudSync({
 
     setForecastItems([]);
     setAllocations([]);
-    setInventoryUnits([]);
-    setPurchaseOrders([]);
-    setShipments([]);
-    setScanLogs([]);
     setRepairUsageRecords([]);
     setUploadAuditLogs([]);
-    if (setDcIntakeRecords) setDcIntakeRecords([]);
 
     try {
       if (logDeletionAudit) {
@@ -6657,20 +6654,6 @@ export function useCloudSync({
       try {
         await supabase.from('saved_records').upsert(clearedSnapshot, { onConflict: 'id' });
 
-        await supabase.from('saved_records').upsert({
-          id: 'live_master_dc_inventory',
-          record_type: 'both',
-          period_label: 'Live Master DC Inventory',
-          period_year: new Date().getFullYear(),
-          period_month: new Date().getMonth() + 1,
-          notes: 'Cleared inventory state',
-          saved_by_name: currentUser?.fullName || 'Warehouse Staff',
-          snapshot_data: {
-            units: []
-          },
-          updated_at: new Date().toISOString()
-        }, { onConflict: 'id' });
-
         try { await supabase.from('forecast_entries').delete().neq('part_id', '00000000-0000-0000-0000-000000000000'); } catch (e) {}
         try { await supabase.from('allocation_entries').delete().neq('part_id', '00000000-0000-0000-0000-000000000000'); } catch (e) {}
         try { await supabase.from('repair_usage_records').delete().neq('id', '00000000-0000-0000-0000-000000000000'); } catch (e) {}
@@ -6688,7 +6671,7 @@ export function useCloudSync({
       broadcastCloudEvent('MASTER_DATA_CLEARED', { timestamp: new Date().toISOString() });
     }
 
-    showToast('Cleared all operational modules (Forecasting, Allocation, Reports, and Inventory). Clean slate ready for fresh uploads!', 'info');
+    showToast('Cleared Monthly Forecasting & Allocation dataset. Operational stock, shipments, and Dashboard KGB data remain intact!', 'info');
   };
 
   // Apply Parsed Dataset from Excel / File Ingestion
