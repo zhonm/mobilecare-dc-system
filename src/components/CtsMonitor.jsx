@@ -103,9 +103,14 @@ export default function CtsMonitor() {
   const allCtsRows = useMemo(() => {
     const seen = new Set();
     const list = [];
-    for (const u of inventoryUnits || []) {
+    for (let idx = 0; idx < (inventoryUnits || []).length; idx++) {
+      const u = inventoryUnits[idx];
       if (!isCtsUnit(u)) continue;
-      const key = String(u.serial_number || u.id || '').trim().toUpperCase();
+      const serialRaw = String(u.serial_number || '').trim().toUpperCase();
+      const isNonSerialized = !serialRaw || serialRaw === 'N/A' || serialRaw === 'NA' || serialRaw === '—';
+      const key = isNonSerialized
+        ? String(u.id || `NA::${u.part_number || u.partNumber || ''}::${u.cts_repair_id || ''}::${u.cts_origin_site || ''}::${idx}`).trim().toUpperCase()
+        : serialRaw;
       if (!key || seen.has(key)) continue;
       seen.add(key);
 
@@ -227,6 +232,7 @@ export default function CtsMonitor() {
     const effectiveMode = mode === 'edit' && row.policy.canEdit ? 'edit' : 'view';
     setSelectedRecord({ row, mode: effectiveMode });
     setEditForm({
+      part_number: row.part_number && row.part_number !== '—' ? row.part_number : '',
       cts_stock_type: row.cts_stock_type || 'Seed Stock',
       cts_repair_id: row.cts_repair_id || '',
       cts_co_number: row.cts_co_number || '',
@@ -243,7 +249,10 @@ export default function CtsMonitor() {
     if (!selectedRecord?.row?.policy?.canEdit || typeof updateUnitDetails !== 'function') return;
     setIsSaving(true);
     try {
-      const res = await updateUnitDetails(selectedRecord.row.serial_number, editForm);
+      const res = await updateUnitDetails(selectedRecord.row.serial_number, {
+        ...editForm,
+        unitId: selectedRecord.row.unit?.id || null
+      });
       if (res?.success) {
         setSelectedRecord(null);
       }
@@ -254,10 +263,10 @@ export default function CtsMonitor() {
 
   const handleSubmitToDc = async (row) => {
     if (!row?.policy?.canEdit || typeof submitCtsUnitToDc !== 'function') return;
-    setSubmittingSerial(row.serial_number);
+    setSubmittingSerial(row.key);
     try {
-      const res = await submitCtsUnitToDc(row.serial_number);
-      if (res?.success && selectedRecord?.row?.serial_number === row.serial_number) {
+      const res = await submitCtsUnitToDc(row.serial_number, { unitId: row.unit?.id || null });
+      if (res?.success && selectedRecord?.row?.key === row.key) {
         setSelectedRecord(null);
       }
     } finally {
@@ -727,12 +736,12 @@ export default function CtsMonitor() {
                           {r.policy.canEdit && r.stage === 'branch_stock' && (
                             <button
                               type="button"
-                              disabled={submittingSerial === r.serial_number}
+                              disabled={submittingSerial === r.key}
                               onClick={() => handleSubmitToDc(r)}
                               title="Mark as On Hold and notify Central DC for transfer"
                               style={btnStyle('#0f766e', '#ffffff')}
                             >
-                              <Send size={12} /> {submittingSerial === r.serial_number ? 'Submitting...' : 'Submit to DC'}
+                              <Send size={12} /> {submittingSerial === r.key ? 'Submitting...' : 'Submit to DC'}
                             </button>
                           )}
                           {r.policy.canEdit ? (
@@ -883,6 +892,12 @@ export default function CtsMonitor() {
                 value={editForm.cts_ar_number}
                 readOnly={selectedRecord.mode !== 'edit'}
                 onChange={(v) => setEditForm((f) => ({ ...f, cts_ar_number: v }))}
+              />
+              <Field
+                label="Part Number"
+                value={editForm.part_number}
+                readOnly={selectedRecord.mode !== 'edit'}
+                onChange={(v) => setEditForm((f) => ({ ...f, part_number: v.toUpperCase() }))}
               />
               <Field
                 label="Box Number"

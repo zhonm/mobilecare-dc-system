@@ -2583,13 +2583,20 @@ export function useInventory({
   };
 
   const updateUnitDetails = async (serialNumber, updates = {}) => {
-    if (!serialNumber) return { success: false, error: 'Missing serial number' };
-    const cleanSerial = String(serialNumber).trim().toUpperCase();
+    const targetId = updates?.unitId ? String(updates.unitId).trim() : '';
+    if (!serialNumber && !targetId) return { success: false, error: 'Missing serial number' };
+    const cleanSerial = String(serialNumber || '').trim().toUpperCase();
+    const isNonSerialized = !cleanSerial || cleanSerial === 'N/A' || cleanSerial === 'NA' || cleanSerial === '—';
+    const matchesTarget = (u) => {
+      if (!u) return false;
+      if (targetId && u.id !== undefined && u.id !== null) {
+        return String(u.id).trim() === targetId;
+      }
+      return !isNonSerialized && String(u.serial_number || '').trim().toUpperCase() === cleanSerial;
+    };
 
     // Permission Guard: Enforce CTS ownership & DC-transfer lock before mutating
-    const existingTarget = (inventoryUnits || []).find(
-      u => String(u?.serial_number || '').trim().toUpperCase() === cleanSerial
-    );
+    const existingTarget = (inventoryUnits || []).find(matchesTarget);
     if (existingTarget && isCtsUnit(existingTarget) && currentUser) {
       const policy = getCtsAccessPolicy(existingTarget, currentUser, sites);
       if (!policy.canEdit) {
@@ -2602,6 +2609,7 @@ export function useInventory({
     const nowIso = new Date().toISOString();
     const isCtsRecord = Boolean(existingTarget && isCtsUnit(existingTarget));
     const trackedCtsFields = [
+      'part_number',
       'cts_stock_type',
       'cts_repair_id',
       'cts_co_number',
@@ -2631,9 +2639,20 @@ export function useInventory({
     let updatedUnit = null;
     setInventoryUnits(prev => {
       const updated = (prev || []).map(u => {
-        if (String(u.serial_number || '').toUpperCase() === cleanSerial) {
+        if (matchesTarget(u)) {
+          const prevPn = String(u.part_number || '').trim().toUpperCase();
+          const nextPn = updates.part_number !== undefined && String(updates.part_number).trim()
+            ? String(updates.part_number).trim().toUpperCase()
+            : prevPn;
+          const pnChanged = Boolean(nextPn && nextPn !== prevPn);
+          const resolvedNewPart = pnChanged ? resolvePartInfo(nextPn, parts) : null;
           updatedUnit = {
             ...u,
+            part_number: nextPn || u.part_number,
+            ...(pnChanged ? {
+              part_id: resolvedNewPart?.id || null,
+              ...(resolvedNewPart?.stocking_price > 0 ? { stocking_price: resolvedNewPart.stocking_price } : {})
+            } : {}),
             box_number: updates.box_number !== undefined ? updates.box_number : (updates.boxNumber !== undefined ? updates.boxNumber : u.box_number),
             notes: updates.notes !== undefined ? updates.notes : u.notes,
             work_order_number: updates.work_order_number !== undefined ? updates.work_order_number : u.work_order_number,
@@ -2669,6 +2688,9 @@ export function useInventory({
         if (updates.notes !== undefined) basePatch.notes = updates.notes;
         if (updates.work_order_number !== undefined) basePatch.work_order_number = updates.work_order_number;
         if (updates.status !== undefined) basePatch.status = updates.status;
+        if (updatedUnit?.part_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(updatedUnit.part_id))) {
+          basePatch.part_id = updatedUnit.part_id;
+        }
 
         const extendedPatch = {
           ...basePatch,
@@ -2684,12 +2706,16 @@ export function useInventory({
           ...(updates.cts_submitted_by !== undefined ? { cts_submitted_by: updates.cts_submitted_by } : {})
         };
 
-        const { error: extErr } = await supabase
-          .from('inventory_units')
-          .update(extendedPatch)
-          .eq('serial_number', cleanSerial);
-        if (extErr && (extErr.code === '42703' || extErr.code === 'PGRST204' || /column/i.test(extErr.message || ''))) {
-          await supabase.from('inventory_units').update(basePatch).eq('serial_number', cleanSerial);
+        const targetRowId = updatedUnit?.id || existingTarget?.id || targetId;
+        const canUpdateById = targetRowId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(targetRowId));
+        if (canUpdateById || !isNonSerialized) {
+          const applyFilter = (q) => (canUpdateById ? q.eq('id', String(targetRowId)) : q.eq('serial_number', cleanSerial));
+          const { error: extErr } = await applyFilter(
+            supabase.from('inventory_units').update(extendedPatch)
+          );
+          if (extErr && (extErr.code === '42703' || extErr.code === 'PGRST204' || /column/i.test(extErr.message || ''))) {
+            await applyFilter(supabase.from('inventory_units').update(basePatch));
+          }
         }
       } catch (e) {
         console.warn('updateUnitDetails cloud sync notice:', e.message);
@@ -2721,11 +2747,13 @@ export function useInventory({
    * (status -> 'on_hold', stamps cts_submitted_to_dc_at & cts_submitted_by, logs audit trail,
    * and notifies Central DC via Realtime broadcast).
    */
-  const submitCtsUnitToDc = async (serialNumber, { notes } = {}) => {
-    if (!serialNumber) return { success: false, error: 'Missing serial number' };
-    const cleanSerial = String(serialNumber).trim().toUpperCase();
+  const submitCtsUnitToDc = async (serialNumber, { notes, unitId } = {}) => {
+    const targetId = unitId ? String(unitId).trim() : '';
+    if (!serialNumber && !targetId) return { success: false, error: 'Missing serial number' };
+    const cleanSerial = String(serialNumber || '').trim().toUpperCase();
+    const isNonSerialized = !cleanSerial || cleanSerial === 'N/A' || cleanSerial === 'NA' || cleanSerial === '—';
     const existingTarget = (inventoryUnits || []).find(
-      u => String(u?.serial_number || '').trim().toUpperCase() === cleanSerial
+      u => (targetId && String(u?.id || '').trim() === targetId) || (!isNonSerialized && String(u?.serial_number || '').trim().toUpperCase() === cleanSerial)
     );
     if (!existingTarget || !isCtsUnit(existingTarget)) {
       return { success: false, error: 'CTS record not found.' };
@@ -2746,6 +2774,7 @@ export function useInventory({
       : (existingTarget.notes ? `${existingTarget.notes} | Submitted to DC` : 'Submitted to DC for transfer');
 
     const res = await updateUnitDetails(cleanSerial, {
+      unitId: existingTarget.id || targetId || null,
       status: 'on_hold',
       notes: nextNotes,
       cts_submitted_to_dc_at: nowIso,

@@ -180,11 +180,16 @@ export async function downloadCtsTemplateXLSX(sites = [], options = {}) {
   workbook.creator = 'Mobile Care Services Phils. Inc. — DC System';
   workbook.created = new Date();
 
+  const seenSiteKeys = new Set();
   const branchSites = (sites || [])
     .filter(s => {
       if (!s) return false;
       const c = String(s.code || '').trim().toUpperCase();
-      return !s.is_dc && c !== 'DC-MDC' && c !== 'DC' && c !== 'MDC' && Boolean(c || s.name);
+      if (s.is_dc || c === 'DC-MDC' || c === 'DC' || c === 'MDC' || !(c || s.name)) return false;
+      const dedupeKey = c || String(s.name || '').trim().toUpperCase();
+      if (seenSiteKeys.has(dedupeKey)) return false;
+      seenSiteKeys.add(dedupeKey);
+      return true;
     })
     .sort((a, b) => String(a.code || a.name || '').localeCompare(String(b.code || b.name || '')));
 
@@ -507,7 +512,7 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
   );
 
   const seenSerialsInFile = new Set();
-  const seenRepairsInFile = new Set();
+  const seenRepairPartKeysInFile = new Set();
   const parsedRows = [];
   let skippedExampleRows = 0;
 
@@ -564,8 +569,8 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
     if (!originResolved.label) errors.push('Missing Origin Site');
     if (!finalModel) errors.push('Missing Model');
     if (!rawRepair) errors.push('Missing Repair ID');
-    if (!rawCo) errors.push('Missing CO Number');
-    if (!rawAr) errors.push('Missing AR Number');
+    if (!rawCo) warnings.push('Missing CO Number (can be updated later in CTS Monitor)');
+    if (!rawAr) warnings.push('Missing AR Number (can be updated later in CTS Monitor)');
     if (!finalPn) {
       errors.push('Missing Part Number');
     } else if (!isGsxVerified) {
@@ -600,12 +605,13 @@ function parseCtsWorkbook(workbook, { sites = [], parts = [], existingInventory 
     }
 
     if (rawRepair) {
-      if (seenRepairsInFile.has(rawRepair)) {
-        warnings.push(`Duplicate Repair ID in file (${rawRepair})`);
+      const repairPartKey = `${rawRepair}::${finalPn || ''}`;
+      if (seenRepairPartKeysInFile.has(repairPartKey)) {
+        warnings.push(`Same Repair ID & Part # repeated in file (${rawRepair} / ${finalPn || 'N/A'})`);
       } else if (existingRepairIds.has(rawRepair)) {
         warnings.push(`Repair ID already recorded in DC (${rawRepair})`);
       }
-      seenRepairsInFile.add(rawRepair);
+      seenRepairPartKeysInFile.add(repairPartKey);
     }
 
     if (!originResolved.matched && originResolved.label) {
