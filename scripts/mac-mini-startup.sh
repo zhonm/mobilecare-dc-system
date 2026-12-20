@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Dedicated Mac Mini Startup Script for MDC DC System
-# Starts Colima (free, open-source Docker runtime), local Supabase stack, and Tailscale Funnel.
+# Starts Colima (free, open-source Docker runtime), local Supabase stack, Caddy edge proxy, and verifies Cloudflare Tunnel.
 
 set -uo pipefail
 
@@ -61,14 +61,16 @@ if ! docker ps --format '{{.Names}}' | grep -qx 'mdc_edge_proxy'; then
   }
 fi
 
-# 4. Ensure Tailscale Funnel is active on port 54328 (HTTPS -> Caddy -> local Supabase Kong)
-if command -v tailscale >/dev/null 2>&1; then
-  if tailscale status >/dev/null 2>&1; then
-    log "Ensuring Tailscale Funnel is forwarding HTTPS -> 127.0.0.1:54328..."
-    tailscale funnel --bg 54328 >> "${LOG_FILE}" 2>&1 || log "Warning: tailscale funnel returned non-zero (check tailscale login / funnel ACL)."
+# 4. Verify Cloudflare Tunnel launchd agent (HTTPS -> Caddy -> local Supabase Kong)
+if launchctl list com.mobilecare.mdc-cloudflared >/dev/null 2>&1; then
+  CF_URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "${LOG_DIR}/cloudflared.log" 2>/dev/null | tail -n 1 || true)
+  if [ -n "${CF_URL}" ]; then
+    log "Cloudflare Quick Tunnel active: ${CF_URL} -> http://127.0.0.1:54328"
   else
-    log "Tailscale daemon is not logged in yet; skipping funnel."
+    log "Cloudflare Tunnel agent is loaded (see ${LOG_DIR}/cloudflared.log for URL)."
   fi
+else
+  log "WARNING: com.mobilecare.mdc-cloudflared launchd agent is not loaded."
 fi
 
 log "=== Startup check complete ==="
