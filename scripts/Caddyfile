@@ -1,0 +1,15 @@
+{
+    auto_https off
+    admin off
+}
+
+:54328 {
+    encode zstd gzip
+
+    @options method OPTIONS
+    header @options Access-Control-Max-Age "86400"
+
+    reverse_proxy supabase_kong_mdc-system2:8000 {
+        flush_interval -1
+    }
+}

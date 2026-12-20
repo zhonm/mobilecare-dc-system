@@ -10,7 +10,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export HOME="/Users/zhonmanaois"
 export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"
 
-PROJECT_DIR="/Users/zhonmanaois/Documents/mobilecare-dc-system"
+PROJECT_DIR="/Users/mobilecare-dc-system"
 DAILY_DIR="${PROJECT_DIR}/backups/daily"
 LOG_DIR="${PROJECT_DIR}/backups/logs"
 LOG_FILE="${LOG_DIR}/mac-mini-backup.log"
