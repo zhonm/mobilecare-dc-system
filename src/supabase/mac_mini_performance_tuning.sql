@@ -68,19 +68,31 @@ ALTER ROLE service_role SET statement_timeout = '120s';
 -- ----------------------------------------------------------------------------
 -- 3. POSTGRES 17 HARDWARE TUNING (Mac Mini NVMe SSD + 6 GB Colima RAM)
 -- ----------------------------------------------------------------------------
--- Note: ALTER SYSTEM cannot run inside a transaction block; run this script
--- directly via psql without --single-transaction.
-ALTER SYSTEM SET effective_cache_size = '3GB';
-ALTER SYSTEM SET work_mem = '32MB';
-ALTER SYSTEM SET maintenance_work_mem = '256MB';
-ALTER SYSTEM SET random_page_cost = '1.1';
-ALTER SYSTEM SET effective_io_concurrency = '200';
-ALTER SYSTEM SET autovacuum_naptime = '30s';
-ALTER SYSTEM SET autovacuum_vacuum_scale_factor = '0.05';
-ALTER SYSTEM SET autovacuum_analyze_scale_factor = '0.02';
+-- Uses ALTER DATABASE + per-table autovacuum storage parameters so this script
+-- runs cleanly in BOTH Supabase Studio SQL Editor (transactional) and psql.
+ALTER DATABASE postgres SET effective_cache_size = '3GB';
+ALTER DATABASE postgres SET work_mem = '32MB';
+ALTER DATABASE postgres SET maintenance_work_mem = '256MB';
+ALTER DATABASE postgres SET random_page_cost = '1.1';
+ALTER DATABASE postgres SET effective_io_concurrency = '200';
 
--- Apply reloadable configuration immediately without restarting Postgres
-SELECT pg_reload_conf();
+-- Aggressive autovacuum on high-churn tables to keep JSONB TOAST & indexes lean
+ALTER TABLE public.inventory_units SET (
+  autovacuum_vacuum_scale_factor = 0.05,
+  autovacuum_analyze_scale_factor = 0.02
+);
+ALTER TABLE public.saved_records SET (
+  autovacuum_vacuum_scale_factor = 0.05,
+  autovacuum_analyze_scale_factor = 0.02
+);
+ALTER TABLE public.shipments SET (
+  autovacuum_vacuum_scale_factor = 0.05,
+  autovacuum_analyze_scale_factor = 0.02
+);
+ALTER TABLE public.parts_requests SET (
+  autovacuum_vacuum_scale_factor = 0.05,
+  autovacuum_analyze_scale_factor = 0.02
+);
 
 -- ----------------------------------------------------------------------------
 -- 4. REFRESH PLANNER STATISTICS ON ALL HOT TABLES

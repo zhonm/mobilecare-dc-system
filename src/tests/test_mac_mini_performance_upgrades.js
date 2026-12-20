@@ -54,8 +54,9 @@ assert.ok(tuningSql.includes('idx_inventory_units_active_id'), 'Missing active i
 assert.ok(tuningSql.includes('idx_inventory_units_used_updated_at_desc'), 'Missing used inventory_units partial index');
 assert.ok(tuningSql.includes('idx_inventory_units_site_status_active'), 'Missing branch site_id+status partial index');
 assert.ok(tuningSql.includes("ALTER ROLE authenticated SET statement_timeout = '60s';"), 'Missing authenticated statement_timeout');
-assert.ok(tuningSql.includes("ALTER SYSTEM SET random_page_cost = '1.1';"), 'Missing NVMe SSD random_page_cost tuning');
-assert.ok(tuningSql.includes('SELECT pg_reload_conf();'), 'Missing pg_reload_conf()');
+assert.ok(tuningSql.includes("ALTER DATABASE postgres SET random_page_cost = '1.1';"), 'Missing NVMe SSD random_page_cost tuning');
+assert.ok(!tuningSql.includes('ALTER SYSTEM'), 'Must avoid ALTER SYSTEM so script runs cleanly in Supabase Studio SQL Editor');
+assert.ok(tuningSql.includes('autovacuum_vacuum_scale_factor = 0.05'), 'Missing per-table autovacuum tuning');
 assert.ok(tuningSql.includes('ANALYZE public.inventory_units;'), 'Missing ANALYZE on inventory_units');
 console.log('  ✓ PASS: Mac Mini Postgres 17 SQL tuning migration includes all indexes, timeouts, NVMe tuning, and ANALYZE');
 
