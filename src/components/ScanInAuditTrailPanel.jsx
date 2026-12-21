@@ -19,12 +19,20 @@ import {
   backfillAuditFromExistingData,
   subscribeScanInAuditSync,
   exportScanInAuditToExcel,
-  isValidAuditRecord
+  isValidAuditRecord,
+  doesAuditRecordBelongToSite
 } from '../services/scanInAuditService';
 import { formatTo12HourTime } from '../utils/dateUtils';
+import { resolveSite } from '../utils/appContextHelpers';
 
 function getClassificationBadgeStyle(classification = '') {
   const u = String(classification).toUpperCase();
+  if (u.includes('DELETED')) {
+    return { background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' };
+  }
+  if (u.includes('EDITED') || u.includes('UPDATED')) {
+    return { background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe' };
+  }
   if (/\bCTS\b/.test(u) || u.includes('CONVERT TO STOCK')) {
     return { background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4' };
   }
@@ -64,25 +72,60 @@ export default function ScanInAuditTrailPanel({
   const [displayLimit, setDisplayLimit] = useState(200);
 
   const userName = currentUser?.fullName || currentUser?.email || 'Admin';
+  const role = String(currentUser?.role || '').trim().toLowerCase();
+  const isSiteRestricted = Boolean(
+    (role === 'parts_management' || role === 'site_supervisor') &&
+    !currentUser?.isSuperAdmin
+  );
+  const restrictedSite = useMemo(() => {
+    if (!isSiteRestricted) return null;
+    return resolveSite(
+      currentUser?.siteId || currentUser?.site_id || currentUser?.siteCode,
+      sites,
+      currentUser?.siteCode || currentUser?.site_code || currentUser?.siteName
+    );
+  }, [isSiteRestricted, currentUser, sites]);
+
+  const scopeListForUser = useCallback(
+    (list) => {
+      const arr = Array.isArray(list) ? list : [];
+      if (!isSiteRestricted) return arr;
+      if (!restrictedSite) return [];
+      return arr.filter((r) => doesAuditRecordBelongToSite(r, restrictedSite));
+    },
+    [isSiteRestricted, restrictedSite]
+  );
 
   const hydrateAuditLedger = useCallback(async ({ runCloud = true, runBackfill = true } = {}) => {
     try {
       let list = await loadScanInAuditLedger();
-      setRecords(list);
-      onCountChange?.(list.length);
+      const scopedInitial = scopeListForUser(list);
+      setRecords(scopedInitial);
+      onCountChange?.(scopedInitial.length);
       setIsLoading(false);
 
-      if (runBackfill && ((inventoryUnits && inventoryUnits.length > 0) || (dcIntakeRecords && dcIntakeRecords.length > 0))) {
+      if (runBackfill && ((inventoryUnits && inventoryUnits.length > 0) || (!isSiteRestricted && dcIntakeRecords && dcIntakeRecords.length > 0))) {
+        const unitsForBackfill = isSiteRestricted && restrictedSite
+          ? (inventoryUnits || []).filter((u) => {
+              const uCode = String(u?.site_code || '').trim().toUpperCase();
+              const uId = String(u?.current_site_id || '').trim().toLowerCase();
+              return (
+                (restrictedSite.id && uId === String(restrictedSite.id).toLowerCase()) ||
+                (restrictedSite.code && uCode === String(restrictedSite.code).toUpperCase())
+              );
+            })
+          : inventoryUnits;
+
         const afterBackfill = await backfillAuditFromExistingData({
-          inventoryUnits,
-          dcIntakeRecords,
+          inventoryUnits: unitsForBackfill,
+          dcIntakeRecords: isSiteRestricted ? [] : dcIntakeRecords,
           sites,
           userName
         });
-        if (afterBackfill.length !== list.length) {
-          list = afterBackfill;
-          setRecords(list);
-          onCountChange?.(list.length);
+        const scopedAfterBackfill = scopeListForUser(afterBackfill);
+        if (scopedAfterBackfill.length !== scopedInitial.length) {
+          setRecords(scopedAfterBackfill);
+          onCountChange?.(scopedAfterBackfill.length);
         }
       }
 
@@ -90,8 +133,9 @@ export default function ScanInAuditTrailPanel({
         setIsSyncing(true);
         const cloudRes = await syncScanInAuditFromCloud({ userName });
         if (Array.isArray(cloudRes?.records)) {
-          setRecords(cloudRes.records);
-          onCountChange?.(cloudRes.records.length);
+          const scopedCloud = scopeListForUser(cloudRes.records);
+          setRecords(scopedCloud);
+          onCountChange?.(scopedCloud.length);
         }
         setIsSyncing(false);
       }
@@ -100,7 +144,7 @@ export default function ScanInAuditTrailPanel({
       setIsLoading(false);
       setIsSyncing(false);
     }
-  }, [inventoryUnits, dcIntakeRecords, sites, userName, onCountChange]);
+  }, [inventoryUnits, dcIntakeRecords, sites, userName, onCountChange, isSiteRestricted, restrictedSite, scopeListForUser]);
 
   useEffect(() => {
     hydrateAuditLedger({ runCloud: true, runBackfill: true });
@@ -135,8 +179,9 @@ export default function ScanInAuditTrailPanel({
     const q = searchQuery.trim().toLowerCase();
     return records.filter(r => {
       if (!isValidAuditRecord(r)) return false;
+      if (isSiteRestricted && !doesAuditRecordBelongToSite(r, restrictedSite)) return false;
       if (classificationFilter !== 'ALL' && r.classification !== classificationFilter) return false;
-      if (siteFilter !== 'ALL' && r.receiving_site_code !== siteFilter) return false;
+      if (!isSiteRestricted && siteFilter !== 'ALL' && r.receiving_site_code !== siteFilter) return false;
       if (userFilter !== 'ALL' && r.scanned_by !== userFilter) return false;
       const dateStr = String(r.scanned_at || '').slice(0, 10);
       if (dateFrom && dateStr && dateStr < dateFrom) return false;
@@ -147,7 +192,7 @@ export default function ScanInAuditTrailPanel({
       }
       return true;
     });
-  }, [records, searchQuery, classificationFilter, siteFilter, userFilter, dateFrom, dateTo]);
+  }, [records, isSiteRestricted, restrictedSite, searchQuery, classificationFilter, siteFilter, userFilter, dateFrom, dateTo]);
 
   const stats = useMemo(() => {
     const todayIso = new Date().toISOString().slice(0, 10);
@@ -280,14 +325,16 @@ export default function ScanInAuditTrailPanel({
                   borderColor: 'rgba(56, 189, 248, 0.35)'
                 }}
               >
-                <ShieldCheck size={11} /> All Scanned Parts · All Transaction Types
+                <ShieldCheck size={11} /> {isSiteRestricted ? `${restrictedSite?.code || 'Branch'} Site Only · Scanned, Edited & Deleted` : 'All Scanned Parts · All Transaction Types'}
               </span>
             </div>
             <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#ffffff' }}>
-              Receive Scan-In Permanent Audit Trail
+              {isSiteRestricted ? `${restrictedSite?.code || 'Branch'} Permanent Audit Trail` : 'Receive Scan-In Permanent Audit Trail'}
             </h2>
             <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: '#cbd5e1', maxWidth: '780px', lineHeight: 1.5 }}>
-              Permanent, append-only receipt ledger capturing every part scanned via Receive Scan-In across all sites and transaction types (Forecasting, CRBR, SVNR, Transfer Parts, CTS - Convert to Stock, Returns). Records are tamper-evident and cannot be modified or deleted by any user.
+              {isSiteRestricted
+                ? `Permanent, append-only audit ledger scoped exclusively to ${restrictedSite?.name || restrictedSite?.code || 'your branch'}. Captures every part scanned in, edited, or deleted at your site. Records are tamper-evident and cannot be modified or deleted.`
+                : 'Permanent, append-only receipt ledger capturing every part scanned, edited, or deleted across all sites and transaction types (Forecasting, CRBR, SVNR, Transfer Parts, CTS - Convert to Stock, Returns). Records are tamper-evident and cannot be modified or deleted by any user.'}
             </p>
           </div>
 
@@ -351,11 +398,15 @@ export default function ScanInAuditTrailPanel({
           <div style={{ fontSize: '11px', color: '#15803d' }}>Distinct SKUs verified</div>
         </div>
         <div className="card" style={{ padding: '12px 16px', borderRadius: '10px', border: '1px solid #e9d5ff', background: '#faf5ff' }}>
-          <div style={{ fontSize: '11px', fontWeight: 700, color: '#7e22ce', textTransform: 'uppercase' }}>Receiving Sites</div>
-          <div className="font-mono" style={{ fontSize: '22px', fontWeight: 800, color: '#6b21a8', marginTop: '2px' }}>
-            {stats.uniqueSites}
+          <div style={{ fontSize: '11px', fontWeight: 700, color: '#7e22ce', textTransform: 'uppercase' }}>
+            {isSiteRestricted ? 'Site Scope' : 'Receiving Sites'}
           </div>
-          <div style={{ fontSize: '11px', color: '#7e22ce' }}>Locations with scanned receipts</div>
+          <div className="font-mono" style={{ fontSize: isSiteRestricted ? '18px' : '22px', fontWeight: 800, color: '#6b21a8', marginTop: '2px' }}>
+            {isSiteRestricted ? (restrictedSite?.code || 'Own Site') : stats.uniqueSites}
+          </div>
+          <div style={{ fontSize: '11px', color: '#7e22ce' }}>
+            {isSiteRestricted ? 'Restricted to your assigned branch' : 'Locations with scanned receipts'}
+          </div>
         </div>
       </div>
 
@@ -389,20 +440,42 @@ export default function ScanInAuditTrailPanel({
             </select>
           </div>
 
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <Building2 size={13} color="#64748b" />
-            <select
-              className="form-select"
-              value={siteFilter}
-              onChange={(e) => { setSiteFilter(e.target.value); setDisplayLimit(200); }}
-              style={{ height: '34px', fontSize: '12px', minWidth: '155px' }}
+          {isSiteRestricted ? (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                height: '34px',
+                padding: '0 10px',
+                borderRadius: '6px',
+                background: '#eef2ff',
+                border: '1px solid #c7d2fe',
+                color: '#3730a3',
+                fontSize: '12px',
+                fontWeight: 700
+              }}
+              title="Branch accounts can only view audit trail records for their own assigned site."
             >
-              <option value="ALL">All Sites ({filterOptions.sites.length})</option>
-              {filterOptions.sites.map(([code, name]) => (
-                <option key={code} value={code}>{code} — {name}</option>
-              ))}
-            </select>
-          </div>
+              <Lock size={12} />
+              <span>{restrictedSite?.code || 'Own Site'} Only</span>
+            </div>
+          ) : (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <Building2 size={13} color="#64748b" />
+              <select
+                className="form-select"
+                value={siteFilter}
+                onChange={(e) => { setSiteFilter(e.target.value); setDisplayLimit(200); }}
+                style={{ height: '34px', fontSize: '12px', minWidth: '155px' }}
+              >
+                <option value="ALL">All Sites ({filterOptions.sites.length})</option>
+                {filterOptions.sites.map(([code, name]) => (
+                  <option key={code} value={code}>{code} — {name}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
             <User size={13} color="#64748b" />

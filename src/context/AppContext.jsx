@@ -24,6 +24,7 @@ import { useAuditLogs } from './useAuditLogs';
 import { useInventory } from './useInventory';
 import { useIntakeRecords } from './useIntakeRecords';
 import { useShipments } from './useShipments';
+import { useSiteToSiteTransfers } from './useSiteToSiteTransfers';
 import { usePartsRequests } from './usePartsRequests';
 import { useConsumablesAndTools } from './useConsumablesAndTools';
 import { usePeriodRecordsAndReports } from './usePeriodRecordsAndReports';
@@ -651,6 +652,17 @@ export function AppProvider({ children }) {
     setCloudSyncStatus: (...args) => cloudSync.setCloudSyncStatus(...args)
   });
 
+  // 9b. Direct Site-to-Site Part Transfers Domain
+  const siteToSiteDomain = useSiteToSiteTransfers({
+    currentUser: auth.currentUser,
+    sites: catalogAndSites.sites,
+    inventoryUnits: inventory.inventoryUnits,
+    setInventoryUnits: inventory.setInventoryUnits,
+    showToast,
+    broadcastCloudEvent: (...args) => cloudSync.broadcastCloudEvent(...args),
+    logAuditEvent: auditLogs.logAuditEvent
+  });
+
   // 10. Parts Requests Domain
   const partsRequestsDomain = usePartsRequests({
     currentUser: auth.currentUser,
@@ -723,6 +735,7 @@ export function AppProvider({ children }) {
     setSites: catalogAndSites.setSites,
     parts: catalogAndSites.parts,
     setParts: catalogAndSites.setParts,
+    setSiteToSiteTransfers: siteToSiteDomain.setSiteToSiteTransfers,
     supervisorSettings: catalogAndSites.supervisorSettings,
     setSupervisorSettings: catalogAndSites.setSupervisorSettings,
     forecastingModel: forecastingAndAllocation.forecastingModel,
@@ -972,6 +985,15 @@ export function AppProvider({ children }) {
         saveShipment: shipmentsDomain.saveShipment,
         updateShipmentStatus: shipmentsDomain.updateShipmentStatus,
         confirmCourierPickup: shipmentsDomain.confirmCourierPickup,
+
+        // Direct Site-to-Site Part Transfers Domain
+        siteToSiteTransfers: siteToSiteDomain.siteToSiteTransfers,
+        setSiteToSiteTransfers: siteToSiteDomain.setSiteToSiteTransfers,
+        createSiteToSiteTransfer: siteToSiteDomain.createSiteToSiteTransfer,
+        dispatchSiteToSiteTransfer: siteToSiteDomain.dispatchSiteToSiteTransfer,
+        confirmSiteToSiteReceive: siteToSiteDomain.confirmSiteToSiteReceive,
+        updateSiteToSiteTransfer: siteToSiteDomain.updateSiteToSiteTransfer,
+        deleteSiteToSiteTransfer: siteToSiteDomain.deleteSiteToSiteTransfer,
 
         // Consumables & Tools Module
         ctCatalog: consumablesToolsDomain.ctCatalog,

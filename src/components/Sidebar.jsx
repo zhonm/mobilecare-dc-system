@@ -29,7 +29,8 @@ import {
   MessageSquare,
   Activity,
   Wrench,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Route
 } from 'lucide-react';
 
 export default function Sidebar() {
@@ -155,6 +156,7 @@ export default function Sidebar() {
     { id: 'scan-in', label: 'Receive Scan-In', icon: Barcode, section: 'Operations & Logistics' },
     { id: 'scan-out', label: 'Pack Scan-Out', icon: PackageCheck, badge: pendingShipmentsCount, section: 'Operations & Logistics' },
     { id: 'shipments', label: 'Outbound Shipments', icon: Truck, section: 'Operations & Logistics' },
+    { id: 'site-to-site-transfers', label: 'Site-to-Site Transfers', icon: Route, section: 'Operations & Logistics' },
     { id: 'cts-monitor', label: 'CTS Stock Monitor', icon: ArrowLeftRight, section: 'Operations & Logistics' },
     {
       id: 'parts-group',
@@ -216,6 +218,7 @@ export default function Sidebar() {
     // 3. Reports & Traceability
     { id: 'forecast-reports', label: 'Forecasting Reports', icon: BarChart3, section: 'Reports & Traceability' },
     { id: 'dc-stock-monitoring', label: 'DC Monitoring & SDR', icon: Activity, section: 'Reports & Traceability' },
+    { id: 'branch-compliance', label: 'Branch Recording Compliance', icon: ShieldCheck, section: 'Reports & Traceability' },
     { id: 'site-transfers-fifo', label: 'Site Transfers & FIFO Audit', icon: GitCompare, section: 'Reports & Traceability' },
     { id: 'audit', label: 'Serialized Audit Log', icon: History, section: 'Reports & Traceability' },
     { id: 'drive-hub', label: 'Drive Document Hub', icon: HardDrive, section: 'Reports & Traceability' },

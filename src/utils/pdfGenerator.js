@@ -4,7 +4,7 @@ import { MOBILECARE_LOGO_BASE64, MOBILECARE_NO_BG_LOGO_BASE64, MDC_DC_LOGO_NO_BG
 import { calculateWeeklySplit, getRowParityOffset } from './allocationEngine.js';
 import { getPartCategory, getCategoryBadgeStyle } from './categoryFilter.js';
 import { formatAuditEntityDisplay } from './appContextHelpers.js';
-import { getShipmentCourierDisplay, getShipmentRiderName, healShipmentItem, resolveSiteBranchCode, calculateDeclaredValuePHP, getPackingListFileName, resolvePackingListSiteCode } from './shipmentHelpers.js';
+import { getShipmentCourierDisplay, getShipmentRiderName, healShipmentItem, resolveSiteBranchCode, calculateDeclaredValuePHP, resolveItemStockingPrice, getPackingListFileName, resolvePackingListSiteCode } from './shipmentHelpers.js';
 import { appendChartsSectionToPdf } from './pdfChartCapture.js';
 import { USD_TO_PHP_RATE } from '../constants/config.js';
 import { INITIAL_USERS, getDefaultRolePosition } from '../constants/roles.js';
@@ -4138,4 +4138,317 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
     doc.save(fileName);
   }
   return { doc, fileName, manifestRef };
+}
+
+/**
+ * Generates a clean, minimalist Site-to-Site (Inter-Branch) Packing List PDF.
+ * Features the official Mobile Care logo (without DC branding), STS# reference,
+ * Transfer From / Transfer To branch details, and clean branch handover signatures.
+ */
+export function generateSiteToSitePackingListPDF(transfer, options = {}) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 14;
+  const tableWidth = pageWidth - margin * 2;
+
+  const transferRef = transfer?.transfer_ref || 'STS#TRANSFER';
+  const originCode = transfer?.origin_site_code || 'ORIGIN';
+  const originName = transfer?.origin_site_name || originCode;
+  const originAddress = transfer?.origin_site_address || '';
+  const destCode = transfer?.destination_site_code || 'DEST';
+  const destName = transfer?.destination_site_name || destCode;
+  const destAddress = transfer?.destination_site_address || '';
+  const items = Array.isArray(transfer?.items) ? transfer.items : [];
+
+  const createdDateStr = transfer?.created_at
+    ? new Date(transfer.created_at).toLocaleDateString('en-US')
+    : new Date().toLocaleDateString('en-US');
+  const pickupDateStr = transfer?.pickup_date || 'Pending Pickup';
+  const totalBoxes = Number(transfer?.total_boxes || 1);
+  const declaredValuePhp = items.reduce((sum, it) => {
+    const usd = resolveItemStockingPrice(it, options.parts || options.partsCatalog) || Number(it.stocking_price || 0);
+    return sum + usd * 100;
+  }, 0);
+
+  // ── 1. CLEAN CENTERED TITLE ───────────────────────────────────────────────
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Site-to-Site Packing List', pageWidth / 2, 16, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('INTER-BRANCH STOCK TRANSFER', pageWidth / 2, 20.5, { align: 'center' });
+
+  // ── 2. HEADER ROW: MOBILE CARE LOGO (LEFT) + SIMPLE METADATA CARD (RIGHT) ─
+  const headerTopY = 26;
+
+  // Left: Official Mobile Care Logo (1442 x 698 -> ratio 2.0659)
+  try {
+    const mcLogo = MOBILECARE_NO_BG_LOGO_BASE64 || MOBILECARE_LOGO_BASE64;
+    if (mcLogo) {
+      const logoW = 22;
+      const logoH = 10.65;
+      doc.addImage(mcLogo, 'PNG', margin, headerTopY + 1, logoW, logoH);
+    }
+  } catch (e) {}
+
+  const compTextY = headerTopY + 15.5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('MOBILE CARE SERVICES PHILS. INC.', margin, compTextY);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Origin Branch: ${originName} (${originCode})`, margin, compTextY + 4.2);
+  if (originAddress) {
+    const wrappedOrigAddr = doc.splitTextToSize(String(originAddress), 94).slice(0, 2);
+    doc.text(wrappedOrigAddr, margin, compTextY + 8.0);
+  }
+
+  // Right: Clean Minimalist Metadata Card (matching refined DC packing list proportions)
+  const metaW = 78;
+  const metaX = pageWidth - margin - metaW;
+  const metaH = 34;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(metaX, headerTopY, metaW, metaH, 1.5, 1.5, 'FD');
+
+  const metaRows = [
+    { label: 'TRANSFER REF:', value: String(transferRef), bold: true },
+    { label: 'CREATED DATE:', value: createdDateStr },
+    { label: 'PICKUP DATE:', value: pickupDateStr },
+    { label: 'TRACKING NUMBER:', value: transfer?.tracking_number || '________________________' },
+    { label: 'BOX/S #:', value: `1/${totalBoxes}` },
+    { label: 'COURIER:', value: transfer?.courier || 'Lalamove' },
+    { label: 'TRANSFER SLIP #:', value: transfer?.transfer_slip_number || '________________________' }
+  ];
+
+  metaRows.forEach((row, i) => {
+    const ry = headerTopY + 4.8 + i * 4.4;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
+    doc.setTextColor(71, 85, 105);
+    doc.text(row.label, metaX + 3, ry);
+
+    doc.setFont('helvetica', row.bold ? 'bold' : 'normal');
+    doc.setFontSize(row.bold ? 7.6 : 7.0);
+    doc.setTextColor(15, 23, 42);
+    const safeVal = doc.splitTextToSize(String(row.value), 44)[0] || '';
+    doc.text(safeVal, metaX + metaW - 3, ry, { align: 'right' });
+  });
+
+  // ── 3. DIVIDER + SIMPLE TRANSFER FROM / TRANSFER TO BLOCK ─────────────────
+  const dividerY = headerTopY + metaH + 5;
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.3);
+  doc.line(margin, dividerY, pageWidth - margin, dividerY);
+
+  const routeY = dividerY + 6;
+  const colHalfW = (tableWidth - 10) / 2;
+
+  // Transfer From (Left)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(100, 116, 139);
+  doc.text('TRANSFER FROM (SENDING SITE):', margin, routeY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${String(originCode).toUpperCase()} — ${String(originName).toUpperCase()}`, margin, routeY + 4.8, { maxWidth: colHalfW });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(71, 85, 105);
+  const fromAddrLines = doc.splitTextToSize(originAddress || 'Mobile Care Authorized Service Center', colHalfW).slice(0, 2);
+  doc.text(fromAddrLines, margin, routeY + 9.2);
+
+  // Transfer To (Right)
+  const rightColX = margin + colHalfW + 10;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(100, 116, 139);
+  doc.text('TRANSFER TO (RECEIVING SITE):', rightColX, routeY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${String(destCode).toUpperCase()} — ${String(destName).toUpperCase()}`, rightColX, routeY + 4.8, { maxWidth: colHalfW });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(71, 85, 105);
+  const toAddrLines = doc.splitTextToSize(destAddress || 'Mobile Care Authorized Service Center', colHalfW).slice(0, 2);
+  doc.text(toAddrLines, rightColX, routeY + 9.2);
+
+  // ── 4. SUBTLE SINGLE-LINE STRIP + ITEMIZED TABLE ──────────────────────────
+  const stripY = routeY + 17.5;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(margin, stripY, tableWidth, 6, 1, 1, 'FD');
+  doc.setFillColor(30, 58, 95); // Subtle navy accent
+  doc.rect(margin, stripY, 1.8, 6, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(30, 58, 95);
+  doc.text('SITE-TO-SITE TRANSFER ITEMS', margin + 4.5, stripY + 4.0);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`${originCode} to ${destCode}  •  Ref: ${transferRef}`, pageWidth - margin - 3, stripY + 4.0, { align: 'right' });
+
+  const tableStartY = stripY + 8.2;
+  const tableRows = items.map((it, idx) => {
+    const pn = it.part_number || it.partNumber || '—';
+    const desc = it.description || '—';
+    const model = it.model || it.iphone_model || '';
+    const descModel = model && !desc.toLowerCase().includes(model.toLowerCase()) ? `${desc} (${model})` : desc;
+    const serial = it.serial_number || it.serialNumber || '—';
+    const boxStr = `${it.box_number || 1}/${totalBoxes}`;
+    const usd = resolveItemStockingPrice(it, options.parts || options.partsCatalog) || Number(it.stocking_price || 0);
+    const phpVal = usd > 0 ? `PHP ${(usd * 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—';
+    return [idx + 1, pn, descModel, serial, boxStr, phpVal];
+  });
+
+  autoTable(doc, {
+    startY: tableStartY,
+    head: [['#', 'PART NUMBER', 'DESCRIPTION', 'SERIAL NUMBER', 'BOX #', 'DECLARED VALUE']],
+    body: tableRows,
+    theme: 'grid',
+    headStyles: {
+      fillColor: [30, 58, 95], // Clean corporate navy-slate (#1e3a5f)
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7,
+      halign: 'center',
+      valign: 'middle',
+      cellPadding: { top: 2.3, bottom: 2.3, left: 1.8, right: 1.8 }
+    },
+    bodyStyles: {
+      fontSize: 7.4,
+      textColor: [15, 23, 42],
+      valign: 'middle',
+      lineHeight: 1.25,
+      cellPadding: { top: 2.5, bottom: 2.5, left: 2, right: 2 }
+    },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    tableLineColor: [203, 213, 225],
+    tableLineWidth: 0.2,
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9, textColor: [100, 116, 139] },
+      1: { halign: 'left', cellWidth: 28, fontStyle: 'bold' },
+      2: { halign: 'left', cellWidth: tableWidth - 9 - 28 - 42 - 15 - 28 },
+      3: { halign: 'center', cellWidth: 42, fontStyle: 'bold', textColor: [3, 105, 161] },
+      4: { halign: 'center', cellWidth: 15, fontStyle: 'bold' },
+      5: { halign: 'right', cellWidth: 28, fontStyle: 'bold' }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  // ── 5. SIMPLE REMARKS (LEFT) + COMPACT TOTALS TABLE (RIGHT) ───────────────
+  let afterY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : tableStartY + 25) + 5;
+  if (afterY > pageHeight - 58) {
+    doc.addPage();
+    afterY = 18;
+  }
+
+  // Left: Plain Remarks
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Remarks', margin, afterY + 3.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(51, 65, 85);
+  const remText = transfer?.remarks || `Site-to-Site Stock Transfer from ${originCode} to ${destCode}.`;
+  doc.text(doc.splitTextToSize(remText, tableWidth - 82).slice(0, 4), margin, afterY + 8);
+
+  // Right: Clean Totals Table (matching DC packing list minimalism)
+  const sumW = 74;
+  const sumX = pageWidth - margin - sumW;
+  autoTable(doc, {
+    startY: afterY,
+    margin: { left: sumX, right: margin },
+    tableWidth: sumW,
+    theme: 'grid',
+    body: [
+      ['TOTAL QTY', String(items.length)],
+      ['TOTAL BOXES', String(totalBoxes)],
+      ['DECLARED VALUE', `PHP ${declaredValuePhp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`]
+    ],
+    bodyStyles: {
+      fontSize: 7.4,
+      fontStyle: 'bold',
+      cellPadding: { top: 1.8, bottom: 1.8, left: 2.5, right: 2.5 },
+      lineColor: [100, 116, 139],
+      lineWidth: 0.2
+    },
+    columnStyles: {
+      0: { fillColor: [71, 85, 105], textColor: [255, 255, 255], halign: 'center', cellWidth: 38 },
+      1: { fillColor: [255, 255, 255], textColor: [15, 23, 42], halign: 'right', cellWidth: 36 }
+    }
+  });
+
+  // ── 6. SIMPLE DIVIDER + CLEAN SIGNATURE LINES (NO CLUTTERED BOXES) ────────
+  const sigTopY = Math.max(afterY + 24, (doc.lastAutoTable ? doc.lastAutoTable.finalY : afterY + 18) + 8);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(margin, sigTopY, pageWidth - margin, sigTopY);
+
+  const row1Y = sigTopY + 9;
+  const row2Y = sigTopY + 17;
+  const leftValX = margin + 45;
+  const rightLblX = pageWidth / 2 + 8;
+  const rightValX = rightLblX + 34;
+
+  // Row 1
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Prepared & Released by:', margin, row1Y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`${transfer?.prepared_by_name || 'Sending Branch Staff'} (${originCode})`, leftValX, row1Y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Pickup / Courier By:', rightLblX, row1Y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(transfer?.rider_name || '__________________________', rightValX, row1Y);
+
+  // Row 2
+  doc.setFont('helvetica', 'bold');
+  doc.text('Receiving Branch Signature:', margin, row2Y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(transfer?.received_by_name ? `${transfer.received_by_name} (${destCode})` : `${destCode}  ________________________`, leftValX, row2Y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Date Received:', rightLblX, row2Y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(transfer?.received_date || '__________________________', rightValX, row2Y);
+
+  // ── 7. MINIMAL FOOTER ─────────────────────────────────────────────────────
+  const totalPages = doc.internal.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `MOBILE CARE SERVICES PHILS. INC.  •  SITE-TO-SITE PACKING LIST (${transferRef})`,
+      margin,
+      pageHeight - 8
+    );
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 8, { align: 'right' });
+  }
+
+  const safeOrig = String(originCode).replace(/[^A-Z0-9]/gi, '');
+  const safeDest = String(destCode).replace(/[^A-Z0-9]/gi, '');
+  const safeRef = String(transferRef).replace(/#/g, '_').replace(/[^A-Z0-9_-]/gi, '');
+  const fileName = `S2S_PACKING_LIST_${safeRef}_${safeOrig}_TO_${safeDest}.pdf`;
+  if (typeof window !== 'undefined' && doc.save) {
+    doc.save(fileName);
+  }
+  return { doc, fileName, transferRef };
 }

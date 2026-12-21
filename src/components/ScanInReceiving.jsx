@@ -30,7 +30,8 @@ import {
   Lock,
   Shield,
   Package,
-  History
+  History,
+  Edit3
 } from 'lucide-react';
 import MovementHistoryModal from './MovementHistoryModal';
 import {
@@ -47,6 +48,7 @@ import SaveIntakeRecordModal from './SaveIntakeRecordModal';
 import IntakeRecords from './IntakeRecords';
 import RequestParts from './RequestParts';
 import ScanInAuditTrailPanel from './ScanInAuditTrailPanel';
+import { doesAuditRecordBelongToSite } from '../services/scanInAuditService';
 import { loadScanInAuditLedger, subscribeScanInAuditSync } from '../services/scanInAuditService';
 import CtsImportExportModal from './CtsImportExportModal';
 import { generateCtsSiteToDcPackingListPDF } from '../utils/pdfGenerator';
@@ -91,6 +93,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     confirmCtsUnitsReceived,
     clearSiteParts,
     updateUnitAssignment,
+    updateUnitDetails,
     batchAddScanInUnits,
     purchaseOrders,
     selectedPoId: globalSelectedPoId,
@@ -137,24 +140,6 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     }
   }, [initialTab]);
 
-  const [auditRecordCount, setAuditRecordCount] = useState(0);
-  useEffect(() => {
-    let mounted = true;
-    const refreshCount = () => {
-      loadScanInAuditLedger().then(list => {
-        if (mounted) setAuditRecordCount(Array.isArray(list) ? list.length : 0);
-      }).catch(() => {});
-    };
-    // Defer IndexedDB ledger count slightly so initial tab paint is never blocked
-    const initTimer = setTimeout(refreshCount, 180);
-    const unsub = subscribeScanInAuditSync(refreshCount);
-    return () => {
-      mounted = false;
-      clearTimeout(initTimer);
-      unsub();
-    };
-  }, [inventoryUnits?.length]);
-
   const userSiteObj = useMemo(() => {
     const rawId = currentUser?.siteId || currentUser?.site_id;
     const rawCode = currentUser?.siteCode || currentUser?.site_code;
@@ -173,8 +158,81 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     return dcSiteObj;
   }, [isPmgUser, userSiteObj, dcSiteObj]);
 
-  // PMG Private / Site View Modes: 'site_available' | 'my_added' | 'site_summary'
+  const [auditRecordCount, setAuditRecordCount] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    const refreshCount = () => {
+      loadScanInAuditLedger().then(list => {
+        if (!mounted) return;
+        const arr = Array.isArray(list) ? list : [];
+        const scoped = isPmgUser
+          ? arr.filter(r => doesAuditRecordBelongToSite(r, activeReceivingSite))
+          : arr;
+        setAuditRecordCount(scoped.length);
+      }).catch(() => {});
+    };
+    // Defer IndexedDB ledger count slightly so initial tab paint is never blocked
+    const initTimer = setTimeout(refreshCount, 180);
+    const unsub = subscribeScanInAuditSync(refreshCount);
+    return () => {
+      mounted = false;
+      clearTimeout(initTimer);
+      unsub();
+    };
+  }, [inventoryUnits?.length, isPmgUser, activeReceivingSite]);
+
+  // PMG Site View Modes (Unified own-site stock + network summary): 'site_available' | 'site_summary'
   const [pmgViewMode, setPmgViewMode] = useState('site_available');
+
+  // Edit Own-Site Stock Record Modal State (all edits permanently recorded in Audit Trail)
+  const [unitToEdit, setUnitToEdit] = useState(null);
+  const [editUnitForm, setEditUnitForm] = useState({
+    part_number: '',
+    serial_number: '',
+    box_number: 1,
+    received_at: '',
+    notes: ''
+  });
+  const [isSavingUnitEdit, setIsSavingUnitEdit] = useState(false);
+
+  const openEditUnitModal = useCallback((unit) => {
+    if (!unit) return;
+    setUnitToEdit(unit);
+    setEditUnitForm({
+      part_number: unit.part_number || '',
+      serial_number: unit.serial_number || '',
+      box_number: unit.box_number || 1,
+      received_at: unit.received_at ? String(unit.received_at).slice(0, 10) : '',
+      notes: unit.notes || ''
+    });
+  }, []);
+
+  const handleSaveUnitEdit = async (e) => {
+    e.preventDefault();
+    if (!unitToEdit || typeof updateUnitDetails !== 'function') return;
+    const cleanPn = String(editUnitForm.part_number || '').trim().toUpperCase();
+    const cleanSn = String(editUnitForm.serial_number || '').trim().toUpperCase();
+    if (!cleanPn || !cleanSn) {
+      showToast?.('Part Number and Serial Number are required.', 'warning');
+      return;
+    }
+    setIsSavingUnitEdit(true);
+    try {
+      const res = await updateUnitDetails(unitToEdit.serial_number, {
+        unitId: unitToEdit.id || null,
+        part_number: cleanPn,
+        serial_number: cleanSn,
+        box_number: Number(editUnitForm.box_number) || 1,
+        received_at: editUnitForm.received_at ? `${editUnitForm.received_at}T12:00:00.000Z` : undefined,
+        notes: editUnitForm.notes
+      });
+      if (res?.success) {
+        setUnitToEdit(null);
+      }
+    } finally {
+      setIsSavingUnitEdit(false);
+    }
+  };
 
   // Detect whether a unit belongs to DC stock (which PMG users are strictly barred from viewing/accessing)
   const isDcStockUnit = useCallback((unit) => {
@@ -3440,50 +3498,14 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           </div>
         </div>
 
-        {/* 1. PMG User View Mode Tabs */}
+        {/* 1. PMG User View Mode Tabs (Unified Own-Site Stock + Designated Sites Summary) */}
         {isPmgUser && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px', flexWrap: 'wrap', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px' }}>
             <span style={{ fontSize: '11px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.4px', marginRight: '4px' }}>
               Table View Mode:
             </span>
 
-            {/* Mode 1: My Added Parts (Private View) */}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setPmgViewMode('my_added')}
-              style={{
-                padding: '7px 14px',
-                fontSize: '12px',
-                fontWeight: 700,
-                borderRadius: '6px',
-                border: pmgViewMode === 'my_added' ? '1px solid #0284c7' : '1px solid #cbd5e1',
-                background: pmgViewMode === 'my_added' ? '#0284c7' : '#ffffff',
-                color: pmgViewMode === 'my_added' ? '#ffffff' : '#334155',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: 'pointer',
-                boxShadow: pmgViewMode === 'my_added' ? '0 1px 3px rgba(2,132,199,0.3)' : 'none'
-              }}
-            >
-              <User size={13} />
-              <span>My Added Parts (Private Serials)</span>
-              <span
-                style={{
-                  background: pmgViewMode === 'my_added' ? 'rgba(255,255,255,0.25)' : '#e0f2fe',
-                  color: pmgViewMode === 'my_added' ? '#ffffff' : '#0369a1',
-                  padding: '1px 7px',
-                  borderRadius: '10px',
-                  fontSize: '11px',
-                  fontWeight: 800
-                }}
-              >
-                {pmgCounts.myAdded}
-              </span>
-            </button>
-
-            {/* Mode 2: Designated Site Available Stock */}
+            {/* Unified Mode 1: Own Site Stock (combines All Stock & Manually Added Parts) */}
             <button
               type="button"
               className="btn btn-sm"
@@ -3493,22 +3515,22 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 fontSize: '12px',
                 fontWeight: 700,
                 borderRadius: '6px',
-                border: pmgViewMode === 'site_available' ? '1px solid #059669' : '1px solid #cbd5e1',
-                background: pmgViewMode === 'site_available' ? '#059669' : '#ffffff',
-                color: pmgViewMode === 'site_available' ? '#ffffff' : '#334155',
+                border: pmgViewMode !== 'site_summary' ? '1px solid #059669' : '1px solid #cbd5e1',
+                background: pmgViewMode !== 'site_summary' ? '#059669' : '#ffffff',
+                color: pmgViewMode !== 'site_summary' ? '#ffffff' : '#334155',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
                 cursor: 'pointer',
-                boxShadow: pmgViewMode === 'site_available' ? '0 1px 3px rgba(5,150,105,0.3)' : 'none'
+                boxShadow: pmgViewMode !== 'site_summary' ? '0 1px 3px rgba(5,150,105,0.3)' : 'none'
               }}
             >
               <Building2 size={13} />
-              <span>{activeReceivingSite?.code || 'Designated Site'} All Stock</span>
+              <span>{activeReceivingSite?.code || 'Designated Site'} Stock</span>
               <span
                 style={{
-                  background: pmgViewMode === 'site_available' ? 'rgba(255,255,255,0.25)' : '#dcfce7',
-                  color: pmgViewMode === 'site_available' ? '#ffffff' : '#047857',
+                  background: pmgViewMode !== 'site_summary' ? 'rgba(255,255,255,0.25)' : '#dcfce7',
+                  color: pmgViewMode !== 'site_summary' ? '#ffffff' : '#047857',
                   padding: '1px 7px',
                   borderRadius: '10px',
                   fontSize: '11px',
@@ -4488,7 +4510,6 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   const badgeColor = isCts ? '#0f766e' : isTransferParts ? '#047857' : isSvnr ? '#7e22ce' : isCrbr ? '#92400e' : '#0369a1';
                   const badgeBorder = isCts ? '1px solid #99f6e4' : isTransferParts ? '1px solid #a7f3d0' : isSvnr ? '1px solid #e9d5ff' : isCrbr ? '1px solid #fde68a' : '1px solid #bae6fd';
                   const badgeLabel = isCts ? 'CTS - Convert to Stock' : isTransferParts ? 'Transfer Parts' : isSvnr ? 'SVNR' : isCrbr ? 'DC – CRBR' : 'MDC – Forecasting';
-                  const isAddedBySelf = isUnitAddedByCurrentUser(unit);
                   const canSeeSerial = canViewUnitSerial(unit);
 
                   return (
@@ -4745,43 +4766,46 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                             <History size={11} />
                             <span>Trail</span>
                           </button>
-                          {isPmgUser && !isAddedBySelf ? (
-                            <span
-                              style={{
-                                fontSize: '11px',
-                                color: '#94a3b8',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontStyle: 'italic'
-                              }}
-                              title="Only the user who added this unit can modify or delete it."
-                            >
-                              <Lock size={11} />
-                              <span>Restricted</span>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => setUnitToDelete(unit)}
-                              style={{
-                                padding: '3px 7px',
-                                fontSize: '11px',
-                                color: '#ef4444',
-                                borderColor: '#fca5a5',
-                                background: '#fff',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                borderRadius: '4px'
-                              }}
-                              title={`Delete part #${unit.part_number} (${unit.serial_number}) if details are incorrect`}
-                            >
-                              <Trash2 size={12} />
-                              <span>Delete</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => openEditUnitModal(unit)}
+                            style={{
+                              padding: '3px 7px',
+                              fontSize: '11px',
+                              color: '#4338ca',
+                              borderColor: '#c7d2fe',
+                              background: '#eef2ff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              borderRadius: '4px'
+                            }}
+                            title={`Edit part #${unit.part_number} (${unit.serial_number}) — all changes are recorded in Audit Trail`}
+                          >
+                            <Edit3 size={11} />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setUnitToDelete(unit)}
+                            style={{
+                              padding: '3px 7px',
+                              fontSize: '11px',
+                              color: '#ef4444',
+                              borderColor: '#fca5a5',
+                              background: '#fff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              borderRadius: '4px'
+                            }}
+                            title={`Delete part #${unit.part_number} (${unit.serial_number}) — permanently logged in Audit Trail`}
+                          >
+                            <Trash2 size={12} />
+                            <span>Delete</span>
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -6124,6 +6148,112 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 </span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Own-Site Stock Record Modal (No backdrop outside-click close; every edit logged in Audit Trail) */}
+      {unitToEdit && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: '16px'
+          }}
+        >
+          <div className="card" style={{ maxWidth: '500px', width: '100%', padding: '20px', borderRadius: '14px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '10px', marginBottom: '12px', borderBottom: '1px solid #e2e8f0' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 800, color: '#0f172a' }}>
+                  Edit Stock Record ({activeReceivingSite?.code || 'Site'})
+                </h3>
+                <div style={{ fontSize: '11px', color: '#4338ca', fontWeight: 600, marginTop: '2px' }}>
+                  All edits are permanently logged in the Audit Trail under {currentUser?.fullName || 'your account'}.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnitToEdit(null)}
+                disabled={isSavingUnitEdit}
+                style={{ border: 'none', background: '#f1f5f9', borderRadius: '50%', width: '28px', height: '28px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveUnitEdit}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Part Number *</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={editUnitForm.part_number}
+                    onChange={(e) => setEditUnitForm({ ...editUnitForm, part_number: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Serial Number *</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={editUnitForm.serial_number}
+                    onChange={(e) => setEditUnitForm({ ...editUnitForm, serial_number: e.target.value })}
+                    required
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Date Received</label>
+                  <input
+                    type="date"
+                    className="form-input"
+                    value={editUnitForm.received_at}
+                    onChange={(e) => setEditUnitForm({ ...editUnitForm, received_at: e.target.value })}
+                  />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Box #</label>
+                  <input
+                    type="number"
+                    min="1"
+                    className="form-input"
+                    value={editUnitForm.box_number}
+                    onChange={(e) => setEditUnitForm({ ...editUnitForm, box_number: Number(e.target.value) || 1 })}
+                  />
+                </div>
+              </div>
+              <div className="form-group" style={{ marginBottom: '16px' }}>
+                <label className="form-label">Notes / Reason for Edit</label>
+                <textarea
+                  className="form-input"
+                  rows="2"
+                  placeholder="Optional reason or note (recorded in permanent audit trail)"
+                  value={editUnitForm.notes}
+                  onChange={(e) => setEditUnitForm({ ...editUnitForm, notes: e.target.value })}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button type="button" className="btn btn-secondary btn-sm" disabled={isSavingUnitEdit} onClick={() => setUnitToEdit(null)}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={isSavingUnitEdit}
+                  style={{ background: '#4338ca', borderColor: '#4338ca', fontWeight: 700 }}
+                >
+                  {isSavingUnitEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -38,6 +38,8 @@ const Feedback = lazy(() => import('./components/Feedback'));
 const DriveDocumentHub = lazy(() => import('./components/DriveDocumentHub'));
 const ConsumablesToolsModule = lazy(() => import('./components/ConsumablesToolsModule'));
 const CtsMonitor = lazy(() => import('./components/CtsMonitor'));
+const SiteToSiteTransfers = lazy(() => import('./components/SiteToSiteTransfers'));
+const BranchComplianceMonitor = lazy(() => import('./components/BranchComplianceMonitor'));
 
 function ModuleLoadingFallback() {
   return (
@@ -192,6 +194,10 @@ function MainApp() {
         return <ScanOutPacking />;
       case 'shipments':
         return <Shipments />;
+      case 'site-to-site-transfers':
+        return <SiteToSiteTransfers />;
+      case 'branch-compliance':
+        return <BranchComplianceMonitor />;
       case 'request-parts':
         if ((currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') && pmgSubTab === 'stock_on_hand') {
           return <ScanInReceiving initialTab="stock" />;

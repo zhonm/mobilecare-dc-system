@@ -26,6 +26,10 @@ import { formatSiteOwner, normalizeSiteCode, recordPartTransfer } from '../servi
 import { buildScanInAuditRecord, appendScanInAuditRecords, isDcAuditSite } from '../services/scanInAuditService';
 import { parseKgbUsedFile, matchAndReconcileKgbConsumption, MASTER_USED_PARTS_REGISTRY_DOC_ID } from '../utils/kgbConsumptionEngine';
 import { isCtsUnit, getCtsAccessPolicy } from '../utils/ctsPermissions';
+import {
+  VERIFICATION_STATUS,
+  reconcileManualStockAgainstInventoryValue
+} from '../utils/manualReconciliationEngine';
 
 export { getBasePoNumber, consolidatePurchaseOrdersList, consolidateDcIntakeRecordsList };
 
@@ -1496,6 +1500,13 @@ export function useInventory({
       received_by_id: currentUser?.id || null,
       added_by_user_id: currentUser?.id || null,
       created_by_site_id: currentUser?.siteId || resolvedSiteId,
+      recorded_by_name: currentUser?.fullName || null,
+      recorded_by_id: currentUser?.id || null,
+      recorded_by_role: currentUser?.role || null,
+      recorded_at: nowIso,
+      is_manual_pmg_record: !isDcDest && !isManualCtsUnit,
+      manual_entry_type: (!isDcDest && !isManualCtsUnit) ? 'stock_in' : null,
+      inv_value_verification_status: (!isDcDest && !isManualCtsUnit) ? VERIFICATION_STATUS.PENDING : null,
       stocking_price: part.stocking_price || 99,
       is_returned_override: Boolean(allowOverride),
       override_reason: overrideReason || null,
@@ -2596,7 +2607,7 @@ export function useInventory({
       return !isNonSerialized && String(u.serial_number || '').trim().toUpperCase() === cleanSerial;
     };
 
-    // Permission Guard: Enforce CTS ownership & DC-transfer lock before mutating
+    // Permission Guard: Enforce CTS ownership & own-site isolation for branch roles
     const existingTarget = (inventoryUnits || []).find(matchesTarget);
     if (existingTarget && isCtsUnit(existingTarget) && currentUser) {
       const policy = getCtsAccessPolicy(existingTarget, currentUser, sites);
@@ -2605,12 +2616,30 @@ export function useInventory({
         if (typeof showToast === 'function') showToast(msg, 'error');
         return { success: false, error: msg, locked: true };
       }
+    } else if (existingTarget && currentUser) {
+      const uRole = String(currentUser.role || '').trim().toLowerCase();
+      const isBranchRole = (uRole === 'parts_management' || uRole === 'site_supervisor') && !currentUser.isSuperAdmin;
+      if (isBranchRole) {
+        const mySiteId = String(currentUser.siteId || currentUser.site_id || '').trim().toLowerCase();
+        const mySiteCode = String(currentUser.siteCode || currentUser.site_code || '').trim().toUpperCase();
+        const unitSiteId = String(existingTarget.current_site_id || existingTarget.site_id || '').trim().toLowerCase();
+        const unitSiteCode = String(existingTarget.site_code || '').trim().toUpperCase();
+        const isDcUnit = unitSiteId === 'site-dc' || unitSiteCode === 'DC-MDC' || unitSiteCode === 'DC';
+        const isOwnSite = !isDcUnit && ((mySiteId && unitSiteId === mySiteId) || (mySiteCode && unitSiteCode === mySiteCode));
+        if (!isOwnSite) {
+          const msg = 'Permission Denied: You can only edit stock records belonging to your own assigned site.';
+          if (typeof showToast === 'function') showToast(msg, 'error');
+          return { success: false, error: msg, locked: true };
+        }
+      }
     }
 
     const nowIso = new Date().toISOString();
     const isCtsRecord = Boolean(existingTarget && isCtsUnit(existingTarget));
-    const trackedCtsFields = [
+    const trackedFields = [
       'part_number',
+      'serial_number',
+      'received_at',
       'cts_stock_type',
       'cts_repair_id',
       'cts_co_number',
@@ -2623,8 +2652,8 @@ export function useInventory({
       'status'
     ];
     const fieldDiffs = [];
-    if (isCtsRecord && existingTarget) {
-      for (const field of trackedCtsFields) {
+    if (existingTarget) {
+      for (const field of trackedFields) {
         const incoming = field === 'box_number'
           ? (updates.box_number !== undefined ? updates.box_number : updates.boxNumber)
           : updates[field];
@@ -2636,6 +2665,10 @@ export function useInventory({
         }
       }
     }
+
+    const nextSerialClean = updates.serial_number !== undefined && String(updates.serial_number).trim()
+      ? String(updates.serial_number).trim().toUpperCase()
+      : null;
 
     let updatedUnit = null;
     setInventoryUnits(prev => {
@@ -2650,10 +2683,13 @@ export function useInventory({
           updatedUnit = {
             ...u,
             part_number: nextPn || u.part_number,
+            ...(nextSerialClean ? { serial_number: nextSerialClean, raw_serial: nextSerialClean, raw_serial_number: nextSerialClean, display_serial: nextSerialClean } : {}),
             ...(pnChanged ? {
               part_id: resolvedNewPart?.id || null,
+              description: resolvedNewPart?.description || u.description,
               ...(resolvedNewPart?.stocking_price > 0 ? { stocking_price: resolvedNewPart.stocking_price } : {})
             } : {}),
+            ...(updates.received_at !== undefined && updates.received_at ? { received_at: updates.received_at } : {}),
             box_number: updates.box_number !== undefined ? updates.box_number : (updates.boxNumber !== undefined ? updates.boxNumber : u.box_number),
             notes: updates.notes !== undefined ? updates.notes : u.notes,
             work_order_number: updates.work_order_number !== undefined ? updates.work_order_number : u.work_order_number,
@@ -2667,6 +2703,7 @@ export function useInventory({
             ...(updates.cts_part_description !== undefined ? { cts_part_description: updates.cts_part_description } : {}),
             ...(updates.cts_submitted_to_dc_at !== undefined ? { cts_submitted_to_dc_at: updates.cts_submitted_to_dc_at } : {}),
             ...(updates.cts_submitted_by !== undefined ? { cts_submitted_by: updates.cts_submitted_by } : {}),
+            edited_by_name: currentUser?.fullName || currentUser?.email || 'User',
             updated_at: nowIso
           };
           return updatedUnit;
@@ -2683,6 +2720,8 @@ export function useInventory({
     if (supabase) {
       try {
         const basePatch = { updated_at: nowIso };
+        if (nextSerialClean) basePatch.serial_number = nextSerialClean;
+        if (updates.received_at !== undefined && updates.received_at) basePatch.received_at = updates.received_at;
         if (updates.box_number !== undefined || updates.boxNumber !== undefined) {
           basePatch.box_number = updates.box_number ?? updates.boxNumber;
         }
@@ -2723,23 +2762,44 @@ export function useInventory({
       }
     }
 
-    if (isCtsRecord && fieldDiffs.length > 0 && typeof logAuditEvent === 'function') {
-      logAuditEvent({
-        action: 'CTS_STOCK_UPDATED',
-        module: 'CTS Stock Monitor',
-        details: `Updated CTS #${cleanSerial} (${existingTarget?.cts_origin_site || existingTarget?.site_code || 'Branch'}) by ${currentUser?.fullName || currentUser?.email || 'User'}: ${fieldDiffs.join('; ')}`
-      });
+    const actorName = currentUser?.fullName || currentUser?.email || 'User';
+    if (fieldDiffs.length > 0) {
+      if (typeof logAuditEvent === 'function') {
+        logAuditEvent({
+          action: isCtsRecord ? 'CTS_STOCK_UPDATED' : 'STOCK_RECORD_EDITED',
+          module: isCtsRecord ? 'CTS Stock Monitor' : 'Receive Scan-In',
+          details: `Edited ${isCtsRecord ? 'CTS' : 'Stock'} #${nextSerialClean || cleanSerial} (${existingTarget?.site_code || existingTarget?.cts_origin_site || 'Branch'}) by ${actorName}: ${fieldDiffs.join('; ')}`
+        });
+      }
+      // Permanently append edit record to the immutable Scan-In Permanent Audit Trail
+      try {
+        const targetSiteObj = (sites || []).find(
+          (s) => s.id === existingTarget?.current_site_id || s.code === existingTarget?.site_code
+        );
+        const editAuditRec = buildScanInAuditRecord(updatedUnit || existingTarget, {
+          classification: 'Stock Record Edited',
+          originSite: targetSiteObj?.code || existingTarget?.site_code || 'Branch',
+          receivingSiteCode: targetSiteObj?.code || existingTarget?.site_code || 'DC-MDC',
+          receivingSiteName: targetSiteObj?.name || existingTarget?.site_name || existingTarget?.site_code || 'Branch',
+          referenceNumber: `EDIT-${(nextSerialClean || cleanSerial).slice(-6)}`,
+          intakeMethod: 'Manual Edit',
+          scannedBy: actorName,
+          notes: `Edited by ${actorName}: ${fieldDiffs.join(' | ')}`,
+          recordSource: 'manual_edit'
+        });
+        appendScanInAuditRecords([editAuditRec], { userName: actorName }).catch(() => {});
+      } catch (e) {}
     }
 
     if (broadcastCloudEvent) {
       broadcastCloudEvent('STOCK_UPDATED', {
-        serialNumber: cleanSerial,
+        serialNumber: nextSerialClean || cleanSerial,
         updates,
         table: 'inventory_units'
       });
     }
 
-    showToast(`Updated part details for serial #${cleanSerial}`, 'success');
+    showToast(`Updated part details for serial #${nextSerialClean || cleanSerial} (recorded in Audit Trail)`, 'success');
     return { success: true, unit: updatedUnit, diffs: fieldDiffs };
   };
 
@@ -2863,6 +2923,16 @@ export function useInventory({
         if (s && s !== 'N/A') protectedCtsSerials.add(s);
       });
     }
+
+    const nowIsoBatch = new Date().toISOString();
+    const manualStockReconciliation = options?.isFixablySync
+      ? reconcileManualStockAgainstInventoryValue({
+          existingUnits: inventoryUnits,
+          incomingFixablyItems: itemsList,
+          sites,
+          nowIso: nowIsoBatch
+        })
+      : null;
 
     for (let idx = 0; idx < itemsList.length; idx++) {
       const item = itemsList[idx];
@@ -3075,7 +3145,17 @@ export function useInventory({
         recorded_by_id: hasExistingManualAttribution ? (existingUnit.recorded_by_id || existingUnit.used_by_id || existingUnit.received_by_id || null) : (existingUnit?.recorded_by_id || null),
         recorded_by_name: hasExistingManualAttribution ? (existingUnit.recorded_by_name || existingUnit.used_by_name || existingUnit.received_by || null) : (existingUnit?.recorded_by_name || null),
         recorded_by_role: existingUnit?.recorded_by_role || null,
-        is_manual_pmg_record: Boolean(existingUnit?.is_manual_pmg_record),
+        recorded_at: existingUnit?.recorded_at || null,
+        is_manual_pmg_record: Boolean(existingUnit?.is_manual_pmg_record || hasExistingManualAttribution),
+        manual_entry_type: existingUnit?.manual_entry_type || (hasExistingManualAttribution ? 'stock_in' : null),
+        inv_value_verification_status: options?.isFixablySync
+          ? (manualStockReconciliation?.verificationBySerial?.get(validatedSerial)?.status ||
+              (hasExistingManualAttribution ? VERIFICATION_STATUS.VERIFIED_MATCH : VERIFICATION_STATUS.IMPORT_ONLY))
+          : (existingUnit?.inv_value_verification_status || (!isItemDc ? VERIFICATION_STATUS.PENDING : null)),
+        inv_value_verification_diff: options?.isFixablySync
+          ? (manualStockReconciliation?.verificationBySerial?.get(validatedSerial)?.diff || null)
+          : (existingUnit?.inv_value_verification_diff || null),
+        inv_value_verified_at: options?.isFixablySync ? nowIso : (existingUnit?.inv_value_verified_at || null),
         work_order_number: preserveManualUsedState ? (existingUnit.work_order_number || null) : (item.workOrderNumber || item.work_order_number || null),
         repair_type: preserveManualUsedState ? (existingUnit.repair_type || null) : (item.repair_type || null),
         usage_notes: preserveManualUsedState ? (existingUnit.usage_notes || null) : (item.usage_notes || (item.lifecycle_status === 'used' ? item.remarks : null)),
@@ -3548,12 +3628,52 @@ export function useInventory({
       return { success: false, error: 'Invalid or missing serial number' };
     }
 
-    // Authority Rule: Only the user who originally received/saved the unit has permission to delete it
-    if (existing && !canUserDeleteRecord(existing, currentUser)) {
-      const creatorName = existing.received_by_name || existing.received_by || existing.saved_by_name || 'the original user';
-      showToast(`Permission Denied: Only ${creatorName} can delete this stock part.`, 'error');
-      return { success: false, error: `Permission Denied: Only ${creatorName} can delete this part.` };
+    // Authority Rule:
+    // - Superadmins & Admins can delete any unit.
+    // - PMG & Site Supervisors can delete any unit belonging to their own assigned site (strictly blocked from DC or external sites).
+    if (existing) {
+      const uRole = String(currentUser?.role || '').trim().toLowerCase();
+      const isBranchRole = (uRole === 'parts_management' || uRole === 'site_supervisor') && !currentUser?.isSuperAdmin;
+      if (isBranchRole) {
+        const mySiteId = String(currentUser?.siteId || currentUser?.site_id || '').trim().toLowerCase();
+        const mySiteCode = String(currentUser?.siteCode || currentUser?.site_code || '').trim().toUpperCase();
+        const unitSiteId = String(existing.current_site_id || existing.site_id || '').trim().toLowerCase();
+        const unitSiteCode = String(existing.site_code || '').trim().toUpperCase();
+        const isDcUnit = unitSiteId === 'site-dc' || unitSiteCode === 'DC-MDC' || unitSiteCode === 'DC';
+        const isOwnSite = !isDcUnit && ((mySiteId && unitSiteId === mySiteId) || (mySiteCode && unitSiteCode === mySiteCode));
+        if (!isOwnSite) {
+          showToast('Permission Denied: You can only delete stock records belonging to your own assigned site.', 'error');
+          return { success: false, error: 'Permission Denied: External or DC site stock cannot be deleted.' };
+        }
+      } else if (!canUserDeleteRecord(existing, currentUser)) {
+        const creatorName = existing.received_by_name || existing.received_by || existing.saved_by_name || 'the original user';
+        showToast(`Permission Denied: Only ${creatorName} can delete this stock part.`, 'error');
+        return { success: false, error: `Permission Denied: Only ${creatorName} can delete this part.` };
+      }
     }
+
+    // Permanently record deletion inside the immutable Scan-In Permanent Audit Trail
+    try {
+      const delActor = currentUser?.fullName || currentUser?.email || 'User';
+      const delSiteObj = (sites || []).find(
+        (s) => s.id === existing?.current_site_id || s.code === existing?.site_code
+      );
+      const delAuditRec = buildScanInAuditRecord(
+        existing || { serial_number: cleanSerial, part_number: 'UNKNOWN', description: 'Removed Inventory Unit' },
+        {
+          classification: 'Stock Record Deleted',
+          originSite: delSiteObj?.code || existing?.site_code || 'Branch',
+          receivingSiteCode: delSiteObj?.code || existing?.site_code || 'DC-MDC',
+          receivingSiteName: delSiteObj?.name || existing?.site_name || existing?.site_code || 'Branch',
+          referenceNumber: `DEL-${cleanSerial.slice(-6)}`,
+          intakeMethod: 'Manual Delete',
+          scannedBy: delActor,
+          notes: `Deleted by ${delActor}: ${reason || 'Removed from site stock'}`,
+          recordSource: 'manual_delete'
+        }
+      );
+      appendScanInAuditRecords([delAuditRec], { userName: delActor }).catch(() => {});
+    } catch (e) {}
 
     let updatedDeleted = [];
     try {

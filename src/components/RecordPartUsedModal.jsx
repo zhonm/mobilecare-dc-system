@@ -1,10 +1,12 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Wrench,
   X,
   Search,
   Check,
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  ChevronDown
 } from 'lucide-react';
 
 export default function RecordPartUsedModal({
@@ -50,6 +52,137 @@ export default function RecordPartUsedModal({
   handleToggleMarkUsedSerial,
   getCleanDisplaySerial
 }) {
+  const [partSearchQuery, setPartSearchQuery] = useState('');
+  const [isPartDropdownOpen, setIsPartDropdownOpen] = useState(false);
+  const [highlightedPartIdx, setHighlightedPartIdx] = useState(0);
+  const partComboRef = useRef(null);
+
+  // Build unified searchable catalog of branch-stock parts (prioritized) + master catalog parts
+  const allPartOptions = useMemo(() => {
+    const seen = new Set();
+    const options = [];
+    const safeStockRows = Array.isArray(stockRows) ? stockRows : [];
+    const safeParts = Array.isArray(parts) ? parts : [];
+
+    for (const r of safeStockRows) {
+      if (!(r?.inStock > 0)) continue;
+      const pn = String(r.partNumber || '').trim();
+      const pnKey = pn.toUpperCase();
+      if (!pnKey || seen.has(pnKey)) continue;
+      seen.add(pnKey);
+      const matchedCatalog = safeParts.find(p => String(p?.part_number || '').trim().toUpperCase() === pnKey);
+      const model = String(r.model || r.iphone_model || matchedCatalog?.iphone_model || matchedCatalog?.model || '').trim();
+      const description = String(r.description || matchedCatalog?.description || '').trim();
+      options.push({
+        partNumber: pn,
+        description,
+        model,
+        inStock: Number(r.inStock) || 0,
+        stockingPrice: r.stocking_price || matchedCatalog?.stocking_price || null,
+        searchHaystack: `${pn} ${model} ${description}`.toLowerCase()
+      });
+    }
+
+    for (const p of safeParts) {
+      const pn = String(p?.part_number || '').trim();
+      const pnKey = pn.toUpperCase();
+      if (!pnKey || seen.has(pnKey)) continue;
+      seen.add(pnKey);
+      const model = String(p.iphone_model || p.model || p.device_model || '').trim();
+      const description = String(p.description || '').trim();
+      options.push({
+        partNumber: pn,
+        description,
+        model,
+        inStock: 0,
+        stockingPrice: p.stocking_price || null,
+        searchHaystack: `${pn} ${model} ${description}`.toLowerCase()
+      });
+    }
+
+    return options;
+  }, [stockRows, parts]);
+
+  const selectedPartOption = useMemo(() => {
+    const target = String(markUsedPartPn || '').trim().toUpperCase();
+    if (!target) return null;
+    return allPartOptions.find(opt => opt.partNumber.toUpperCase() === target) || {
+      partNumber: markUsedPartPn,
+      description: markUsedPartDesc || '',
+      model: '',
+      inStock: 0,
+      stockingPrice: null
+    };
+  }, [markUsedPartPn, markUsedPartDesc, allPartOptions]);
+
+  const filteredPartOptions = useMemo(() => {
+    const raw = partSearchQuery.trim().toLowerCase();
+    if (!raw) return allPartOptions;
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    return allPartOptions.filter(opt => tokens.every(tok => opt.searchHaystack.includes(tok)));
+  }, [allPartOptions, partSearchQuery]);
+
+  // Reset search input when modal opens/closes or when part is externally cleared/auto-detected
+  useEffect(() => {
+    if (!isOpen) {
+      setPartSearchQuery('');
+      setIsPartDropdownOpen(false);
+      setHighlightedPartIdx(0);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isPartDropdownOpen) {
+      if (selectedPartOption) {
+        const label = [
+          selectedPartOption.partNumber,
+          selectedPartOption.model ? `(${selectedPartOption.model})` : null,
+          selectedPartOption.description ? `— ${selectedPartOption.description}` : null
+        ].filter(Boolean).join(' ');
+        setPartSearchQuery(label);
+      } else {
+        setPartSearchQuery('');
+      }
+    }
+  }, [selectedPartOption, isPartDropdownOpen]);
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    if (!isPartDropdownOpen) return;
+    const handleClickOutside = (event) => {
+      if (partComboRef.current && !partComboRef.current.contains(event.target)) {
+        setIsPartDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isPartDropdownOpen]);
+
+  const handleSelectPartOption = (opt) => {
+    if (!opt) return;
+    const nextPn = opt.partNumber;
+    setMarkUsedPartPn(nextPn);
+    const matchedPart = (parts || []).find(p => p.part_number?.toUpperCase() === nextPn.toUpperCase());
+    setMarkUsedPartDesc(opt.description || matchedPart?.description || '');
+    if (!markUsedPartValue && (opt.stockingPrice || matchedPart?.stocking_price)) {
+      setMarkUsedPartValue(String(opt.stockingPrice || matchedPart.stocking_price));
+    }
+    setMarkUsedSerials([]);
+    setSerialSearchFilter('');
+    setIsPartDropdownOpen(false);
+    setHighlightedPartIdx(0);
+  };
+
+  const handleClearSelectedPart = () => {
+    setMarkUsedPartPn('');
+    setMarkUsedPartDesc('');
+    setMarkUsedSerials([]);
+    setSerialSearchFilter('');
+    setPartSearchQuery('');
+    setIsPartDropdownOpen(true);
+    setHighlightedPartIdx(0);
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -64,9 +197,6 @@ export default function RecordPartUsedModal({
         justifyContent: 'center',
         zIndex: 9999,
         padding: '16px'
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) onClose();
       }}
     >
       <div
@@ -111,56 +241,216 @@ export default function RecordPartUsedModal({
         </div>
 
         <form onSubmit={onSubmit}>
-          {/* Part Number Selection (Auto-resolved from serial lookup — even for already-used parts!) */}
-          <div className="form-group" style={{ marginBottom: '12px' }}>
+          {/* Searchable Part Number & Model Selection (Auto-resolved from serial lookup — even for already-used parts!) */}
+          <div className="form-group" style={{ marginBottom: '12px' }} ref={partComboRef}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-              <label className="form-label" style={{ margin: 0 }}>Apple Part Number *</label>
+              <label className="form-label" style={{ margin: 0 }}>Apple Part Number / Model *</label>
               {detectedSerialMeta?.partNumber && (
                 <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#0369a1', background: '#e0f2fe', padding: '2px 8px', borderRadius: '999px' }}>
                   Auto-Detected from Serial: {detectedSerialMeta.partNumber}
                 </span>
               )}
             </div>
-            <select
-              className="form-input"
-              value={markUsedPartPn}
-              onChange={(e) => {
-                const nextPn = e.target.value;
-                setMarkUsedPartPn(nextPn);
-                const matchedPart = parts.find(p => p.part_number?.toUpperCase() === nextPn.toUpperCase());
-                if (matchedPart) {
-                  setMarkUsedPartDesc(matchedPart.description || '');
-                  if (!markUsedPartValue && matchedPart.stocking_price) {
-                    setMarkUsedPartValue(String(matchedPart.stocking_price));
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={15}
+                color="#64748b"
+                style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', zIndex: 1 }}
+              />
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Search part number, model, or description (e.g. 661-44799, iPhone 16 Pro)..."
+                value={partSearchQuery}
+                onFocus={() => {
+                  setIsPartDropdownOpen(true);
+                  setHighlightedPartIdx(0);
+                  // If showing formatted selected label, clear to let user type immediately while keeping current selection until changed
+                  if (selectedPartOption && partSearchQuery.startsWith(selectedPartOption.partNumber)) {
+                    setPartSearchQuery('');
                   }
-                }
-                setMarkUsedSerials([]);
-                setSerialSearchFilter('');
-              }}
-              required
-            >
-              <option value="">-- Select Part in Branch Stock (or Paste Serial Below to Auto-Detect) --</option>
-              {markUsedPartPn &&
-                !stockRows.some(r => r.partNumber === markUsedPartPn && r.inStock > 0) &&
-                !parts.some(p => p.part_number === markUsedPartPn) && (
-                  <option value={markUsedPartPn}>
-                    {markUsedPartPn}{markUsedPartDesc ? ` — ${markUsedPartDesc}` : ' (Auto-Detected from Serial)'}
-                  </option>
+                }}
+                onChange={(e) => {
+                  setPartSearchQuery(e.target.value);
+                  setIsPartDropdownOpen(true);
+                  setHighlightedPartIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  const visibleList = filteredPartOptions.slice(0, 60);
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setIsPartDropdownOpen(true);
+                    setHighlightedPartIdx(prev => (visibleList.length > 0 ? Math.min(prev + 1, visibleList.length - 1) : 0));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlightedPartIdx(prev => Math.max(prev - 1, 0));
+                  } else if (e.key === 'Enter' && isPartDropdownOpen && visibleList.length > 0) {
+                    e.preventDefault();
+                    handleSelectPartOption(visibleList[highlightedPartIdx] || visibleList[0]);
+                  } else if (e.key === 'Escape') {
+                    setIsPartDropdownOpen(false);
+                  }
+                }}
+                style={{
+                  paddingLeft: '34px',
+                  paddingRight: (markUsedPartPn || partSearchQuery) ? '56px' : '32px',
+                  fontSize: '12.5px',
+                  borderColor: isPartDropdownOpen ? '#2563eb' : (markUsedPartPn ? '#059669' : undefined)
+                }}
+                autoComplete="off"
+              />
+              {/* Hidden required input to preserve native form validation */}
+              <input
+                type="text"
+                value={markUsedPartPn || ''}
+                onChange={() => {}}
+                required
+                tabIndex={-1}
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  height: 0,
+                  width: 0,
+                  bottom: 0,
+                  left: '50%'
+                }}
+              />
+              <div style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                {(markUsedPartPn || partSearchQuery) && (
+                  <button
+                    type="button"
+                    onClick={handleClearSelectedPart}
+                    title="Clear part selection"
+                    style={{
+                      border: 'none',
+                      background: '#f1f5f9',
+                      borderRadius: '50%',
+                      width: '20px',
+                      height: '20px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      color: '#64748b',
+                      padding: 0
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
                 )}
-              {stockRows.filter(r => r.inStock > 0).map(r => (
-                <option key={r.partNumber} value={r.partNumber}>
-                  {r.partNumber} — {r.description} ({r.inStock} in stock)
-                </option>
-              ))}
-              {parts.filter(p => !stockRows.some(r => r.partNumber === p.part_number && r.inStock > 0)).map(p => (
-                <option key={p.id || p.part_number} value={p.part_number}>
-                  {p.part_number} — {p.description}
-                </option>
-              ))}
-            </select>
-            {markUsedPartDesc && (
-              <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '4px' }}>
-                Part Description: <strong>{markUsedPartDesc}</strong>
+                <button
+                  type="button"
+                  onClick={() => setIsPartDropdownOpen(prev => !prev)}
+                  title="Toggle parts list"
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    color: '#64748b',
+                    padding: '2px'
+                  }}
+                >
+                  <ChevronDown size={15} style={{ transform: isPartDropdownOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }} />
+                </button>
+              </div>
+
+              {isPartDropdownOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    left: 0,
+                    right: 0,
+                    background: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '10px',
+                    boxShadow: '0 14px 32px rgba(15, 23, 42, 0.16)',
+                    maxHeight: '260px',
+                    overflowY: 'auto',
+                    zIndex: 50,
+                    padding: '4px'
+                  }}
+                >
+                  {filteredPartOptions.length === 0 ? (
+                    <div style={{ padding: '14px 12px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
+                      No parts matching <strong>&ldquo;{partSearchQuery}&rdquo;</strong>
+                    </div>
+                  ) : (
+                    <>
+                      {filteredPartOptions.slice(0, 60).map((opt, idx) => {
+                        const isSelected = String(markUsedPartPn || '').toUpperCase() === opt.partNumber.toUpperCase();
+                        const isHighlighted = idx === highlightedPartIdx;
+                        return (
+                          <div
+                            key={opt.partNumber}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectPartOption(opt);
+                            }}
+                            onMouseEnter={() => setHighlightedPartIdx(idx)}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: '7px',
+                              cursor: 'pointer',
+                              background: isSelected ? '#ecfdf5' : isHighlighted ? '#f1f5f9' : 'transparent',
+                              border: isSelected ? '1px solid #a7f3d0' : '1px solid transparent',
+                              marginBottom: '2px'
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '12.5px', color: '#0f172a' }}>
+                                  {opt.partNumber}
+                                </span>
+                                {opt.model && (
+                                  <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#0369a1', background: '#e0f2fe', padding: '1px 6px', borderRadius: '4px' }}>
+                                    {opt.model}
+                                  </span>
+                                )}
+                              </div>
+                              {opt.inStock > 0 ? (
+                                <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#047857', background: '#d1fae5', padding: '1px 7px', borderRadius: '999px' }}>
+                                  {opt.inStock} in stock
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: '10px', fontWeight: 600, color: '#94a3b8' }}>
+                                  Catalog
+                                </span>
+                              )}
+                            </div>
+                            {opt.description && (
+                              <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {opt.description}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {filteredPartOptions.length > 60 && (
+                        <div style={{ padding: '6px 10px', textAlign: 'center', fontSize: '11px', color: '#64748b', borderTop: '1px solid #f1f5f9' }}>
+                          Showing top 60 of {filteredPartOptions.length} matching parts — keep typing to narrow results
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            {(selectedPartOption?.model || markUsedPartDesc) && (
+              <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                {selectedPartOption?.model && (
+                  <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#0369a1', background: '#e0f2fe', padding: '1px 6px', borderRadius: '4px' }}>
+                    {selectedPartOption.model}
+                  </span>
+                )}
+                {markUsedPartDesc && (
+                  <span>Part Description: <strong>{markUsedPartDesc}</strong></span>
+                )}
               </div>
             )}
           </div>
@@ -600,16 +890,17 @@ export default function RecordPartUsedModal({
             </div>
           </div>
 
-          {/* Work Order / Repair Reference & Repair Type */}
+          {/* Order Number & Repair Type */}
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', marginBottom: '12px' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label">Repair Work Order / GSX Reference #</label>
+              <label className="form-label">Order Number *</label>
               <input
                 type="text"
                 className="form-input"
-                placeholder="e.g. WO-2026-8812 or GSX-994812"
+                placeholder="Enter Order Number (e.g. G727279145 or WO-2026-8812)"
                 value={markUsedWorkOrder}
                 onChange={(e) => setMarkUsedWorkOrder(e.target.value)}
+                required
               />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>

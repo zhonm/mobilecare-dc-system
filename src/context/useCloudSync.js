@@ -90,6 +90,7 @@ export function useCloudSync({
   setSites,
   parts,
   setParts,
+  setSiteToSiteTransfers,
   _supervisorSettings,
   setSupervisorSettings,
   _forecastingModel,
@@ -1147,7 +1148,8 @@ export function useCloudSync({
               'cleared_sites_registry',
               'deleted_unit_serials_registry',
               'master_fixably_inventory_snapshot',
-              'master_cts_stock_registry'
+              'master_cts_stock_registry',
+              'master_site_to_site_transfers_registry'
             ];
             const PMG_HEAVY_IDS = [
               'master_branch_inventory_registry',
@@ -1288,7 +1290,8 @@ export function useCloudSync({
             'master_dashboard_kgb_intelligence',
             'cleared_sites_registry',
             'master_fixably_inventory_snapshot',
-            'master_cts_stock_registry'
+            'master_cts_stock_registry',
+            'master_site_to_site_transfers_registry'
           ];
           const HEAVY_DOC_IDS = [
             LIVE_MASTER_RECORD_ID,
@@ -3174,6 +3177,17 @@ export function useCloudSync({
           startTransition(() => setShipments([]));
           try { localStorage.setItem('mdc_shipments', JSON.stringify([])); } catch (e) {}
           dbStorage.setItem('mdc_shipments', [], { skipLocalStorage: true });
+        }
+      }
+
+      // 5.25. Process Direct Site-to-Site Part Transfers Registry
+      if (shouldFetch('saved_records') && dbSavedRecords && dbSavedRecords.length > 0 && setSiteToSiteTransfers) {
+        const cloudS2sDoc = dbSavedRecords.find(r => r.id === 'master_site_to_site_transfers_registry');
+        if (cloudS2sDoc?.snapshot_data?.transfers && Array.isArray(cloudS2sDoc.snapshot_data.transfers)) {
+          const cloudTransfers = cloudS2sDoc.snapshot_data.transfers;
+          setSiteToSiteTransfers(cloudTransfers);
+          try { localStorage.setItem('mdc_site_to_site_transfers', JSON.stringify(cloudTransfers)); } catch (e) {}
+          dbStorage.setItem('mdc_site_to_site_transfers', cloudTransfers);
         }
       }
 

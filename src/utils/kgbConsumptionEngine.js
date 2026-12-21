@@ -16,6 +16,7 @@ import { normalizeSite, normalizeDate } from './siteTransfersReconciler.js';
 import { extractTextContent, parseDelimitedLine } from './fixablyInventoryEngine.js';
 import { saveInventoryToLocalStorage, isProtectedCtsUnit } from './appContextHelpers.js';
 import { scanKgbMasterlistData } from './rawMasterlistScanner.js';
+import { VERIFICATION_STATUS, reconcileManualUsageAgainstKgbUsed } from './manualReconciliationEngine.js';
 import dbStorage from './dbStorage.js';
 
 export const KGB_UPLOAD_HISTORY_DOC_ID = 'master_kgb_upload_history_registry';
@@ -354,16 +355,74 @@ export function matchAndReconcileKgbConsumption({
     const cleanWorkOrder = kgbItem.orderId || kgbItem.gsxRepairNumber || 'N/A';
     const cleanNotes = `Consumed in GSX ${kgbItem.repairStrategy || 'CIN'} repair | Closed: ${dateUsedString} | Order #${kgbItem.orderId || 'N/A'}${kgbItem.productKbb ? ` | KBB: ${kgbItem.productKbb}` : ''}`;
 
-    // Pre-existing check: already consumed in system
+    // Pre-existing check: already consumed in system — still run manual-entry verification against KGB Used!
     if (existingUsedSerialsSet.has(serial)) {
+      const prevRec = existingRepairRecordsBySerial.get(serial);
+      const prevUnit = updatedUnitsMap.get(serial);
+      const verifyRes = reconcileManualUsageAgainstKgbUsed({
+        existingUnit: prevUnit,
+        existingUsageRecord: prevRec,
+        kgbItem,
+        resolvedSiteCode: siteInfo.siteCode,
+        sites,
+        nowIso
+      });
+
+      if (verifyRes.isManual) {
+        // Update existing manual usage record with KGB verification outcome while preserving manual recorder's name
+        const verifiedEntry = {
+          ...(prevRec || {}),
+          id: prevRec?.id || `usage-verified-${serial}`,
+          site_id: prevRec?.site_id || siteInfo.siteId,
+          site_code: prevRec?.site_code || siteInfo.siteCode,
+          site_name: prevRec?.site_name || siteInfo.siteName,
+          part_number: prevRec?.part_number || effectivePartPn,
+          description: prevRec?.description || effectivePartDesc,
+          serial_number: serial,
+          quantity: prevRec?.quantity || 1,
+          work_order_number: prevRec?.work_order_number || cleanWorkOrder,
+          repair_number: prevRec?.repair_number || kgbItem.gsxRepairNumber || null,
+          product_kgb: serial,
+          product_kbb: prevRec?.product_kbb || kgbItem.productKbb || null,
+          used_by: verifyRes.recorderName,
+          used_by_name: verifyRes.recorderName,
+          recorded_by_name: verifyRes.recorderName,
+          is_manual_pmg_record: true,
+          source: 'manual_pmg_record',
+          kgb_verification_status: verifyRes.kgb_verification_status,
+          kgb_verification_diff: verifyRes.kgb_verification_diff,
+          kgb_verified_at: verifyRes.kgb_verified_at,
+          used_at: prevRec?.used_at || effectiveUsedDate,
+          date_used: prevRec?.date_used || dateUsedString,
+          updated_at: nowIso
+        };
+        newUsageEntries.push(verifiedEntry);
+
+        if (prevUnit) {
+          updatedUnitsMap.set(serial, {
+            ...prevUnit,
+            repair_number: prevUnit.repair_number || kgbItem.gsxRepairNumber || null,
+            product_kbb: prevUnit.product_kbb || kgbItem.productKbb || null,
+            recorded_by_name: verifyRes.recorderName,
+            is_manual_pmg_record: true,
+            kgb_verification_status: verifyRes.kgb_verification_status,
+            kgb_verification_diff: verifyRes.kgb_verification_diff,
+            kgb_verified_at: verifyRes.kgb_verified_at,
+            updated_at: nowIso
+          });
+        }
+      }
+
       duplicatesSkipped.push({
         serialNumber: serial,
-        reason: 'Already recorded as used in Parts Consumption Log',
-        orderId: kgbItem.orderId
+        reason: verifyRes.isManual
+          ? `Verified manual record by ${verifyRes.recorderName} (${verifyRes.kgb_verification_status})`
+          : 'Already recorded as used in Parts Consumption Log',
+        orderId: kgbItem.orderId,
+        verificationStatus: verifyRes.kgb_verification_status
       });
       // Ensure updatedUnitsMap still retains the consumed unit if it came from repairUsageRecords
       if (!updatedUnitsMap.has(serial)) {
-        const prevRec = existingRepairRecordsBySerial.get(serial);
         updatedUnitsMap.set(serial, {
           id: prevRec?.id || `unit-kgb-${serial}`,
           serial_number: serial,
@@ -382,7 +441,12 @@ export function matchAndReconcileKgbConsumption({
           product_kgb: serial,
           product_kbb: prevRec?.product_kbb || kgbItem.productKbb || null,
           used_by_id: prevRec?.used_by_id || uploaderId,
-          used_by_name: prevRec?.used_by || `GSX KGB Import (${uploaderName})`,
+          used_by_name: verifyRes.recorderName || prevRec?.used_by || `GSX KGB Import (${uploaderName})`,
+          recorded_by_name: verifyRes.recorderName || null,
+          is_manual_pmg_record: Boolean(verifyRes.isManual),
+          kgb_verification_status: verifyRes.kgb_verification_status,
+          kgb_verification_diff: verifyRes.kgb_verification_diff,
+          kgb_verified_at: verifyRes.kgb_verified_at,
           usage_notes: prevRec?.usage_notes || cleanNotes,
           notes: prevRec?.usage_notes || cleanNotes,
           created_at: nowIso,
@@ -423,6 +487,15 @@ export function matchAndReconcileKgbConsumption({
       ? (existingUnit.recorded_by_id || existingUnit.used_by_id || null)
       : null;
 
+    const usageVerifyRes = reconcileManualUsageAgainstKgbUsed({
+      existingUnit,
+      existingUsageRecord: existingRepairRecordsBySerial.get(serial) || null,
+      kgbItem,
+      resolvedSiteCode: siteInfo.siteCode,
+      sites,
+      nowIso
+    });
+
     // Usage entry for repairUsageRecords & master_used_parts_registry (preserves original PMG recorder if manually recorded)
     const usageEntry = {
       id: `usage-kgb-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
@@ -448,6 +521,9 @@ export function matchAndReconcileKgbConsumption({
       recorded_by_name: existingManualRecorderName || null,
       recorded_by_id: existingManualRecorderId || null,
       is_manual_pmg_record: Boolean(existingManualRecorderName),
+      kgb_verification_status: usageVerifyRes.kgb_verification_status,
+      kgb_verification_diff: usageVerifyRes.kgb_verification_diff,
+      kgb_verified_at: usageVerifyRes.kgb_verified_at,
       used_at: effectiveUsedDate,
       date_used: dateUsedString,
       month_name: new Date(effectiveUsedDate).toLocaleString('default', { month: 'long', year: 'numeric' }),
@@ -485,6 +561,9 @@ export function matchAndReconcileKgbConsumption({
         recorded_by_id: existingManualRecorderId || existingUnit.recorded_by_id || null,
         recorded_by_name: existingManualRecorderName || existingUnit.recorded_by_name || null,
         is_manual_pmg_record: Boolean(existingManualRecorderName || existingUnit.is_manual_pmg_record),
+        kgb_verification_status: usageVerifyRes.kgb_verification_status,
+        kgb_verification_diff: usageVerifyRes.kgb_verification_diff,
+        kgb_verified_at: usageVerifyRes.kgb_verified_at,
         usage_notes: cleanNotes,
         notes: encodedNotes,
         updated_at: nowIso
@@ -518,6 +597,9 @@ export function matchAndReconcileKgbConsumption({
         work_order_number: cleanWorkOrder,
         repair_number: kgbItem.gsxRepairNumber || null,
         kgb_kbb_number: kgbItem.productKbb ? `KGB: ${serial} | KBB: ${kgbItem.productKbb}` : serial,
+        kgb_verification_status: VERIFICATION_STATUS.UNRECORDED_BY_BRANCH,
+        kgb_verification_diff: 'Consumed in GSX KGB Used report without a prior manual branch log',
+        kgb_verified_at: nowIso,
         product_kgb: serial,
         product_kbb: kgbItem.productKbb || null,
         used_by_id: uploaderId,

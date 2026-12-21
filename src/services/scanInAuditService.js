@@ -619,3 +619,34 @@ export async function exportScanInAuditToExcel(options = {}) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return fileName;
 }
+
+/**
+ * Strictly checks whether a Scan-In Permanent Audit record belongs to the given branch site.
+ * Always excludes Central DC (DC-MDC / DC) records for retail branch users.
+ */
+export function doesAuditRecordBelongToSite(record, siteObj) {
+  if (!record || !siteObj) return false;
+  const recCode = String(record.receiving_site_code || '').trim().toUpperCase();
+  const recName = String(record.receiving_site_name || '').trim().toUpperCase();
+
+  if (
+    recCode === 'DC-MDC' ||
+    recCode === 'DC' ||
+    recCode === 'SITE-DC' ||
+    recName.includes('DISTRIBUTION CENTER')
+  ) {
+    return false;
+  }
+
+  const targetCode = String(siteObj.code || '').trim().toUpperCase();
+  const targetShort = targetCode.replace(/^(ASP|APP)\s+/, '').trim();
+  const targetName = String(siteObj.name || '').trim().toUpperCase();
+  const recShort = recCode.replace(/^(ASP|APP)\s+/, '').trim();
+
+  if (targetCode && recCode === targetCode) return true;
+  if (targetShort && recShort && targetShort === recShort) return true;
+  if (targetName && recName && (recName === targetName || recName.includes(targetName) || targetName.includes(recName))) {
+    return true;
+  }
+  return false;
+}

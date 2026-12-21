@@ -18,6 +18,7 @@ import { searchSerialsWithFullDetails } from '../utils/serialTracker';
 import { formatSiteOwner, normalizeSiteCode, resolvePartOwnershipDetails } from '../services/transferHistoryService';
 import dbStorage from '../utils/dbStorage';
 import { executeKgbConsumptionSync } from '../utils/kgbConsumptionEngine';
+import { getVerificationBadgeMeta, VERIFICATION_STATUS, isGenericSystemActor } from '../utils/manualReconciliationEngine';
 import { summarizeSerialAnomalies } from '../utils/serialAnomalyDetector';
 import {
   Inbox,
@@ -1822,6 +1823,11 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
     if (serialsToProcess.length === 0) {
       showToast('Please paste, search, or check at least one serial number to consume.', 'error');
+      return;
+    }
+
+    if (!String(markUsedWorkOrder || '').trim()) {
+      showToast('Order Number is required before confirming part usage.', 'error');
       return;
     }
 
@@ -8458,8 +8464,36 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                           <td style={{ width: '150px', padding: '12px 10px', fontSize: '12px', color: '#475569', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
                             {u.used_at ? formatTo12HourDateTime(u.used_at) : 'Recent'}
                           </td>
-                          <td style={{ width: '140px', padding: '12px 10px', fontSize: '12px', color: '#0f172a', fontWeight: 600, verticalAlign: 'middle' }}>
-                            {u.used_by_name || u.used_by || 'Branch Specialist'}
+                          <td style={{ width: '175px', padding: '12px 10px', fontSize: '12px', color: '#0f172a', fontWeight: 600, verticalAlign: 'middle' }}>
+                            <div>{u.recorded_by_name || u.used_by_name || u.used_by || 'Branch Specialist'}</div>
+                            {(() => {
+                              const recName = u.recorded_by_name || u.used_by_name || u.used_by || '';
+                              const isManual = Boolean(u.is_manual_pmg_record || u.source === 'manual_pmg_record') && !isGenericSystemActor(recName);
+                              const vStatus = isManual
+                                ? (u.kgb_verification_status || VERIFICATION_STATUS.PENDING)
+                                : (u.kgb_verification_status || VERIFICATION_STATUS.UNRECORDED_BY_BRANCH);
+                              const badge = getVerificationBadgeMeta(vStatus, isManual ? recName : '');
+                              return (
+                                <div style={{ marginTop: '3px' }}>
+                                  <span
+                                    title={u.kgb_verification_diff || badge.label}
+                                    style={{
+                                      display: 'inline-block',
+                                      fontSize: '9.5px',
+                                      fontWeight: 700,
+                                      padding: '1px 6px',
+                                      borderRadius: '999px',
+                                      background: badge.bg,
+                                      color: badge.color,
+                                      border: `1px solid ${badge.border}`,
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    {isManual ? badge.shortLabel : 'KGB Import Only'}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td style={{ minWidth: '280px', padding: '12px 14px', verticalAlign: 'middle' }}>
                             {renderUsageNotesContent(u)}

@@ -18,7 +18,8 @@ import {
   PackageCheck,
   RefreshCw,
   Users,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Route
 } from 'lucide-react';
 
 export default function PmgSidebar() {
@@ -31,6 +32,7 @@ export default function PmgSidebar() {
     signOut,
     sites = [],
     shipments = [],
+    siteToSiteTransfers = [],
     usersList = [],
     partsRequests = [],
     getStockOnHandForSite,
@@ -111,6 +113,18 @@ export default function PmgSidebar() {
     return (inventoryUnits || []).filter(isCtsUnit).length;
   }, [inventoryUnits]);
 
+  const incomingS2sCount = useMemo(() => {
+    const myId = String(userSite?.id || '').trim().toLowerCase();
+    const myCode = String(userSite?.code || '').trim().toUpperCase();
+    return (siteToSiteTransfers || []).filter((t) => {
+      const st = String(t?.status || '').toLowerCase();
+      if (st === 'received_confirmed' || st === 'cancelled') return false;
+      const dId = String(t?.destination_site_id || '').trim().toLowerCase();
+      const dCode = String(t?.destination_site_code || '').trim().toUpperCase();
+      return (myId && dId === myId) || (myCode && dCode === myCode);
+    }).length;
+  }, [siteToSiteTransfers, userSite]);
+
   // PMG Navigation Items with rich subtitles and enlarged layout
   const pmgNavItems = [
     {
@@ -167,6 +181,19 @@ export default function PmgSidebar() {
         if (setPmgSubTab) setPmgSubTab('usage_history');
       },
       isActive: activeTab === 'request-parts' && pmgSubTab === 'usage_history'
+    },
+    {
+      id: 'site-to-site-transfers',
+      label: 'Site-to-Site Transfers',
+      description: 'Direct branch transfers & STS#',
+      section: 'Branch Operations',
+      icon: Route,
+      badge: incomingS2sCount,
+      badgeColor: '#4338ca',
+      onClick: () => {
+        setActiveTab('site-to-site-transfers');
+      },
+      isActive: activeTab === 'site-to-site-transfers'
     },
     {
       id: 'consumables-tools',
