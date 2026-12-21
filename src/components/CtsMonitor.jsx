@@ -68,6 +68,7 @@ function formatStatusLabel(status) {
 export default function CtsMonitor() {
   const {
     inventoryUnits = [],
+    shipments = [],
     sites = [],
     parts = [],
     currentUser,
@@ -101,6 +102,38 @@ export default function CtsMonitor() {
     [currentUser, sites]
   );
 
+  // Cross-reference active outbound manifests (draft / pending_pickup / shipped / in_transit) by serial
+  // so packed or ready-for-pickup CTS units immediately reflect their DC dispatch lock & destination site
+  const activeOutboundBySerial = useMemo(() => {
+    const map = new Map();
+    const activeStatuses = new Set([
+      'draft',
+      'packing',
+      'in_progress',
+      'pending_pickup',
+      'ready_for_pickup',
+      'ready_for_dispatch',
+      'saved',
+      'shipped',
+      'in_transit'
+    ]);
+    (shipments || []).forEach((sh) => {
+      if (!sh || !Array.isArray(sh.items)) return;
+      const st = String(sh.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      if (!activeStatuses.has(st)) return;
+      const shTime = new Date(sh.updated_at || sh.created_at || sh.shipment_date || 0).getTime() || 0;
+      sh.items.forEach((it) => {
+        const s = String(it?.serial_number || it?.serialNumber || it?.serial || '').trim().toUpperCase();
+        if (!s || s === 'N/A' || s === 'NA') return;
+        const prev = map.get(s);
+        if (!prev || shTime >= prev.shTime) {
+          map.set(s, { shipment: sh, status: st, shTime });
+        }
+      });
+    });
+    return map;
+  }, [shipments]);
+
   // Enrich every CTS unit across ALL sites with ownership policy & lifecycle stage
   const allCtsRows = useMemo(() => {
     const seen = new Set();
@@ -116,23 +149,41 @@ export default function CtsMonitor() {
       if (!key || seen.has(key)) continue;
       seen.add(key);
 
-      const policy = getCtsAccessPolicy(u, currentUser, sites);
-      const stage = getCtsLifecycleStage(u, sites);
-      const originCode = getCtsOriginSiteCode(u, sites);
-      const currentSiteRef = u.current_site_id || u.site_id || u.site_code || '';
+      const outboundMatch = !isNonSerialized ? activeOutboundBySerial.get(serialRaw) : null;
+      const effectiveUnit = outboundMatch
+        ? {
+            ...u,
+            status: (outboundMatch.status === 'shipped' || outboundMatch.status === 'in_transit') ? outboundMatch.status : 'packed',
+            current_site_id: outboundMatch.shipment.site_id || u.current_site_id,
+            site_code: outboundMatch.shipment.site_code || u.site_code
+          }
+        : u;
+
+      const policy = getCtsAccessPolicy(effectiveUnit, currentUser, sites);
+      const stage = getCtsLifecycleStage(effectiveUnit, sites);
+      const originCode = getCtsOriginSiteCode(effectiveUnit, sites);
+      const currentSiteRef = effectiveUnit.current_site_id || effectiveUnit.site_id || effectiveUnit.site_code || '';
       const currentSiteObj = currentSiteRef ? resolveSite(currentSiteRef, sites) : null;
-      const statusNorm = String(u.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const statusNorm = String(effectiveUnit.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
       const currentSiteCode =
         statusNorm === 'on_hold'
           ? 'Pending DC'
           : isCentralDcSiteRef(currentSiteRef, sites)
             ? 'DC-MDC'
-            : currentSiteObj?.code || String(u.site_code || originCode || '—').toUpperCase();
+            : currentSiteObj?.code || String(effectiveUnit.site_code || originCode || '—').toUpperCase();
+
+      const outboundStatusLabel = outboundMatch
+        ? (outboundMatch.status === 'pending_pickup' || outboundMatch.status === 'ready_for_pickup' || outboundMatch.status === 'ready_for_dispatch')
+          ? 'Ready for Pickup'
+          : (outboundMatch.status === 'shipped' || outboundMatch.status === 'in_transit')
+            ? 'In Transit'
+            : 'Packed (Draft)'
+        : null;
 
       const usdPrice = resolveItemStockingPrice(u, parts);
 
       list.push({
-        unit: u,
+        unit: effectiveUnit,
         key,
         serial_number: u.serial_number || '—',
         part_number: u.part_number || u.partNumber || '—',
@@ -149,18 +200,19 @@ export default function CtsMonitor() {
         cts_remarks: u.cts_remarks || '',
         box_number: u.box_number || '',
         notes: u.notes || '',
-        status: u.status || 'in_stock',
-        statusLabel: formatStatusLabel(u.status),
+        status: effectiveUnit.status || 'in_stock',
+        statusLabel: outboundStatusLabel || formatStatusLabel(effectiveUnit.status),
+        manifest_ref: outboundMatch?.shipment?.invoice_ref || outboundMatch?.shipment?.shipment_number || '',
         cts_submitted_to_dc_at: u.cts_submitted_to_dc_at || '',
         cts_submitted_by: u.cts_submitted_by || '',
-        updated_at: u.updated_at || u.received_at || u.created_at || '',
+        updated_at: outboundMatch?.shipment?.updated_at || u.updated_at || u.received_at || u.created_at || '',
         stage,
         policy
       });
     }
 
     return list.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-  }, [inventoryUnits, currentUser, sites, parts]);
+  }, [inventoryUnits, activeOutboundBySerial, currentUser, sites, parts]);
 
   const metrics = useMemo(() => {
     let mySiteEditable = 0;
@@ -802,6 +854,11 @@ export default function CtsMonitor() {
                         >
                           {r.statusLabel}
                         </span>
+                        {r.manifest_ref && (
+                          <div style={{ fontSize: '10px', color: '#0369a1', fontWeight: 600, marginTop: '3px', fontFamily: 'monospace' }}>
+                            {r.manifest_ref}
+                          </div>
+                        )}
                         {r.cts_submitted_to_dc_at && (
                           <div style={{ fontSize: '10px', color: '#64748b', marginTop: '3px' }}>
                             Submitted{r.cts_submitted_by ? ` by ${r.cts_submitted_by}` : ''}

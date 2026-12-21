@@ -722,10 +722,10 @@ export function useShipments({
     // Unmark any previous accidental deletion markers in background so this shipment is never hidden
     unmarkDeletedShipmentIds([newShipment.id, newShipment.invoice_ref, newShipment.shipment_number]).catch(() => {});
 
-    // When shipment is received or confirmed, unmark all its unit serials so they are active stock at branch
-    if (newShipment.items && newShipment.items.length > 0) {
+    // When a non-draft shipment is saved (packed/ready/shipped/received), unmark all its unit serials so they are never hidden by stale deletion tombstones
+    if (newShipment.items && newShipment.items.length > 0 && newShipment.status !== 'draft') {
       const serialsToUnmark = newShipment.items.map(it => String(it.serial_number || it.serialNumber || '').trim().toUpperCase()).filter(Boolean);
-      if (serialsToUnmark.length > 0 && (newShipment.status === 'received_confirmed' || newShipment.status === 'delivered')) {
+      if (serialsToUnmark.length > 0) {
         await unmarkDeletedSerials(serialsToUnmark);
       }
     }
@@ -824,9 +824,14 @@ export function useShipments({
           return u;
         });
 
-        // Add any shipment items that were not already in inventoryUnits
-        if (newShipment.status === 'received_confirmed' || newShipment.status === 'delivered') {
+        // Add any shipment items that were not already in inventoryUnits:
+        // - Always for confirmed/delivered shipments
+        // - Always for CTS items in non-draft shipments so every CTS transfer is permanently recorded in DB & CTS Monitor
+        const shouldBackfillAll = newShipment.status === 'received_confirmed' || newShipment.status === 'delivered';
+        if (shouldBackfillAll || !isDraft) {
           newShipment.items.forEach(it => {
+            const isCtsItem = isProtectedCtsUnit(it);
+            if (!shouldBackfillAll && !isCtsItem) return;
             const s = String(it.serial_number || it.serialNumber || '').trim().toUpperCase();
             if (s && !existingMatched.has(s)) {
               const newMovement = ['DC'];
@@ -835,22 +840,40 @@ export function useShipments({
                 id: it.id || `unit-${s}`,
                 part_id: it.part_id || null,
                 part_number: it.part_number || '',
-                description: it.description || '',
+                description: it.cts_part_description || it.description || '',
                 serial_number: s,
-                status: 'in_stock',
+                status: shouldBackfillAll ? 'in_stock' : targetUnitStatus,
                 box_number: it.box_number || 1,
                 current_site_id: newShipment.site_id,
                 site_code: newShipment.site_code || null,
-                shipped_at: newShipment.shipment_date || new Date().toISOString(),
+                site_name: newShipment.site_name || null,
+                shipped_at: isShipped || isConfirmed ? (newShipment.shipment_date || new Date().toISOString()) : null,
                 shipped_by: resolvedPreparedBy,
-                received_at: newShipment.received_at || new Date().toISOString(),
-                received_by: newShipment.received_by_name || (currentUser?.role === 'superadmin' ? 'Branch Staff' : currentUser?.fullName) || 'Branch Staff',
+                received_at: isConfirmed ? (newShipment.received_at || new Date().toISOString()) : null,
+                received_by: isConfirmed ? (newShipment.received_by_name || (currentUser?.role === 'superadmin' ? 'Branch Staff' : currentUser?.fullName) || 'Branch Staff') : null,
                 created_at: newShipment.created_at || new Date().toISOString(),
                 updated_at: new Date().toISOString(),
                 current_owner: destOwner,
                 movement_history: newMovement,
                 transfer_count: newMovement.length > 1 ? newMovement.length - 1 : 0,
-                latest_transfer_date: newShipment.shipment_date || new Date().toISOString()
+                latest_transfer_date: newShipment.shipment_date || new Date().toISOString(),
+                ...(isCtsItem ? {
+                  is_cts: true,
+                  is_fixably_synced: false,
+                  source: 'cts_stock',
+                  intake_assignment: it.intake_assignment || 'CTS - Convert to Stock',
+                  cts_model: it.cts_model || it.iphone_model || '',
+                  cts_origin_site: it.cts_origin_site || '',
+                  cts_stock_type: it.cts_stock_type || 'Seed Stock',
+                  cts_repair_id: it.cts_repair_id || '',
+                  cts_co_number: it.cts_co_number || '',
+                  cts_ar_number: it.cts_ar_number || '',
+                  cts_seal_status: it.cts_seal_status || null,
+                  cts_received_date: it.cts_received_date || '',
+                  cts_part_description: it.cts_part_description || it.description || '',
+                  cts_remarks: it.cts_remarks || newShipment.remarks || '',
+                  notes: 'CTS - Convert to Stock'
+                } : {})
               });
               existingMatched.add(s);
             }
