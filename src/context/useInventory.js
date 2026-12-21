@@ -176,19 +176,48 @@ export function useInventory({
           if (!ex) {
             map.set(s, u);
           } else {
-            const isUsed = u.status === 'used' || ex.status === 'used' || Boolean(u.used_at) || Boolean(ex.used_at);
-            const uTime = u.updated_at ? new Date(u.updated_at).getTime() : 0;
-            const exTime = ex.updated_at ? new Date(ex.updated_at).getTime() : 0;
+            const uIsProtectedCts = isProtectedCtsUnit(u);
+            const exIsProtectedCts = isProtectedCtsUnit(ex);
+            if (uIsProtectedCts && !exIsProtectedCts) {
+              map.set(s, u);
+              return;
+            }
+            if (exIsProtectedCts && !uIsProtectedCts) {
+              map.set(s, ex);
+              return;
+            }
+            const uTime = Math.max(
+              u.updated_at ? new Date(u.updated_at).getTime() : 0,
+              u.received_confirmed_at ? new Date(u.received_confirmed_at).getTime() : 0,
+              u.received_at ? new Date(u.received_at).getTime() : 0
+            );
+            const exTime = Math.max(
+              ex.updated_at ? new Date(ex.updated_at).getTime() : 0,
+              ex.received_confirmed_at ? new Date(ex.received_confirmed_at).getTime() : 0,
+              ex.received_at ? new Date(ex.received_at).getTime() : 0
+            );
             const base = uTime >= exTime ? u : ex;
+            const other = base === u ? ex : u;
+            const resolvedBase = (
+              uIsProtectedCts &&
+              exIsProtectedCts &&
+              String(base.status || '').toLowerCase() === 'on_hold' &&
+              String(other.status || '').toLowerCase() !== 'on_hold'
+            ) ? other : base;
+            const isResolvedProtectedCts = isProtectedCtsUnit(resolvedBase);
+            const isUsed = !isResolvedProtectedCts && (
+              resolvedBase.status === 'used' ||
+              (Boolean(resolvedBase.used_at) && resolvedBase.status !== 'in_stock')
+            );
             map.set(s, {
               ...ex,
               ...u,
-              ...base,
-              status: isUsed ? 'used' : (base.status || ex.status || u.status),
-              work_order_number: (isUsed ? (u.work_order_number || ex.work_order_number) : base.work_order_number) || null,
-              usage_notes: (isUsed ? (u.usage_notes || ex.usage_notes) : base.usage_notes) || null,
-              used_at: (isUsed ? (u.used_at || ex.used_at) : base.used_at) || null,
-              dateUsed: (isUsed ? (u.dateUsed || ex.dateUsed) : base.dateUsed) || null
+              ...resolvedBase,
+              status: isUsed ? 'used' : (resolvedBase.status || ex.status || u.status),
+              work_order_number: (isUsed ? (resolvedBase.work_order_number || u.work_order_number || ex.work_order_number) : resolvedBase.work_order_number) || null,
+              usage_notes: (isUsed ? (resolvedBase.usage_notes || u.usage_notes || ex.usage_notes) : resolvedBase.usage_notes) || null,
+              used_at: (isUsed ? (resolvedBase.used_at || u.used_at || ex.used_at) : resolvedBase.used_at) || null,
+              dateUsed: (isUsed ? (resolvedBase.dateUsed || u.dateUsed || ex.dateUsed) : resolvedBase.dateUsed) || null
             });
           }
         });
@@ -744,17 +773,21 @@ export function useInventory({
     }
   };
 
-  // Seed or heal permanent CTS registry automatically on boot if CTS stock exists in inventoryUnits
+  // Seed local CTS cache mirror only when empty; NEVER auto-push unverified boot cache to Supabase
+  // (a browser booting with stale local cache must never clobber newer cloud CTS confirmations).
   useEffect(() => {
     if (!Array.isArray(inventoryUnits) || inventoryUnits.length === 0) return;
     const currentCts = inventoryUnits.filter(u => isProtectedCtsUnit(u) && !u.is_deleted && String(u.status || '').toLowerCase() !== 'deleted');
     if (currentCts.length === 0) return;
-    const existingReg = readLocalCtsRegistry();
-    if (existingReg.length !== currentCts.length) {
-      persistCtsRegistry(inventoryUnits, { immediate: false });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inventoryUnits?.length]);
+    try {
+      const rawExisting = localStorage.getItem('mdc_cts_stock_registry_v2');
+      const existingReg = rawExisting ? JSON.parse(rawExisting) : [];
+      if (!Array.isArray(existingReg) || existingReg.length === 0) {
+        localStorage.setItem('mdc_cts_stock_registry_v2', JSON.stringify(currentCts));
+        dbStorage.setItem('mdc_cts_stock_registry_v2', currentCts);
+      }
+    } catch (e) {}
+  }, [inventoryUnits]);
 
   const saveUnitsToSupabase = async (units, options = {}) => {
     if (!supabase || !units || units.length === 0) return;
@@ -1143,15 +1176,24 @@ export function useInventory({
             cts_received_date: u.cts_received_date || null,
             cts_imported_at: isProtectedCtsUnit(u) ? (u.cts_imported_at || u.created_at || null) : null,
             cts_remarks: u.cts_remarks || u.remarks || null,
-            cts_part_description: u.cts_part_description || null
+            cts_part_description: u.cts_part_description || null,
+            received_confirmed_at: u.received_confirmed_at || null,
+            received_confirmed_by: u.received_confirmed_by || null
           };
           const encodedNotes = `${assign} | __META__:${JSON.stringify(metaPayload)}`;
+          const isRowCts = Boolean(
+            u.is_cts === true ||
+            assign === 'CTS - Convert to Stock' ||
+            dbStatus === 'on_hold' ||
+            isProtectedCtsUnit(u)
+          );
 
           unitRows.push({
             part_id: pId,
             current_site_id: targetSiteId,
             serial_number: cleanSerial,
             status: dbStatus,
+            is_cts: isRowCts,
             is_deleted: false,
             box_number: u.box_number || 1,
             notes: encodedNotes,
@@ -2308,6 +2350,10 @@ export function useInventory({
           is_fixably_synced: false,
           source: 'cts_stock',
           intake_assignment: 'CTS - Convert to Stock',
+          used_at: null,
+          dateUsed: null,
+          work_order_number: null,
+          usage_notes: null,
           received_at: nowIso,
           received_confirmed_at: nowIso,
           received_confirmed_by: confirmerName,
@@ -2350,9 +2396,9 @@ export function useInventory({
       }
     } catch (e) {}
 
-    // Persist confirmed In Stock status to Supabase immediately
+    // Persist confirmed In Stock status to Supabase immediately (including live_master_dc_inventory + realtime broadcast)
     try {
-      await saveUnitsToSupabase(confirmedUnits);
+      await saveUnitsToSupabase(confirmedUnits, { immediate: true });
     } catch (e) {
       console.warn('[useInventory] confirmCtsUnitsReceived cloud sync warning:', e?.message || e);
     }

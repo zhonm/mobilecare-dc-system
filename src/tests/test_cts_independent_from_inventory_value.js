@@ -6,7 +6,8 @@ import {
   expandInventoryUnit,
   saveInventoryToLocalStorage,
   readInventoryFromLocalStorage,
-  filterAvailableDcInStockUnits
+  filterAvailableDcInStockUnits,
+  reconcileUnitsWithPackedDrafts
 } from '../utils/appContextHelpers.js';
 
 console.log('========================================================================');
@@ -264,6 +265,58 @@ assert.strictEqual(
   'CTS unit packed into a pending_pickup (Ready for Dispatch) manifest must be excluded from Available DC Stock'
 );
 console.log('  ✓ PASS: filterAvailableDcInStockUnits excludes CTS units packed in Ready for Dispatch (pending_pickup) manifests');
+
+// 7. Verify confirmed DC in_stock CTS unit with an older historical used-parts entry is never reverted to 'used'
+// and boot-time local cache never auto-clobbers cloud master_cts_stock_registry
+localStorage.setItem('mdc_master_used_parts_registry', JSON.stringify([
+  {
+    serial_number: 'CTSREUSED001',
+    part_number: 'Z661-55942',
+    site_code: 'APP RM',
+    used_at: '2026-11-02T00:00:00.000Z',
+    work_order_number: '20101077',
+    source: 'GSX_KGB_USED_REPORT'
+  }
+]));
+const confirmedCtsWithHistoricalUse = {
+  id: 'unit-cts-reused',
+  serial_number: 'CTSREUSED001',
+  part_number: 'Z661-55942',
+  description: 'Logic Board',
+  status: 'in_stock',
+  is_cts: true,
+  intake_assignment: 'CTS - Convert to Stock',
+  current_site_id: 'site-dc',
+  site_code: 'DC-MDC',
+  received_at: '2026-12-21T07:19:32.272Z',
+  received_confirmed_at: '2026-12-21T07:19:32.272Z',
+  updated_at: '2026-12-21T07:19:32.272Z'
+};
+const reconciledCts = reconcileUnitsWithPackedDrafts([confirmedCtsWithHistoricalUse], [], null, null);
+assert.strictEqual(reconciledCts.length, 1);
+assert.strictEqual(
+  reconciledCts[0].status,
+  'in_stock',
+  'Confirmed DC in_stock CTS unit must never be downgraded to used by an older master_used_parts_registry entry'
+);
+assert.ok(
+  cloudSyncSrc.includes('const allowLocalLifecycleOverride = isLocalLifecycle && isCloudStaleInStock && !cloudIsProtectedCts && localTime >= cloudTime;'),
+  'useCloudSync must require !cloudIsProtectedCts and localTime >= cloudTime before local lifecycle can override cloud in_stock'
+);
+assert.ok(
+  cloudSyncSrc.includes('const isNewerDcRestock = target.status === \'in_stock\' && isTargetAtDc && targetReceiveMs > 0 && recUsedMs > 0 && targetReceiveMs > recUsedMs;'),
+  'useCloudSync usedRegistryRecords overlay must preserve newer DC restocks and protected CTS units'
+);
+assert.ok(
+  !invSrc.includes('if (existingReg.length !== currentCts.length) {\n      persistCtsRegistry(inventoryUnits, { immediate: false });'),
+  'useInventory boot effect must never push unverified local cache to cloud master_cts_stock_registry'
+);
+assert.ok(
+  invSrc.includes('is_cts: isRowCts,') &&
+    invSrc.includes('await saveUnitsToSupabase(confirmedUnits, { immediate: true });'),
+  'useInventory must persist relational is_cts flag and flush confirmed CTS units immediately'
+);
+console.log('  ✓ PASS: Cross-client CTS sync guards prevent stale local used/on_hold cache from overwriting confirmed DC in_stock');
 
 console.log('\n========================================================================');
 console.log('ALL CTS STOCK INDEPENDENCE TESTS PASSED (100%)!');

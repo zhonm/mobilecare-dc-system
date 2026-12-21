@@ -3864,6 +3864,7 @@ export function useCloudSync({
                   : 'MDC - Forecasting';
 
                 const isDbCtsUnit = Boolean(
+                  dbU.is_cts === true ||
                   assign === 'CTS - Convert to Stock' ||
                   dbU.status === 'on_hold' ||
                   meta?.lifecycle_status === 'on_hold' ||
@@ -3969,6 +3970,8 @@ export function useCloudSync({
                   box_number: recvInfo?.box_number || dbU.box_number || 1,
                   received_at: recvInfo?.received_at || dbU.received_at || new Date().toISOString(),
                   received_by: recvInfo?.received_by || dbU.received_by_name || dbU.received_by || 'Warehouse Staff',
+                  received_confirmed_at: meta?.received_confirmed_at || dbU.received_confirmed_at || null,
+                  received_confirmed_by: meta?.received_confirmed_by || dbU.received_confirmed_by || null,
                   allocated_at: dbU.allocated_at || null,
                   allocated_by: dbU.allocated_by || null,
                   allocated_site_id: dbU.allocated_site_id || null,
@@ -4104,15 +4107,21 @@ export function useCloudSync({
             const existing = map.get(k);
             // Preserve newer or already-confirmed/dispatched inventory_units state (e.g. on_hold -> in_stock -> packed -> shipped)
             if (existing && isProtectedCtsUnit(existing)) {
-              const exMs = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
-              const regMs = ctsU.updated_at ? new Date(ctsU.updated_at).getTime() : 0;
+              const exMs = Math.max(
+                existing.updated_at ? new Date(existing.updated_at).getTime() : 0,
+                existing.received_confirmed_at ? new Date(existing.received_confirmed_at).getTime() : 0
+              );
+              const regMs = Math.max(
+                ctsU.updated_at ? new Date(ctsU.updated_at).getTime() : 0,
+                ctsU.received_confirmed_at ? new Date(ctsU.received_confirmed_at).getTime() : 0
+              );
               const exStatus = String(existing.status || '').toLowerCase();
               const regStatus = String(ctsU.status || '').toLowerCase();
               const isExistingAdvanced = ['packed', 'shipped', 'dispatched', 'used', 'outtake', 'transferred'].includes(exStatus);
               const isRegPreDispatch = regStatus === 'in_stock' || regStatus === 'on_hold' || !regStatus;
               if (
                 exMs > regMs ||
-                (exMs === regMs && exStatus === 'in_stock' && regStatus === 'on_hold') ||
+                (exStatus === 'in_stock' && regStatus === 'on_hold' && (exMs >= regMs || Boolean(existing.received_confirmed_at))) ||
                 (exMs >= regMs && isExistingAdvanced && isRegPreDispatch)
               ) return;
             }
@@ -4337,7 +4346,17 @@ export function useCloudSync({
                 if (map.has(s)) {
                   const target = map.get(s);
                   const isPackedOrShipped = target.status === 'packed' || target.status === 'shipped';
+                  const targetSiteId = String(target.current_site_id || target.site_id || '').toLowerCase();
+                  const targetSiteCode = String(target.site_code || '').toUpperCase();
+                  const isTargetAtDc = targetSiteId === 'site-dc' || targetSiteCode === 'DC-MDC' || targetSiteCode === 'DC' || (!targetSiteId && !targetSiteCode);
+                  const targetReceiveMs = Math.max(
+                    target.received_confirmed_at ? new Date(target.received_confirmed_at).getTime() : 0,
+                    target.received_at ? new Date(target.received_at).getTime() : 0,
+                    target.updated_at ? new Date(target.updated_at).getTime() : 0
+                  );
+                  const isNewerDcRestock = target.status === 'in_stock' && isTargetAtDc && targetReceiveMs > 0 && recUsedMs > 0 && targetReceiveMs > recUsedMs;
                   const isActiveCtsUnit = Boolean(
+                    isProtectedCtsUnit(target) ||
                     target.status === 'on_hold' ||
                     (target.status === 'in_stock' && (
                       /\bCTS\b/i.test(String(target.intake_assignment || '')) ||
@@ -4346,7 +4365,7 @@ export function useCloudSync({
                       target.cts_repair_id
                     ))
                   );
-                  if (!isPackedOrShipped && !isActiveCtsUnit) {
+                  if (!isPackedOrShipped && !isActiveCtsUnit && !isNewerDcRestock) {
                     map.set(s, {
                       ...target,
                       status: 'used',
@@ -4517,22 +4536,32 @@ export function useCloudSync({
                 map.set(localKey, { ...cloudUnit, ...u });
               } else {
                 const cloudUnit = map.get(localKey);
-                if (isProtectedCtsUnit(cloudUnit) && !isProtectedCtsUnit(u)) {
+                const cloudIsProtectedCts = isProtectedCtsUnit(cloudUnit);
+                const localIsProtectedCts = isProtectedCtsUnit(u);
+                if (cloudIsProtectedCts && !localIsProtectedCts) {
                   return;
                 }
                 const localTime = Math.max(
                   u.updated_at ? new Date(u.updated_at).getTime() : 0,
+                  u.received_confirmed_at ? new Date(u.received_confirmed_at).getTime() : 0,
                   u.received_at ? new Date(u.received_at).getTime() : 0
                 );
                 const cloudTime = Math.max(
                   cloudUnit?.updated_at ? new Date(cloudUnit.updated_at).getTime() : 0,
+                  cloudUnit?.received_confirmed_at ? new Date(cloudUnit.received_confirmed_at).getTime() : 0,
                   cloudUnit?.received_at ? new Date(cloudUnit.received_at).getTime() : 0
                 );
 
+                // Never let a stale local on_hold CTS record downgrade a confirmed/dispatched cloud CTS unit
+                if (cloudIsProtectedCts && String(u.status || '').toLowerCase() === 'on_hold' && String(cloudUnit.status || '').toLowerCase() !== 'on_hold') {
+                  return;
+                }
+
                 const isLocalLifecycle = u.status === 'used' || u.status === 'outtake' || u.status === 'transferred' || Boolean(u.used_at);
                 const isCloudStaleInStock = cloudUnit.status === 'in_stock' && !cloudUnit.used_at && !cloudUnit.outtake_at && !cloudUnit.transferred_at;
+                const allowLocalLifecycleOverride = isLocalLifecycle && isCloudStaleInStock && !cloudIsProtectedCts && localTime >= cloudTime;
 
-                if (localTime > cloudTime || (isLocalLifecycle && isCloudStaleInStock) || (isProtectedCtsUnit(u) && !isProtectedCtsUnit(cloudUnit))) {
+                if (localTime > cloudTime || allowLocalLifecycleOverride || (localIsProtectedCts && !cloudIsProtectedCts)) {
                   const isLocalNewerDcInStock = u.status === 'in_stock' && localTime > cloudTime &&
                     (u.current_site_id === 'site-dc' || u.site_code === 'DC-MDC' || u.site_code === 'DC');
                   const isCloudPackedOrShipped = !isProtectedCtsUnit(u) && (cloudUnit.status === 'packed' || cloudUnit.status === 'shipped') && !isLocalNewerDcInStock;

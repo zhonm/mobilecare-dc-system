@@ -342,6 +342,7 @@ export function reconcileUnitsWithPackedDrafts(units = [], shipmentsList = [], e
       );
       const usedTimeMs = usedInfo.used_at ? new Date(usedInfo.used_at).getTime() : 0;
       const isActiveCtsUnit = Boolean(
+        isProtectedCtsUnit(u) ||
         u.status === 'on_hold' ||
         (u.status === 'in_stock' && (
           /\bCTS\b/i.test(String(u.intake_assignment || '')) ||
@@ -389,6 +390,7 @@ export function reconcileUnitsWithPackedDrafts(units = [], shipmentsList = [], e
         packInfo.shipped_at ? new Date(packInfo.shipped_at).getTime() : 0
       );
       const isActiveCtsUnit = Boolean(
+        isProtectedCtsUnit(u) ||
         u.status === 'on_hold' ||
         (u.status === 'in_stock' && (
           /\bCTS\b/i.test(String(u.intake_assignment || '')) ||
@@ -553,7 +555,7 @@ export function isProtectedCtsUnit(u) {
   if (!u || typeof u !== 'object') return false;
   const st = String(u.status || '').toLowerCase();
   if (u.is_deleted || st === 'deleted' || st === 'used') return false;
-  if (st === 'on_hold') return true;
+  if (st === 'on_hold' || u.is_cts === true) return true;
   const assignUpper = String(u.intake_assignment || '').toUpperCase();
   const rawNotes = String(u.notes || '');
   // Strip __META__ JSON suffix before checking notes so keys like "cts_model":null never trigger a false positive
