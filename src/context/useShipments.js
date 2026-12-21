@@ -682,11 +682,14 @@ export function useShipments({
       existingShipment?.prepared_by_role_position ||
       (!isUpdate ? (currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : '')) : '');
 
-    const cleanShipmentDate = (shipmentData.status === 'pending_pickup' || shipmentData.status === 'draft')
+    const isPrePickupStatus = shipmentData.status === 'pending_pickup' || shipmentData.status === 'draft' || shipmentData.status === 'ready_for_pickup' || shipmentData.status === 'ready_for_dispatch';
+    const cleanShipmentDate = isPrePickupStatus
       ? (shipmentData.shipment_date || '')
       : (shipmentData.shipment_date || shipmentData.pickup_date || '');
 
-    const cleanPickupDate = shipmentData.pickup_date || cleanShipmentDate || '';
+    const cleanPickupDate = isPrePickupStatus
+      ? ''
+      : (shipmentData.pickup_date || cleanShipmentDate || '');
     const isConfirmedStatus = shipmentData.status === 'received_confirmed' || shipmentData.status === 'delivered';
     const cleanReceivedDate = shipmentData.received_date || (shipmentData.received_at ? String(shipmentData.received_at).substring(0, 10) : (isConfirmedStatus ? getTodayDateString() : ''));
     const cleanReceivedAt = shipmentData.received_at || (cleanReceivedDate ? `${cleanReceivedDate}T12:00:00.000Z` : (isConfirmedStatus ? new Date().toISOString() : ''));

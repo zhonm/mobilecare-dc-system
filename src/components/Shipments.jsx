@@ -690,7 +690,9 @@ export default function Shipments() {
       riderPhone: shipment.rider_phone || '',
       vehiclePlate: shipment.vehicle_plate || '',
       guardOnDuty: shipment.guard_on_duty || supervisorSettings?.guard_on_duty || 'Anjo Alcazar / MDC DC Guard',
-      pickupDate: shipment.pickup_date || getTodayDateString()
+      pickupDate: (shipment.status === 'shipped' || shipment.status === 'in_transit' || shipment.status === 'received_confirmed' || shipment.status === 'delivered')
+        ? (shipment.pickup_date || getTodayDateString())
+        : getTodayDateString()
     });
   };
 
@@ -1130,8 +1132,11 @@ export default function Shipments() {
         </td>
         <td>
           {(() => {
-            const effectivePickup = sh.pickup_date || sh.shipment_date || '';
             const isConfirmed = isReceivedConfirmed || normStatus === 'received_confirmed' || normStatus === 'delivered' || isLockedConfirmedShipment(sh);
+            const isPickedUp = isConfirmed || normStatus === 'shipped' || normStatus === 'in_transit';
+            const effectivePickup = isPickedUp
+              ? (sh.pickup_date || sh.shipment_date || (sh.dispatched_at ? String(sh.dispatched_at).substring(0, 10) : ''))
+              : '';
             const effectiveRecv = sh.received_date || (sh.received_at ? String(sh.received_at).substring(0, 10) : '') || (isConfirmed ? (sh.updated_at ? String(sh.updated_at).substring(0, 10) : effectivePickup) : '');
 
             return (
@@ -1140,14 +1145,12 @@ export default function Shipments() {
                   <span style={{ fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, color: '#64748b', letterSpacing: '0.3px', minWidth: '42px' }}>
                     Pickup:
                   </span>
-                  {(effectivePickup && normStatus !== 'pending_pickup') ? (
+                  {isPickedUp && effectivePickup ? (
                     <span style={{ fontWeight: 600, color: '#1e293b', fontSize: '12px' }}>{effectivePickup}</span>
-                  ) : effectivePickup ? (
-                    <span style={{ fontWeight: 500, color: '#475569', fontSize: '12px' }}>{effectivePickup}</span>
                   ) : (
                     <span style={{ color: '#d97706', fontWeight: 600, fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                       <Clock size={11} />
-                      Pending Dispatch
+                      Pending Pickup
                     </span>
                   )}
                 </div>
