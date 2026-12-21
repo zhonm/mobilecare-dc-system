@@ -543,13 +543,13 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       const c3 = 30;  // SERIAL NUMBER
       const c4 = 36;  // REFERENCE IDS (Repair, CO, AR)
       const c5 = 24;  // ORIGIN / RECEIVED
-      const c6 = 14;  // OPENED?
+      const c6 = 15;  // OPENED/SEALED
       const c7 = 10;  // BOX
-      const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7; // DESCRIPTION & STOCK (38mm)
+      const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7; // DESCRIPTION & STOCK (37mm)
 
       autoTable(doc, {
         startY: tableStartY,
-        head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'ORIGIN / RECV', 'OPENED?', 'BOX']],
+        head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'ORIGIN / RECV', 'OPENED/\nSEALED', 'BOX']],
         body: ctsTableData,
         theme: 'grid',
         showHead: 'firstPage',
@@ -3979,7 +3979,7 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
 
   autoTable(doc, {
     startY: tableStartY,
-    head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'RECV / REMARKS', 'OPENED?']],
+    head: [['#', 'PART # / MODEL', 'DESCRIPTION & STOCK', 'SERIAL NUMBER', 'REFERENCE IDS', 'RECV / REMARKS', 'OPENED/\nSEALED']],
     body: tableRows,
     theme: 'grid',
     headStyles: {

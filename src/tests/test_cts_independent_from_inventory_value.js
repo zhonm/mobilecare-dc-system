@@ -233,6 +233,38 @@ assert.strictEqual(
 );
 console.log('  ✓ PASS: filterAvailableDcInStockUnits preserves CTS units with historical shipments and multiple N/A CTS units');
 
+// 6. Verify CTS units packed into active drafts or pending_pickup (Ready for Dispatch) manifests are immediately removed from DC stock
+const ctsPackedReadyForDispatch = {
+  ...sampleCts,
+  id: 'unit-cts-ready-dispatch',
+  serial_number: 'DTVHR4611H900015JG',
+  part_number: '923-14164',
+  status: 'in_stock',
+  current_site_id: 'site-dc',
+  site_code: 'DC-MDC'
+};
+const dcStockWithReadyManifest = filterAvailableDcInStockUnits({
+  inventoryUnits: [ctsPackedReadyForDispatch],
+  activePackDraft: null,
+  shipments: [
+    {
+      id: 'ship-cts-ready-1',
+      invoice_ref: 'DCOWNED#122126A',
+      status: 'pending_pickup',
+      site_code: 'APP BHS',
+      updated_at: '2026-12-21T08:45:00.000Z',
+      items: [{ serial_number: 'DTVHR4611H900015JG', part_number: '923-14164', is_cts: true }]
+    }
+  ],
+  sites: [{ id: 'site-dc', code: 'DC-MDC', is_dc: true }]
+});
+assert.strictEqual(
+  dcStockWithReadyManifest.length,
+  0,
+  'CTS unit packed into a pending_pickup (Ready for Dispatch) manifest must be excluded from Available DC Stock'
+);
+console.log('  ✓ PASS: filterAvailableDcInStockUnits excludes CTS units packed in Ready for Dispatch (pending_pickup) manifests');
+
 console.log('\n========================================================================');
 console.log('ALL CTS STOCK INDEPENDENCE TESTS PASSED (100%)!');
 console.log('========================================================================');

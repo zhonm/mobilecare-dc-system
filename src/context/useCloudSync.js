@@ -3552,17 +3552,25 @@ export function useCloudSync({
           idbBranchCachedUnits = await dbStorage.getItem('mdc_branch_inventory_units');
         } catch (e) {}
 
-        // Build authoritative deleted serials set: union of local tombstones AND cloud deleted_unit_serials_registry.
-        // Never strip cloud deletions just because a stale local cache still contains the unit;
-        // re-scanning a serial explicitly removes it from deleted_unit_serials_registry on the writer side.
+        // Build authoritative deleted serials set: when cloud deleted_unit_serials_registry is present,
+        // it takes precedence so serials re-imported or restored on another workstation are never
+        // permanently hidden by stale localStorage tombstones.
+        const hasAuthoritativeCloudDeletedRegistry = Boolean(
+          dbSavedRecords?.some(r => r.id === 'deleted_unit_serials_registry')
+        );
         let deletedSerialsSet = new Set();
         try {
-          const localDeletedSerials = JSON.parse(localStorage.getItem('mdc_deleted_unit_serials') || '[]');
-          const combined = new Set([
-            ...(Array.isArray(localDeletedSerials) ? localDeletedSerials : []),
-            ...cloudDeletedSerials
-          ].map(s => String(s).trim().toUpperCase()).filter(Boolean));
-          deletedSerialsSet = combined;
+          if (hasAuthoritativeCloudDeletedRegistry) {
+            deletedSerialsSet = new Set(
+              cloudDeletedSerials.map(s => String(s).trim().toUpperCase()).filter(Boolean)
+            );
+          } else {
+            const localDeletedSerials = JSON.parse(localStorage.getItem('mdc_deleted_unit_serials') || '[]');
+            deletedSerialsSet = new Set([
+              ...(Array.isArray(localDeletedSerials) ? localDeletedSerials : []),
+              ...cloudDeletedSerials
+            ].map(s => String(s).trim().toUpperCase()).filter(Boolean));
+          }
           const nextDeletedArr = Array.from(deletedSerialsSet);
           localStorage.setItem('mdc_deleted_unit_serials', JSON.stringify(nextDeletedArr));
           dbStorage.setItem('mdc_deleted_unit_serials', nextDeletedArr);
@@ -4053,25 +4061,23 @@ export function useCloudSync({
 
           // Authoritative Independent CTS Stock Registry (completely decoupled from Inventory Value imports)
           const ctsRegistryDoc = dbSavedRecords?.find(r => r.id === 'master_cts_stock_registry');
-          let permanentCtsUnits = Array.isArray(ctsRegistryDoc?.snapshot_data?.units)
+          const hasAuthoritativeCloudCts = Array.isArray(ctsRegistryDoc?.snapshot_data?.units);
+          let permanentCtsUnits = hasAuthoritativeCloudCts
             ? ctsRegistryDoc.snapshot_data.units.filter(isProtectedCtsUnit)
             : [];
           try {
             try { localStorage.removeItem('mdc_cts_stock_registry'); } catch (e) {}
-            const rawLocalCts = localStorage.getItem('mdc_cts_stock_registry_v2');
-            if (rawLocalCts) {
-              const parsedLocalCts = JSON.parse(rawLocalCts);
-              if (Array.isArray(parsedLocalCts) && parsedLocalCts.length > 0) {
-                const ctsUnion = new Map();
-                permanentCtsUnits.forEach(u => {
-                  const k = getSyncMapKey(u);
-                  if (k) ctsUnion.set(k, u);
-                });
-                parsedLocalCts.filter(isProtectedCtsUnit).forEach(u => {
-                  const k = getSyncMapKey(u);
-                  if (k && !ctsUnion.has(k)) ctsUnion.set(k, u);
-                });
-                permanentCtsUnits = Array.from(ctsUnion.values());
+            if (hasAuthoritativeCloudCts) {
+              // Cloud CTS registry is authoritative — keep localStorage in sync and never resurrect stale local entries
+              try { localStorage.setItem('mdc_cts_stock_registry_v2', JSON.stringify(permanentCtsUnits)); } catch (e) {}
+            } else {
+              // Offline / no cloud doc fallback only
+              const rawLocalCts = localStorage.getItem('mdc_cts_stock_registry_v2');
+              if (rawLocalCts) {
+                const parsedLocalCts = JSON.parse(rawLocalCts);
+                if (Array.isArray(parsedLocalCts) && parsedLocalCts.length > 0) {
+                  permanentCtsUnits = parsedLocalCts.filter(isProtectedCtsUnit);
+                }
               }
             }
           } catch (e) {}
@@ -4082,11 +4088,19 @@ export function useCloudSync({
             const k = getSyncMapKey(ctsU, s);
             if (!k) return;
             const existing = map.get(k);
-            // Only skip if existing is already a newer protected CTS unit (e.g. just confirmed in_stock)
+            // Preserve newer or already-confirmed/dispatched inventory_units state (e.g. on_hold -> in_stock -> packed -> shipped)
             if (existing && isProtectedCtsUnit(existing)) {
               const exMs = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
               const regMs = ctsU.updated_at ? new Date(ctsU.updated_at).getTime() : 0;
-              if (exMs > regMs) return;
+              const exStatus = String(existing.status || '').toLowerCase();
+              const regStatus = String(ctsU.status || '').toLowerCase();
+              const isExistingAdvanced = ['packed', 'shipped', 'dispatched', 'used', 'outtake', 'transferred'].includes(exStatus);
+              const isRegPreDispatch = regStatus === 'in_stock' || regStatus === 'on_hold' || !regStatus;
+              if (
+                exMs > regMs ||
+                (exMs === regMs && exStatus === 'in_stock' && regStatus === 'on_hold') ||
+                (exMs >= regMs && isExistingAdvanced && isRegPreDispatch)
+              ) return;
             }
             map.set(k, {
               ...ctsU,

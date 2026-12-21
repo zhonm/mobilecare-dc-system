@@ -3634,7 +3634,7 @@ export default function ScanOutPacking() {
                         <th style={{ width: '135px', background: '#0f766e' }}>SERIAL NUMBER</th>
                         <th style={{ width: '150px', textAlign: 'left', paddingLeft: '8px', background: '#0f766e' }}>REFERENCE IDS</th>
                         <th style={{ width: '115px', textAlign: 'left', paddingLeft: '8px', background: '#0f766e' }}>ORIGIN / RECV</th>
-                        <th style={{ width: '98px', background: '#0f766e' }}>OPENED?</th>
+                        <th style={{ width: '108px', background: '#0f766e' }}>OPENED/SEALED</th>
                         <th style={{ width: '40px', background: '#0f766e' }}>BOX</th>
                         <th className="hide-on-print" style={{ width: '28px', textAlign: 'center', padding: 0, background: '#0f766e' }}></th>
                       </tr>

@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { supabase } from '../supabase/client';
 import dbStorage from '../utils/dbStorage';
-import { isUUID, safeUUID, toValidUUID, isExplicitlyCleared, canUserDeleteRecord, isLockedConfirmedShipment, formatShipmentForDb, formatShipmentItemsForDb, generateNextInvoiceRef, generateNextShipmentNumber, isDraftSupersededOrFulfilled, reconcileShipmentsAndDrafts, saveInventoryToLocalStorage } from '../utils/appContextHelpers';
+import { isUUID, safeUUID, toValidUUID, isExplicitlyCleared, canUserDeleteRecord, isLockedConfirmedShipment, formatShipmentForDb, formatShipmentItemsForDb, generateNextInvoiceRef, generateNextShipmentNumber, isDraftSupersededOrFulfilled, reconcileShipmentsAndDrafts, saveInventoryToLocalStorage, isProtectedCtsUnit } from '../utils/appContextHelpers';
 import { unmarkDeletedShipmentIds, unmarkDeletedSerials } from '../services/deletionRegistryService';
 import { queuedSavedRecordsUpsert } from '../utils/savedRecordsQueue';
 import { isShipmentArchived, fetchArchivedShipmentsFromCloud } from '../utils/archiveManager';
@@ -814,7 +814,8 @@ export function useShipments({
               current_owner: isDraft ? (u.current_owner ? String(u.current_owner).toUpperCase() : 'DC_MSPI-OWNED') : destOwner,
               movement_history: baseHistory,
               transfer_count: baseHistory.length > 1 ? baseHistory.length - 1 : 0,
-              latest_transfer_date: isDraft ? u.latest_transfer_date : (newShipment.shipment_date || new Date().toISOString())
+              latest_transfer_date: isDraft ? u.latest_transfer_date : (newShipment.shipment_date || new Date().toISOString()),
+              updated_at: new Date().toISOString()
             };
           }
           return u;
@@ -1136,6 +1137,34 @@ export function useShipments({
               },
               updated_at: new Date().toISOString()
             }, { debounceMs: 1200 });
+
+            // Keep independent master_cts_stock_registry synchronized when CTS units are packed, shipped, or confirmed
+            const ctsUnitsUpdated = updatedInv
+              .filter(u => isProtectedCtsUnit(u) && !u.is_deleted && String(u.status || '').toLowerCase() !== 'deleted')
+              .map(u => ({
+                ...u,
+                is_cts: true,
+                is_fixably_synced: false,
+                source: 'cts_stock'
+              }));
+            if (ctsUnitsUpdated.length > 0) {
+              try {
+                localStorage.setItem('mdc_cts_stock_registry_v2', JSON.stringify(ctsUnitsUpdated));
+                dbStorage.setItem('mdc_cts_stock_registry_v2', ctsUnitsUpdated);
+              } catch (e) {}
+              queuedSavedRecordsUpsert(supabase, {
+                id: 'master_cts_stock_registry',
+                record_type: 'cts_registry',
+                period_label: 'Master CTS Stock Registry',
+                period_year: new Date().getFullYear(),
+                period_month: new Date().getMonth() + 1,
+                period_week: 1,
+                notes: 'Permanent CTS (Convert to Stock) inventory registry — independent of Inventory Value imports',
+                saved_by_name: currentUser?.fullName || 'Warehouse Staff',
+                snapshot_data: { units: ctsUnitsUpdated },
+                updated_at: new Date().toISOString()
+              }, { debounceMs: 800 });
+            }
           } catch (invErr) {
             console.warn('Inventory registry updates note:', invErr.message);
           }
@@ -1775,6 +1804,62 @@ export function useShipments({
         dbStorage.setItem('mdc_shipments', nextList);
         return nextList;
       });
+
+      // Ensure packed items are marked 'packed' in inventoryUnits when toggling Ready for Pickup / Draft
+      if (Array.isArray(updatedShipment.items) && updatedShipment.items.length > 0 && setInventoryUnits) {
+        const serialsInShipment = new Set(
+          updatedShipment.items
+            .map(it => String(it.serial_number || it.serialNumber || '').trim().toUpperCase())
+            .filter(Boolean)
+        );
+        if (serialsInShipment.size > 0) {
+          const isNowDraft = resolvedStatus === 'draft';
+          const destCode = normalizeSiteCode(updatedShipment.site_code);
+          const destOwner = formatSiteOwner(destCode);
+          let nextInvSnapshot = [];
+          setInventoryUnits(prev => {
+            nextInvSnapshot = (prev || []).map(u => {
+              const s = String(u.serial_number || '').trim().toUpperCase();
+              if (!serialsInShipment.has(s)) return u;
+              return {
+                ...u,
+                status: 'packed',
+                current_site_id: isNowDraft ? (u.current_site_id || 'site-dc') : (updatedShipment.site_id || u.current_site_id),
+                site_code: isNowDraft ? (u.site_code || 'DC-MDC') : (updatedShipment.site_code || u.site_code),
+                destination_site_id: updatedShipment.site_id || u.destination_site_id,
+                current_owner: isNowDraft ? (u.current_owner || 'DC_MSPI-OWNED') : destOwner,
+                updated_at: updatedShipment.updated_at
+              };
+            });
+            try { saveInventoryToLocalStorage(nextInvSnapshot); } catch (e) {}
+            dbStorage.setItem('mdc_inventory', nextInvSnapshot);
+            return nextInvSnapshot;
+          });
+          if (supabase && nextInvSnapshot.length > 0) {
+            const ctsUnitsUpdated = nextInvSnapshot
+              .filter(u => isProtectedCtsUnit(u) && !u.is_deleted && String(u.status || '').toLowerCase() !== 'deleted')
+              .map(u => ({ ...u, is_cts: true, is_fixably_synced: false, source: 'cts_stock' }));
+            if (ctsUnitsUpdated.length > 0) {
+              try {
+                localStorage.setItem('mdc_cts_stock_registry_v2', JSON.stringify(ctsUnitsUpdated));
+                dbStorage.setItem('mdc_cts_stock_registry_v2', ctsUnitsUpdated);
+              } catch (e) {}
+              queuedSavedRecordsUpsert(supabase, {
+                id: 'master_cts_stock_registry',
+                record_type: 'cts_registry',
+                period_label: 'Master CTS Stock Registry',
+                period_year: new Date().getFullYear(),
+                period_month: new Date().getMonth() + 1,
+                period_week: 1,
+                notes: 'Permanent CTS (Convert to Stock) inventory registry — independent of Inventory Value imports',
+                saved_by_name: currentUser?.fullName || 'Warehouse Staff',
+                snapshot_data: { units: ctsUnitsUpdated },
+                updated_at: updatedShipment.updated_at
+              }, { debounceMs: 800 });
+            }
+          }
+        }
+      }
 
       if (supabase) {
         if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));

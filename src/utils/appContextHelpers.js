@@ -1963,9 +1963,19 @@ export function filterAvailableDcInStockUnits({
       if (activePackDraft && sh.id === activePackDraft.id) {
         return;
       }
+      const normShStatus = String(sh.status || '').toLowerCase().trim();
+      const isActiveOutboundManifest = (
+        normShStatus === 'draft' ||
+        normShStatus === 'packing' ||
+        normShStatus === 'in_progress' ||
+        normShStatus === 'pending_pickup' ||
+        normShStatus === 'ready_for_pickup' ||
+        normShStatus === 'ready_for_dispatch' ||
+        normShStatus === 'saved'
+      );
       const shEventTime = sh.received_at || sh.received_date || sh.updated_at || sh.created_at || sh.shipment_date || null;
       sh.items.forEach(it => {
-        recordPackedSerial(it.serial_number || it.serialNumber || it.serial, shEventTime);
+        recordPackedSerial(it.serial_number || it.serialNumber || it.serial, shEventTime, isActiveOutboundManifest);
       });
     }
   });
