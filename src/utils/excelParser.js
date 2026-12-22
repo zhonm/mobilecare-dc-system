@@ -13,7 +13,7 @@ import {
 import { sanitizeForSpreadsheet } from './security.js';
 import { resolvePartInfo, validateAppleSerialNumber, resolveCanonicalIPhoneModel } from './partResolver.js';
 import { getPartCategory } from './categoryFilter.js';
-import { getShipmentRiderName, getShipmentCourierDisplay, DECLARED_VALUE_EXCHANGE_RATE, calculateDeclaredValuePHP, resolveItemStockingPrice, getPackingListFileName } from './shipmentHelpers.js';
+import { getShipmentRiderName, getShipmentCourierDisplay, DECLARED_VALUE_EXCHANGE_RATE, calculateDeclaredValuePHP, resolveItemStockingPrice, getPackingListFileName, resolveDispatchedShipmentDate } from './shipmentHelpers.js';
 import { OFFICIAL_BRANCH_DIRECTORY } from '../constants/branchDirectory.js';
 import { normalizeSite, lookupSheet35StockPrice } from './siteTransfersReconciler.js';
 import { resolveSafeRegion, getCanonicalSiteSortIndex, normalizeCanonicalPartDescription } from '../constants/config.js';
@@ -6729,7 +6729,7 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
   const siteCode = site.code || (site.name ? site.name.replace(/^MOBILECARE\s*-\s*/i, '') : 'SERVICE HUB');
   const carrierName = getShipmentCourierDisplay(shipment, items);
   const trackingNum = shipment.tracking_number || shipment.booking_id || '';
-  const shipmentDate = shipment.shipment_date || '';
+  const shipmentDate = resolveDispatchedShipmentDate(shipment);
   const createdDate = shipment.created_date || (shipment.created_at ? new Date(shipment.created_at).toLocaleDateString('en-US') : new Date().toLocaleDateString('en-US'));
   const totalBoxes = shipment.total_boxes || 1;
   const isCtsExportItem = (it) => Boolean(
@@ -6788,7 +6788,7 @@ export async function exportPackingListXLSX(shipment = {}, items = [], site = {}
 
   ws.getCell('D5').value = 'SHIPMENT DATE:';
   ws.getCell('D5').font = metaStyleLabel.font;
-  ws.getCell('E5').value = shipmentDate || '—';
+  ws.getCell('E5').value = shipmentDate || '___________________';
   ws.getCell('E5').font = { name: 'Arial', size: 9, color: { argb: 'FF334155' } };
 
   ws.getCell('G5').value = 'TOTAL QTY:';

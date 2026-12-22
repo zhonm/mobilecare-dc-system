@@ -4,7 +4,7 @@ import { MOBILECARE_LOGO_BASE64, MOBILECARE_NO_BG_LOGO_BASE64, MDC_DC_LOGO_NO_BG
 import { calculateWeeklySplit, getRowParityOffset } from './allocationEngine.js';
 import { getPartCategory, getCategoryBadgeStyle } from './categoryFilter.js';
 import { formatAuditEntityDisplay } from './appContextHelpers.js';
-import { getShipmentCourierDisplay, getShipmentRiderName, healShipmentItem, resolveSiteBranchCode, calculateDeclaredValuePHP, resolveItemStockingPrice, getPackingListFileName, resolvePackingListSiteCode } from './shipmentHelpers.js';
+import { getShipmentCourierDisplay, getShipmentRiderName, healShipmentItem, resolveSiteBranchCode, calculateDeclaredValuePHP, resolveItemStockingPrice, getPackingListFileName, resolvePackingListSiteCode, resolveDispatchedShipmentDate } from './shipmentHelpers.js';
 import { appendChartsSectionToPdf } from './pdfChartCapture.js';
 import { USD_TO_PHP_RATE } from '../constants/config.js';
 import { INITIAL_USERS, getDefaultRolePosition } from '../constants/roles.js';
@@ -198,9 +198,10 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
 
   const boxDisplay = shipment.box_number_label || (shipment.box_number ? `${shipment.box_number}/${shipment.total_boxes || 1}` : `1/${shipment.total_boxes || 1}`);
   const createdDateStr = shipment.created_date || (shipment.created_at ? new Date(shipment.created_at).toLocaleDateString('en-US') : new Date().toLocaleDateString('en-US'));
-  const shipmentDateStr = shipment.shipment_date || '___________________';
+  const resolvedShipmentDate = resolveDispatchedShipmentDate(shipment);
+  const hasShipmentDate = Boolean(resolvedShipmentDate);
   const rawTrackingNum = String(shipment.tracking_number || shipment.booking_id || '').trim();
-  const trackingNumberStr = (rawTrackingNum && rawTrackingNum.toUpperCase() !== 'N/A') ? rawTrackingNum : '___________________';
+  const hasTrackingNumber = Boolean(rawTrackingNum && rawTrackingNum.toUpperCase() !== 'N/A');
 
   const supervisorName = options.supervisorName || shipment.verified_by_name || 'Anjo Alcazar';
   const allShipmentsList = options.allShipments || options.shipments || shipment.all_shipments || [];
@@ -282,9 +283,19 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       const metaRows = [
         { label: 'INVOICE REF:', val: shipment.invoice_ref || shipment.shipment_number || '___________________', boldVal: true },
         { label: 'CREATED DATE:', val: createdDateStr },
-        { label: 'SHIPMENT DATE:', val: shipmentDateStr },
-        { label: 'TRACKING NUMBER:', val: trackingNumberStr },
-        { label: 'BOX/S #:', val: boxDisplay },
+        {
+          label: 'SHIPMENT DATE:',
+          val: hasShipmentDate ? resolvedShipmentDate : '',
+          isManualWriteLine: !hasShipmentDate,
+          extraSpaceBefore: hasShipmentDate ? 0 : 3.5
+        },
+        {
+          label: 'TRACKING NUMBER:',
+          val: hasTrackingNumber ? rawTrackingNum : '',
+          isManualWriteLine: !hasTrackingNumber,
+          extraSpaceBefore: hasTrackingNumber ? 0 : 3.5
+        },
+        { label: 'BOX/S #:', val: boxDisplay, extraSpaceBefore: !hasTrackingNumber ? 1.0 : 0 },
         { label: 'COURIER:', val: getShipmentCourierDisplay(shipment, items) },
         {
           label: 'TRANSFER SLIP #:',
@@ -322,7 +333,7 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
         doc.text(row.label, rightColX, metaY);
 
         if (row.isManualWriteLine) {
-          const lineStartX = rightColX + 24;
+          const lineStartX = rightColX + 26.5;
           doc.setDrawColor(100, 116, 139);
           doc.setLineWidth(0.3);
           doc.line(lineStartX, metaY + 0.6, rightValX, metaY + 0.6);
@@ -539,13 +550,13 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       });
 
       const c0 = 6;   // #
-      const c1 = 28;  // PART # / MODEL
-      const c3 = 30;  // SERIAL NUMBER
-      const c4 = 36;  // REFERENCE IDS (Repair, CO, AR)
-      const c5 = 24;  // ORIGIN / RECEIVED
+      const c1 = 27;  // PART # / MODEL
+      const c3 = 34;  // SERIAL NUMBER (accommodates 18+ char Apple serials on one line)
+      const c4 = 35;  // REFERENCE IDS (Repair, CO, AR)
+      const c5 = 23;  // ORIGIN / RECEIVED
       const c6 = 15;  // OPENED/SEALED
       const c7 = 10;  // BOX
-      const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7; // DESCRIPTION & STOCK (37mm)
+      const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6 - c7; // DESCRIPTION & STOCK (36mm)
 
       autoTable(doc, {
         startY: tableStartY,
@@ -578,13 +589,18 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
           0: { halign: 'center', cellWidth: c0, textColor: [100, 116, 139] },
           1: { halign: 'left', cellWidth: c1, fontStyle: 'bold' },
           2: { halign: 'left', cellWidth: c2 },
-          3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161] },
+          3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161], cellPadding: { top: 2.2, bottom: 2.2, left: 1.0, right: 1.0 } },
           4: { halign: 'left', cellWidth: c4, fontSize: 6.5, textColor: [30, 41, 59] },
           5: { halign: 'left', cellWidth: c5, fontSize: 6.5, textColor: [51, 65, 85] },
           6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.6 },
           7: { halign: 'center', cellWidth: c7, fontStyle: 'bold' }
         },
         didParseCell: (hookData) => {
+          if (hookData.section === 'body' && hookData.column.index === 3) {
+            const snLen = String(hookData.cell.raw || '').trim().length;
+            if (snLen >= 20) hookData.cell.styles.fontSize = 5.7;
+            else if (snLen >= 17) hookData.cell.styles.fontSize = 6.2;
+          }
           if (hookData.section === 'body' && hookData.column.index === 6) {
             const val = String(hookData.cell.raw || '').toUpperCase();
             if (val === 'OPENED') {
@@ -3402,11 +3418,12 @@ export function buildConsumablesToolsPackingListDoc(shipment = {}, options = {})
   doc.setFillColor(241, 245, 249);
   doc.rect(margin, metaY, contentWidth, 14, 'FD');
 
+  const ctDispatchedDate = resolveDispatchedShipmentDate(shipment);
   const metaCols = [
     { label: 'Packing List #', value: shipment.packing_list_number || shipment.shipment_number || 'CT-PL-DRAFT', width: 38 },
     { label: 'TS Number', value: shipment.ts_number || 'N/A', width: 32 },
     { label: 'Shipment #', value: shipment.shipment_number || 'N/A', width: 42 },
-    { label: 'Date', value: String(shipment.shipment_date || new Date().toISOString().slice(0, 10)).slice(0, 10), width: 26 },
+    { label: 'Shipment Date', value: ctDispatchedDate ? ctDispatchedDate.slice(0, 10) : '____________', width: 26 },
     { label: 'Carrier / Tracking', value: [shipment.carrier || 'Lalamove', shipment.tracking_number].filter(Boolean).join(' · '), width: 48 }
   ];
   let colOffsetX = margin + 3;
@@ -3970,10 +3987,10 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
   });
 
   const c0 = 6;
-  const c1 = 29;
-  const c3 = 31;
-  const c4 = 38;
-  const c5 = 25;
+  const c1 = 28;
+  const c3 = 35; // Widened so 18+ char Apple serials fit cleanly on a single line
+  const c4 = 36;
+  const c5 = 24;
   const c6 = 16;
   const c2 = tableWidth - c0 - c1 - c3 - c4 - c5 - c6;
 
@@ -4007,12 +4024,17 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
       0: { halign: 'center', cellWidth: c0, textColor: [100, 116, 139] },
       1: { halign: 'left', cellWidth: c1, fontStyle: 'bold' },
       2: { halign: 'left', cellWidth: c2 },
-      3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161] },
+      3: { halign: 'center', cellWidth: c3, fontStyle: 'bold', textColor: [3, 105, 161], cellPadding: { top: 2.2, bottom: 2.2, left: 1.0, right: 1.0 } },
       4: { halign: 'left', cellWidth: c4, fontSize: 6.5, textColor: [30, 41, 59] },
       5: { halign: 'left', cellWidth: c5, fontSize: 5.9, textColor: [51, 65, 85] },
       6: { halign: 'center', cellWidth: c6, fontStyle: 'bold', fontSize: 6.4 }
     },
     didParseCell: (hookData) => {
+      if (hookData.section === 'body' && hookData.column.index === 3) {
+        const snLen = String(hookData.cell.raw || '').trim().length;
+        if (snLen >= 20) hookData.cell.styles.fontSize = 5.8;
+        else if (snLen >= 17) hookData.cell.styles.fontSize = 6.3;
+      }
       if (hookData.section === 'body' && hookData.column.index === 6) {
         const val = String(hookData.cell.raw || '').toUpperCase();
         if (val === 'OPENED') {
@@ -4131,9 +4153,12 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
     doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 6, { align: 'right' });
   }
 
-  const explicitSuffixMatch = String(manifestRef || '').match(/(-\d+)$/);
-  const fileSeqSuffix = explicitSuffixMatch ? explicitSuffixMatch[1] : seqSuffix;
-  const fileName = `CTS_PACKING_LIST_${cleanCode}_${dateStamp}${fileSeqSuffix}.pdf`;
+  // Extract the 6-digit MMDDYY date and optional batch sequence suffix (e.g. "-2") from manifestRef
+  // so the date itself (e.g. "CTS-ASPNES-122126") is never mistakenly treated as a sequence suffix and doubled.
+  const manifestDateAndSeqMatch = String(manifestRef || '').match(/-(\d{6})(-\d+)?$/);
+  const fileDateStamp = manifestDateAndSeqMatch ? manifestDateAndSeqMatch[1] : dateStamp;
+  const fileSeqSuffix = manifestDateAndSeqMatch ? (manifestDateAndSeqMatch[2] || '') : seqSuffix;
+  const fileName = `CTS_PACKING_LIST_${cleanCode}_${fileDateStamp}${fileSeqSuffix}.pdf`;
   if (typeof window !== 'undefined' && doc.save) {
     doc.save(fileName);
   }
@@ -4146,7 +4171,7 @@ export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
  * Transfer From / Transfer To branch details, and clean branch handover signatures.
  */
 export function generateSiteToSitePackingListPDF(transfer, options = {}) {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = getPdfDoc({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 14;
@@ -4164,7 +4189,7 @@ export function generateSiteToSitePackingListPDF(transfer, options = {}) {
   const createdDateStr = transfer?.created_at
     ? new Date(transfer.created_at).toLocaleDateString('en-US')
     : new Date().toLocaleDateString('en-US');
-  const pickupDateStr = transfer?.pickup_date || 'Pending Pickup';
+  const resolvedS2sPickupDate = resolveDispatchedShipmentDate(transfer);
   const totalBoxes = Number(transfer?.total_boxes || 1);
   const declaredValuePhp = items.reduce((sum, it) => {
     const usd = resolveItemStockingPrice(it, options.parts || options.partsCatalog) || Number(it.stocking_price || 0);
@@ -4213,34 +4238,69 @@ export function generateSiteToSitePackingListPDF(transfer, options = {}) {
   // Right: Clean Minimalist Metadata Card (matching refined DC packing list proportions)
   const metaW = 78;
   const metaX = pageWidth - margin - metaW;
-  const metaH = 34;
+  const rawS2sTracking = String(transfer?.tracking_number || '').trim();
+  const hasS2sTracking = Boolean(rawS2sTracking && rawS2sTracking.toUpperCase() !== 'N/A');
+  const rawS2sTs = String(transfer?.transfer_slip_number || '').trim();
+  const hasS2sTs = Boolean(rawS2sTs && rawS2sTs.toUpperCase() !== 'N/A');
+  const hasS2sPickupDate = Boolean(resolvedS2sPickupDate);
+
+  const metaRows = [
+    { label: 'TRANSFER REF:', value: String(transferRef), bold: true },
+    { label: 'CREATED DATE:', value: createdDateStr },
+    {
+      label: 'PICKUP DATE:',
+      value: hasS2sPickupDate ? resolvedS2sPickupDate : '',
+      isManualWriteLine: !hasS2sPickupDate,
+      extraSpaceBefore: hasS2sPickupDate ? 0 : 3.5
+    },
+    {
+      label: 'TRACKING NUMBER:',
+      value: hasS2sTracking ? rawS2sTracking : '',
+      isManualWriteLine: !hasS2sTracking,
+      extraSpaceBefore: hasS2sTracking ? 0 : 3.5
+    },
+    { label: 'BOX/S #:', value: `1/${totalBoxes}`, extraSpaceBefore: !hasS2sTracking ? 1.0 : 0 },
+    { label: 'COURIER:', value: transfer?.courier || 'Lalamove' },
+    {
+      label: 'TRANSFER SLIP #:',
+      value: hasS2sTs ? rawS2sTs : '',
+      isManualWriteLine: !hasS2sTs,
+      extraSpaceBefore: hasS2sTs ? 0 : 3.5
+    }
+  ];
+
+  const s2sMetaGap = 4.2;
+  const s2sMetaPadTop = 4.6;
+  const s2sMetaPadBottom = 3.6;
+  const s2sRowsHeight = metaRows.reduce((acc, r, i) => (i === 0 ? 0 : acc + s2sMetaGap + (r.extraSpaceBefore || 0)), 0);
+  const metaH = Math.max(34, s2sMetaPadTop + s2sRowsHeight + s2sMetaPadBottom);
+
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.3);
   doc.roundedRect(metaX, headerTopY, metaW, metaH, 1.5, 1.5, 'FD');
 
-  const metaRows = [
-    { label: 'TRANSFER REF:', value: String(transferRef), bold: true },
-    { label: 'CREATED DATE:', value: createdDateStr },
-    { label: 'PICKUP DATE:', value: pickupDateStr },
-    { label: 'TRACKING NUMBER:', value: transfer?.tracking_number || '________________________' },
-    { label: 'BOX/S #:', value: `1/${totalBoxes}` },
-    { label: 'COURIER:', value: transfer?.courier || 'Lalamove' },
-    { label: 'TRANSFER SLIP #:', value: transfer?.transfer_slip_number || '________________________' }
-  ];
-
+  let ry = headerTopY + s2sMetaPadTop;
   metaRows.forEach((row, i) => {
-    const ry = headerTopY + 4.8 + i * 4.4;
+    if (i > 0) {
+      ry += s2sMetaGap + (row.extraSpaceBefore || 0);
+    }
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.6);
     doc.setTextColor(71, 85, 105);
     doc.text(row.label, metaX + 3, ry);
 
-    doc.setFont('helvetica', row.bold ? 'bold' : 'normal');
-    doc.setFontSize(row.bold ? 7.6 : 7.0);
-    doc.setTextColor(15, 23, 42);
-    const safeVal = doc.splitTextToSize(String(row.value), 44)[0] || '';
-    doc.text(safeVal, metaX + metaW - 3, ry, { align: 'right' });
+    if (row.isManualWriteLine) {
+      doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.3);
+      doc.line(metaX + 29, ry + 0.6, metaX + metaW - 3, ry + 0.6);
+    } else {
+      doc.setFont('helvetica', row.bold ? 'bold' : 'normal');
+      doc.setFontSize(row.bold ? 7.6 : 7.0);
+      doc.setTextColor(15, 23, 42);
+      const safeVal = doc.splitTextToSize(String(row.value), 44)[0] || '';
+      doc.text(safeVal, metaX + metaW - 3, ry, { align: 'right' });
+    }
   });
 
   // ── 3. DIVIDER + SIMPLE TRANSFER FROM / TRANSFER TO BLOCK ─────────────────

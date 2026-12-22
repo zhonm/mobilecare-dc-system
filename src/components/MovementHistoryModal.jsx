@@ -13,12 +13,20 @@ import {
   History,
   RotateCcw,
   Send,
-  Boxes
+  Boxes,
+  MapPin
 } from 'lucide-react';
-import { resolvePartOwnershipDetails, formatTransferDate, formatSiteOwner } from '../services/transferHistoryService.js';
+import {
+  resolvePartOwnershipDetails,
+  formatTransferDate,
+  formatSiteOwner,
+  normalizeSiteCode
+} from '../services/transferHistoryService.js';
 
 export default function MovementHistoryModal({
   targetPart,
+  unit,
+  transferHistory,
   onClose,
   onNavigateTab: propNavigateTab
 }) {
@@ -26,15 +34,37 @@ export default function MovementHistoryModal({
   const appContext = useApp?.() || {};
   const navigateTab = propNavigateTab || appContext.setActiveTab;
 
-  if (!targetPart) return null;
+  const effectivePart = targetPart || unit || null;
+  if (!effectivePart) return null;
 
-  const serialNumber = targetPart.serial_number || targetPart.serialNumber || '';
-  const partNumber = targetPart.part_number || targetPart.partNumber || 'Apple Service Part';
-  const description = targetPart.description || 'Apple Genuine Component';
-  const model = targetPart.iphone_model || targetPart.iphoneModel || '';
+  const serialNumber = effectivePart.serial_number || effectivePart.serialNumber || '';
+  const partNumber = effectivePart.part_number || effectivePart.partNumber || 'Apple Service Part';
+  const description = effectivePart.description || 'Apple Genuine Component';
+  const model = effectivePart.iphone_model || effectivePart.iphoneModel || '';
 
-  const ownershipDetails = resolvePartOwnershipDetails(targetPart);
-  const { currentOwner, movementHistory, transferCount, latestTransferFormatted, transfers } = ownershipDetails;
+  const preloadedTransfers = Array.isArray(transferHistory) && transferHistory.length > 0
+    ? transferHistory
+    : (Array.isArray(effectivePart.transfers) && effectivePart.transfers.length > 0
+        ? effectivePart.transfers
+        : (Array.isArray(effectivePart.transfer_history) && effectivePart.transfer_history.length > 0 ? effectivePart.transfer_history : null));
+  const ownershipDetails = resolvePartOwnershipDetails(effectivePart, preloadedTransfers);
+  const {
+    currentOwner,
+    originSiteCode,
+    originSiteName,
+    originSourceType,
+    movementHistory,
+    transferCount,
+    latestTransferFormatted,
+    transfers
+  } = ownershipDetails;
+
+  const safeMovementHistory = (Array.isArray(movementHistory) ? movementHistory : [])
+    .map(site => (typeof site === 'string' ? site : normalizeSiteCode(site)))
+    .filter(Boolean);
+  const displayOriginName = effectivePart.cts_origin_site || effectivePart.ctsOriginSite || originSiteName || originSiteCode || 'DC';
+  const displayOriginSource = originSourceType || 'Initial Stock';
+  const storedLocationLabel = effectivePart.site_name || effectivePart.siteName || effectivePart.site_code || effectivePart.siteCode || 'Central DC';
 
   const handleCopySerial = () => {
     if (serialNumber && navigator.clipboard) {
@@ -46,6 +76,25 @@ export default function MovementHistoryModal({
 
   const getTransferTypeBadge = (type) => {
     const t = String(type || '').toUpperCase();
+    if (t.includes('CTS')) {
+      const isHold = t.includes('ON HOLD');
+      return {
+        bg: isHold ? '#fef3c7' : '#f0fdfa',
+        color: isHold ? '#b45309' : '#0f766e',
+        border: isHold ? '1px solid #fde68a' : '1px solid #99f6e4',
+        icon: <RotateCcw size={12} />,
+        label: isHold ? 'CTS Transfer (On Hold)' : 'CTS Return to DC'
+      };
+    }
+    if (t.includes('SITE-TO-SITE') || t.includes('S2S')) {
+      return {
+        bg: '#eef2ff',
+        color: '#4338ca',
+        border: '1px solid #c7d2fe',
+        icon: <Send size={12} />,
+        label: 'Site-to-Site Transfer'
+      };
+    }
     if (t.includes('RETURN')) {
       return {
         bg: '#fef3c7',
@@ -179,14 +228,21 @@ export default function MovementHistoryModal({
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)' }}>
-                {(currentOwner ? String(currentOwner).toUpperCase() : formatSiteOwner(targetPart.site_code || 'DC'))}
+                {(currentOwner ? String(currentOwner).toUpperCase() : formatSiteOwner(effectivePart.site_code || effectivePart.siteCode || 'DC'))}
               </span>
               <span className="badge" style={{ background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', fontSize: '11px', fontWeight: 700 }}>
                 Active Owner
               </span>
             </div>
             <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '4px' }}>
-              Stored location: <strong>{targetPart.site_name || targetPart.site_code || 'Central DC'}</strong>
+              Stored location: <strong>{storedLocationLabel}</strong>
+            </div>
+            <div style={{ fontSize: '11.5px', color: '#0369a1', marginTop: '5px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+              <MapPin size={12} color="#0284c7" />
+              <span>Original Origin: <strong>{displayOriginName}</strong></span>
+              <span style={{ background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', borderRadius: '4px', padding: '0px 5px', fontSize: '10px', fontWeight: 700 }}>
+                {displayOriginSource}
+              </span>
             </div>
           </div>
 
@@ -197,23 +253,24 @@ export default function MovementHistoryModal({
               <span>Movement History</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-              {movementHistory.map((site, sIdx) => (
+              {safeMovementHistory.map((site, sIdx) => (
                 <div key={`${site}-${sIdx}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                   <span
                     style={{
-                      background: sIdx === movementHistory.length - 1 ? '#0284c7' : '#ffffff',
-                      color: sIdx === movementHistory.length - 1 ? '#ffffff' : '#0f172a',
-                      border: sIdx === movementHistory.length - 1 ? '1px solid #0284c7' : '1px solid #cbd5e1',
+                      background: sIdx === safeMovementHistory.length - 1 ? '#0284c7' : (sIdx === 0 ? '#f0f9ff' : '#ffffff'),
+                      color: sIdx === safeMovementHistory.length - 1 ? '#ffffff' : (sIdx === 0 ? '#0369a1' : '#0f172a'),
+                      border: sIdx === safeMovementHistory.length - 1 ? '1px solid #0284c7' : (sIdx === 0 ? '1px solid #7dd3fc' : '1px solid #cbd5e1'),
                       borderRadius: '6px',
                       padding: '3px 8px',
                       fontSize: '12px',
                       fontWeight: 700,
                       fontFamily: 'var(--font-sans)'
                     }}
+                    title={sIdx === 0 ? `Original Origin: ${displayOriginName}` : undefined}
                   >
                     {site}
                   </span>
-                  {sIdx < movementHistory.length - 1 && (
+                  {sIdx < safeMovementHistory.length - 1 && (
                     <ArrowRight size={13} color="#94a3b8" />
                   )}
                 </div>
@@ -238,13 +295,30 @@ export default function MovementHistoryModal({
           </div>
 
           {transfers.length === 0 ? (
-            <div style={{ padding: '24px 16px', textAlign: 'center', background: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
-              <Building2 size={28} color="#94a3b8" style={{ margin: '0 auto 8px', display: 'block' }} />
-              <div style={{ fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                No Inter-Site Transfers Recorded Yet
-              </div>
-              <div style={{ fontSize: '12px', color: '#64748b', maxWidth: '420px', margin: '0 auto' }}>
-                This part currently resides at its initial stock location (<strong>{targetPart.site_code || 'DC'}</strong>) under ownership <strong>{currentOwner}</strong>.
+            <div style={{ padding: '20px 16px', background: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+                <div style={{ minWidth: '28px', height: '28px', borderRadius: '50%', background: '#e0f2fe', color: '#0284c7', display: 'flex', alignItems: 'center', justifyContent: 'center', marginTop: '2px' }}>
+                  <MapPin size={14} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', marginBottom: '3px' }}>
+                    Original Origin Recorded &bull; No Subsequent Inter-Site Transfers
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#475569', lineHeight: 1.5 }}>
+                    Origin: <strong>{displayOriginName}</strong> ({displayOriginSource}) &rarr; Current Stock Location: <strong>{storedLocationLabel}</strong> under ownership <strong>{currentOwner}</strong>.
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '6px', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                    {(effectivePart.received_at || effectivePart.dcScanInDate || effectivePart.created_at) && (
+                      <span>Intake Date: <strong>{formatTransferDate(effectivePart.received_at || effectivePart.dcScanInDate || effectivePart.created_at, false)}</strong></span>
+                    )}
+                    {(effectivePart.received_by || effectivePart.receivedBy) && (
+                      <span>Recorded by: <strong>{effectivePart.received_by || effectivePart.receivedBy}</strong></span>
+                    )}
+                    {(effectivePart.po_number || effectivePart.intake_assignment || effectivePart.intakeAssignment) && (
+                      <span>Source / Assignment: <strong>{effectivePart.po_number || effectivePart.intake_assignment || effectivePart.intakeAssignment}</strong></span>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           ) : (
@@ -287,7 +361,7 @@ export default function MovementHistoryModal({
                     {/* Transfer Details */}
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a', fontFamily: 'var(--font-sans)' }}>
                             {xfer.from_site_code} → {xfer.to_site_code}
                           </span>
@@ -314,6 +388,12 @@ export default function MovementHistoryModal({
                           <span>{formatTransferDate(xfer.transfer_date)}</span>
                         </div>
                       </div>
+
+                      {xfer.from_site_name && xfer.from_site_name !== xfer.from_site_code && (
+                        <div style={{ fontSize: '11.5px', color: '#0369a1', marginBottom: '4px', fontWeight: 600 }}>
+                          Origin: {xfer.from_site_name} &rarr; Destination: {xfer.to_site_name || xfer.to_site_code}
+                        </div>
+                      )}
 
                       {/* Ownership Shift */}
                       <div style={{ fontSize: '11.5px', color: '#475569', marginBottom: '4px' }}>

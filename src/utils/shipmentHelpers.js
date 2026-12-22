@@ -31,6 +31,64 @@ export const isShipmentReceived = (sh) => {
 };
 
 /**
+ * Returns true if the shipment is still in a pre-dispatch state (pending, pending_pickup,
+ * on_hold, draft, packed, ready_for_pickup, ready_for_dispatch, staged, preparing)
+ * and has NOT yet been physically dispatched / picked up by a courier.
+ */
+export const isShipmentPreDispatch = (sh) => {
+  if (!sh) return true;
+  if (isShipmentReceived(sh)) return false;
+  const status = String(sh.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (
+    status === 'shipped' ||
+    status === 'in_transit' ||
+    status === 'dispatched' ||
+    status === 'delivered' ||
+    status === 'received' ||
+    status === 'received_confirmed' ||
+    status === 'completed'
+  ) {
+    return false;
+  }
+  if (
+    status === 'draft' ||
+    status === 'pending' ||
+    status === 'pending_pickup' ||
+    status === 'on_hold' ||
+    status === 'packed' ||
+    status === 'ready_for_pickup' ||
+    status === 'ready_for_dispatch' ||
+    status === 'ready' ||
+    status === 'packing' ||
+    status === 'in_progress' ||
+    status === 'staged' ||
+    status === 'preparing' ||
+    status === 'created'
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Resolves the display shipment/dispatch date for Packing Lists.
+ * Always returns '' when the shipment is pending, on hold, draft, or awaiting pickup
+ * so the Shipment Date field stays blank with a write-in line until actually dispatched.
+ */
+export const resolveDispatchedShipmentDate = (sh, fallbackDate = '') => {
+  if (!sh || isShipmentPreDispatch(sh)) return '';
+  const raw = String(
+    sh.pickup_date ||
+    sh.shipment_date ||
+    (sh.dispatched_at ? String(sh.dispatched_at).slice(0, 10) : '') ||
+    fallbackDate ||
+    ''
+  ).trim();
+  if (!raw || raw.toUpperCase() === 'N/A' || raw.toLowerCase() === 'pending pickup') return '';
+  return raw;
+};
+
+/**
  * Returns the lifecycle progression rank of a shipment status.
  * draft (0) < packing (1) < pending_pickup (2) < shipped (3) < received_confirmed (4)
  */

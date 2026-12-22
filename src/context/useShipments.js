@@ -5,8 +5,8 @@ import { isUUID, safeUUID, toValidUUID, isExplicitlyCleared, canUserDeleteRecord
 import { unmarkDeletedShipmentIds, unmarkDeletedSerials } from '../services/deletionRegistryService';
 import { queuedSavedRecordsUpsert } from '../utils/savedRecordsQueue';
 import { isShipmentArchived, fetchArchivedShipmentsFromCloud } from '../utils/archiveManager';
-import { getTodayDateString, isShipmentReceived, detectRecommendedShippingMode, formatCourierWithMode } from '../utils/shipmentHelpers';
-import { formatSiteOwner, normalizeSiteCode, recordBatchTransfers } from '../services/transferHistoryService';
+import { getTodayDateString, isShipmentReceived, isShipmentPreDispatch, detectRecommendedShippingMode, formatCourierWithMode } from '../utils/shipmentHelpers';
+import { formatSiteOwner, normalizeSiteCode, recordBatchTransfers, sanitizeMovementHistory } from '../services/transferHistoryService';
 import { getDefaultRolePosition } from '../constants/roles';
 
 export function useShipments({
@@ -682,9 +682,9 @@ export function useShipments({
       existingShipment?.prepared_by_role_position ||
       (!isUpdate ? (currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : '')) : '');
 
-    const isPrePickupStatus = shipmentData.status === 'pending_pickup' || shipmentData.status === 'draft' || shipmentData.status === 'ready_for_pickup' || shipmentData.status === 'ready_for_dispatch';
+    const isPrePickupStatus = isShipmentPreDispatch(shipmentData);
     const cleanShipmentDate = isPrePickupStatus
-      ? (shipmentData.shipment_date || '')
+      ? ''
       : (shipmentData.shipment_date || shipmentData.pickup_date || '');
 
     const cleanPickupDate = isPrePickupStatus
@@ -795,9 +795,7 @@ export function useShipments({
           const s = String(u.serial_number || '').trim().toUpperCase();
           if (serialsInShipment.has(s)) {
             existingMatched.add(s);
-            const baseHistory = Array.isArray(u.movement_history) && u.movement_history.length > 0
-              ? [...u.movement_history]
-              : ['DC'];
+            const baseHistory = sanitizeMovementHistory(u.movement_history, u);
             if (!isDraft && destCode && baseHistory[baseHistory.length - 1] !== destCode) {
               baseHistory.push(destCode);
             }
@@ -834,7 +832,12 @@ export function useShipments({
             if (!shouldBackfillAll && !isCtsItem) return;
             const s = String(it.serial_number || it.serialNumber || '').trim().toUpperCase();
             if (s && !existingMatched.has(s)) {
-              const newMovement = ['DC'];
+              const newMovement = [];
+              if (isCtsItem && it.cts_origin_site) {
+                const ctsOrig = normalizeSiteCode(it.cts_origin_site);
+                if (ctsOrig && ctsOrig !== 'DC') newMovement.push(ctsOrig);
+              }
+              newMovement.push('DC');
               if (destCode && destCode !== 'DC') newMovement.push(destCode);
               updatedInv.push({
                 id: it.id || `unit-${s}`,
@@ -1385,9 +1388,7 @@ export function useShipments({
           updatedInv = (prev || []).map(u => {
             const s = String(u.serial_number || '').trim().toUpperCase();
             if (serialsInShipment.has(s)) {
-              const baseHistory = Array.isArray(u.movement_history) && u.movement_history.length > 0
-                ? [...u.movement_history]
-                : ['DC'];
+              const baseHistory = sanitizeMovementHistory(u.movement_history, u);
               if (destCode && baseHistory[baseHistory.length - 1] !== destCode) {
                 baseHistory.push(destCode);
               }

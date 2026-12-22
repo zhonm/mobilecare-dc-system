@@ -6235,8 +6235,11 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
                       // Serial details object for dossier modal
                       const serialDetails = {
+                        ...u,
                         serialNumber,
+                        serial_number: serialNumber,
                         partNumber,
+                        part_number: partNumber,
                         description: u.description || '',
                         iphoneModel: u.model || u.iphone_model || resolveCanonicalIPhoneModel(u.description),
                         siteId: u.site_id || u.siteId || activeSiteObj?.id,
@@ -6246,9 +6249,16 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                         statusBadgeLabel: 'In Stock at Branch',
                         statusBadgeType: 'site',
                         currentOwner: u.currentOwner || (u.site_code ? `${u.site_code}_MSPI-OWNED` : 'DC_STOCK'),
-                        movementHistory: u.movementHistory || [],
+                        movementHistory: u.movementHistory || u.movement_history || [],
                         movementTrail: u.movementTrail || '',
-                        transferCount: u.transferCount || 0,
+                        transferCount: u.transferCount || u.transfer_count || 0,
+                        isCts: Boolean(u.is_cts || u.cts_origin_site),
+                        ctsOriginSite: u.cts_origin_site || null,
+                        ctsRepairId: u.cts_repair_id || null,
+                        ctsCoNumber: u.cts_co_number || null,
+                        ctsArNumber: u.cts_ar_number || null,
+                        ctsStockType: u.cts_stock_type || null,
+                        ctsReceivedDate: u.cts_received_date || null,
                         agingDays: days,
                         agingBracket: u.aging_bracket,
                         receivedDate: u.received_date || u.last_received || '—'
@@ -6448,13 +6458,15 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                               <button
                                 type="button"
                                 onClick={() => setMovementModalPart({
+                                  ...u,
+                                  serial_number: serialNumber,
                                   part_number: partNumber,
                                   description: u.description,
                                   iphone_model: u.model || u.iphone_model,
                                   site_code: u.site_code || activeSiteObj?.code || 'DC',
                                   site_name: u.site_name || activeSiteObj?.name || 'Distribution Center',
                                   current_owner: u.currentOwner,
-                                  movement_history: u.movementHistory
+                                  movement_history: u.movementHistory || u.movement_history
                                 })}
                                 style={{
                                   border: '1px solid #bae6fd',
@@ -6579,13 +6591,15 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                                 className="btn btn-secondary btn-sm"
                                 style={{ fontSize: '11px', padding: '3px 7px', color: '#0284c7', borderColor: '#bae6fd', background: '#f0f9ff', borderRadius: '5px', fontWeight: 600 }}
                                 onClick={() => setMovementModalPart({
+                                  ...u,
+                                  serial_number: serialNumber,
                                   part_number: partNumber,
                                   description: u.description,
                                   iphone_model: u.model || u.iphone_model,
                                   site_code: u.site_code || activeSiteObj?.code || 'DC',
                                   site_name: u.site_name || activeSiteObj?.name || 'Distribution Center',
                                   current_owner: u.currentOwner,
-                                  movement_history: u.movementHistory
+                                  movement_history: u.movementHistory || u.movement_history
                                 })}
                                 title="View transfer movement trail"
                               >

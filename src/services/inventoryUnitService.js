@@ -4,6 +4,7 @@ import { unmarkDeletedSerials } from './deletionRegistryService';
 import { getPartCategory, resolvePartCategoryUUID } from '../utils/categoryFilter';
 import { queuedSavedRecordsUpsert } from '../utils/savedRecordsQueue';
 import { saveInventoryToLocalStorage, isUUID } from '../utils/appContextHelpers';
+import { sanitizeMovementHistory } from './transferHistoryService';
 
 export const executeSaveUnitsToSupabase = async ({
   units,
@@ -51,6 +52,7 @@ export const executeSaveUnitsToSupabase = async ({
       const partId = existingPartsMap.get(pn) || u.part_id;
       const assign = u.intake_assignment || u.notes || 'MDC - Forecasting';
       const dbStatus = VALID_DB_STATUSES.has(u.status) ? u.status : (u.status === 'outtake' ? 'returned' : 'in_stock');
+      const cleanMovementHistory = sanitizeMovementHistory(u.movement_history, u);
       const metaPayload = {
         lifecycle_status: u.status || 'in_stock',
         work_order_number: u.work_order_number || null,
@@ -64,9 +66,21 @@ export const executeSaveUnitsToSupabase = async ({
         site_code: u.site_code || null,
         site_name: u.site_name || null,
         current_owner: u.current_owner || null,
-        movement_history: u.movement_history || null,
-        transfer_count: u.transfer_count || 0,
-        latest_transfer_date: u.latest_transfer_date || null
+        movement_history: cleanMovementHistory,
+        transfer_count: Math.max(Number(u.transfer_count) || 0, cleanMovementHistory.length > 1 ? cleanMovementHistory.length - 1 : 0),
+        latest_transfer_date: u.latest_transfer_date || null,
+        previous_site_code: u.previous_site_code || null,
+        s2s_origin_site_code: u.s2s_origin_site_code || null,
+        po_number: u.po_number || null,
+        cts_origin_site: u.cts_origin_site || null,
+        cts_repair_id: u.cts_repair_id || null,
+        cts_co_number: u.cts_co_number || null,
+        cts_ar_number: u.cts_ar_number || null,
+        cts_stock_type: u.cts_stock_type || null,
+        cts_model: u.cts_model || null,
+        cts_received_date: u.cts_received_date || null,
+        cts_part_description: u.cts_part_description || null,
+        cts_remarks: u.cts_remarks || null
       };
       const encodedNotes = `${assign} | __META__:${JSON.stringify(metaPayload)}`;
 

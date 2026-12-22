@@ -22,7 +22,7 @@ import { getPartCategory, resolvePartCategoryUUID } from '../utils/categoryFilte
 import { queuedSavedRecordsUpsert, flushSavedRecordsQueue } from '../utils/savedRecordsQueue';
 import { cleanSerialNumberInput } from '../utils/serialTracker';
 import { resolveSiteFromSheetOrCode } from '../utils/siteResolver';
-import { formatSiteOwner, normalizeSiteCode, recordPartTransfer } from '../services/transferHistoryService';
+import { formatSiteOwner, normalizeSiteCode, recordPartTransfer, recordBatchTransfers, sanitizeMovementHistory, buildCtsTransferNotes } from '../services/transferHistoryService';
 import { buildScanInAuditRecord, appendScanInAuditRecords, isDcAuditSite } from '../services/scanInAuditService';
 import { parseKgbUsedFile, matchAndReconcileKgbConsumption, MASTER_USED_PARTS_REGISTRY_DOC_ID } from '../utils/kgbConsumptionEngine';
 import { isCtsUnit, getCtsAccessPolicy } from '../utils/ctsPermissions';
@@ -1151,6 +1151,7 @@ export function useInventory({
         if (pId && targetSiteId) {
           const assign = resolveUnitAssignment(u);
           const dbStatus = VALID_DB_STATUSES.has(u.status) ? u.status : (u.status === 'outtake' ? 'returned' : 'in_stock');
+          const cleanMovementHistory = sanitizeMovementHistory(u.movement_history, u);
           const metaPayload = {
             part_number: cleanPN,
             description: u.description || null,
@@ -1166,6 +1167,13 @@ export function useInventory({
             transferred_to_site_code: u.transferred_to_site_code || null,
             site_code: u.site_code || matchedSite?.code || null,
             site_name: u.site_name || matchedSite?.name || null,
+            current_owner: u.current_owner || null,
+            movement_history: cleanMovementHistory,
+            transfer_count: Math.max(Number(u.transfer_count) || 0, cleanMovementHistory.length > 1 ? cleanMovementHistory.length - 1 : 0),
+            latest_transfer_date: u.latest_transfer_date || null,
+            previous_site_code: u.previous_site_code || null,
+            s2s_origin_site_code: u.s2s_origin_site_code || null,
+            po_number: u.po_number || null,
             iphone_model: u.iphone_model || u.cts_model || null,
             cts_model: u.cts_model || null,
             cts_repair_id: u.cts_repair_id || null,
@@ -1436,52 +1444,6 @@ export function useInventory({
     const nowIso = new Date().toISOString();
 
     const normDest = normalizeSiteCode(resolvedSiteCode);
-    let newMovementHistory;
-    if (allowOverride) {
-      const prevNorm = normalizeSiteCode(previousSiteCode || existingUnit?.site_code || 'POD');
-      const baseHistory = Array.isArray(existingUnit?.movement_history) && existingUnit.movement_history.length > 0
-        ? [...existingUnit.movement_history]
-        : (prevNorm !== normDest ? [prevNorm] : ['DC']);
-
-      if (baseHistory[baseHistory.length - 1] !== normDest) {
-        baseHistory.push(normDest);
-      }
-      newMovementHistory = baseHistory;
-
-      // Record transfer audit trail entry immutably (e.g. POD -> DC)
-      recordPartTransfer({
-        partNumber: cleanPN,
-        serialNumber: cleanSerial,
-        fromSiteCode: prevNorm,
-        toSiteCode: normDest,
-        fromOwner: formatSiteOwner(prevNorm),
-        toOwner: formatSiteOwner(normDest),
-        transferType: 'Return',
-        userName: currentUser?.fullName || 'Warehouse Staff',
-        userId: currentUser?.id || null,
-        manifestRef: previousManifestRef || null,
-        notes: overrideReason || 'Returned to DC — Authorized Stock Reassignment',
-        transferDate: nowIso
-      });
-    } else {
-      newMovementHistory = [normDest];
-      // Record initial inbound intake
-      recordPartTransfer({
-        partNumber: cleanPN,
-        serialNumber: cleanSerial,
-        fromSiteCode: 'Supplier',
-        toSiteCode: normDest,
-        fromOwner: 'supplier',
-        toOwner: formatSiteOwner(normDest),
-        transferType: 'Inbound Intake',
-        userName: currentUser?.fullName || 'Warehouse Staff',
-        userId: currentUser?.id || null,
-        manifestRef: matchedPo?.po_number || null,
-        notes: effectiveAssignment,
-        transferDate: nowIso
-      });
-    }
-
     const hasCtsDetails = Boolean(ctsDetails && typeof ctsDetails === 'object');
     const cleanCtsModel = hasCtsDetails ? String(ctsDetails.model || '').trim() || null : null;
     const cleanCtsRepairId = hasCtsDetails ? String(ctsDetails.repairId || '').trim().toUpperCase() || null : null;
@@ -1500,7 +1462,84 @@ export function useInventory({
       }
     }
 
+    const ctsOriginCode = cleanCtsOriginSite ? normalizeSiteCode(cleanCtsOriginSite) : null;
     const isManualCtsUnit = effectiveAssignment === 'CTS - Convert to Stock' || initialStatus === 'on_hold' || hasCtsDetails;
+
+    let newMovementHistory;
+    if (allowOverride) {
+      const prevNorm = normalizeSiteCode(previousSiteCode || cleanCtsOriginSite || existingUnit?.site_code || 'POD');
+      const existingCleanHistory = sanitizeMovementHistory(existingUnit?.movement_history, existingUnit);
+      const baseHistory = existingCleanHistory.length > 0
+        ? [...existingCleanHistory]
+        : (prevNorm !== normDest ? [prevNorm] : ['DC']);
+
+      if (baseHistory[baseHistory.length - 1] !== normDest) {
+        baseHistory.push(normDest);
+      }
+      newMovementHistory = baseHistory;
+
+      // Record transfer audit trail entry immutably (e.g. POD -> DC)
+      recordPartTransfer({
+        partNumber: cleanPN,
+        serialNumber: cleanSerial,
+        fromSiteCode: prevNorm,
+        fromSiteName: cleanCtsOriginSite || previousSiteCode || prevNorm,
+        toSiteCode: normDest,
+        toSiteName: targetSiteName || (normDest === 'DC' ? 'Distribution Center (DC-MDC)' : resolvedSiteCode),
+        fromOwner: formatSiteOwner(prevNorm),
+        toOwner: formatSiteOwner(normDest),
+        transferType: isManualCtsUnit ? 'CTS Return to DC' : 'Return',
+        userName: currentUser?.fullName || 'Warehouse Staff',
+        userId: currentUser?.id || null,
+        manifestRef: cleanCtsCoNumber || cleanCtsRepairId || previousManifestRef || null,
+        notes: overrideReason || 'Returned to DC — Authorized Stock Reassignment',
+        transferDate: nowIso
+      });
+    } else if (isManualCtsUnit && ctsOriginCode && ctsOriginCode !== normDest) {
+      newMovementHistory = [ctsOriginCode, normDest];
+      recordPartTransfer({
+        partNumber: cleanPN,
+        serialNumber: cleanSerial,
+        fromSiteCode: ctsOriginCode,
+        fromSiteName: cleanCtsOriginSite,
+        toSiteCode: normDest,
+        toSiteName: targetSiteName || (normDest === 'DC' ? 'Distribution Center (DC-MDC)' : resolvedSiteCode),
+        fromOwner: formatSiteOwner(ctsOriginCode),
+        toOwner: formatSiteOwner(normDest),
+        transferType: initialStatus === 'on_hold' ? 'CTS Transfer (On Hold)' : (normDest === 'DC' ? 'CTS Return to DC' : 'CTS Intake'),
+        userName: currentUser?.fullName || 'Warehouse Staff',
+        userId: currentUser?.id || null,
+        manifestRef: cleanCtsCoNumber || cleanCtsRepairId || matchedPo?.po_number || null,
+        notes: buildCtsTransferNotes({
+          cts_origin_site: cleanCtsOriginSite,
+          cts_repair_id: cleanCtsRepairId,
+          cts_co_number: cleanCtsCoNumber,
+          cts_ar_number: cleanCtsArNumber,
+          cts_stock_type: cleanCtsStockType,
+          cts_received_date: cleanCtsReceivedDate
+        }, effectiveAssignment),
+        transferDate: effectiveReceivedAt
+      });
+    } else {
+      newMovementHistory = [normDest];
+      // Record initial inbound intake
+      recordPartTransfer({
+        partNumber: cleanPN,
+        serialNumber: cleanSerial,
+        fromSiteCode: 'Supplier',
+        fromSiteName: matchedPo?.po_number ? `Apple Supplier (${matchedPo.po_number})` : 'Apple Supplier',
+        toSiteCode: normDest,
+        toSiteName: targetSiteName || (normDest === 'DC' ? 'Distribution Center (DC-MDC)' : resolvedSiteCode),
+        fromOwner: 'SUPPLIER',
+        toOwner: formatSiteOwner(normDest),
+        transferType: 'Inbound Intake',
+        userName: currentUser?.fullName || 'Warehouse Staff',
+        userId: currentUser?.id || null,
+        manifestRef: matchedPo?.po_number || null,
+        notes: effectiveAssignment,
+        transferDate: nowIso
+      });
+    }
     const newUnit = {
       id: (existingUnit?.id && !(isManualCtsUnit && String(existingUnit.id).startsWith('unit-fixably-')))
         ? existingUnit.id
@@ -1815,6 +1854,7 @@ export function useInventory({
     const newPartsToAdd = [];
     const newUnits = [];
     const auditRecs = [];
+    const ctsTransferEntries = [];
     let skippedCount = 0;
 
     for (const row of rows) {
@@ -1869,7 +1909,21 @@ export function useInventory({
         }
       }
 
-      const prevHistory = Array.isArray(existingUnit?.movement_history) ? existingUnit.movement_history : [];
+      const ctsOriginCode = cleanCtsOriginSite
+        ? normalizeSiteCode(cleanCtsOriginSite)
+        : (existingUnit?.site_code ? normalizeSiteCode(existingUnit.site_code) : null);
+      const cleanMovementHistory = sanitizeMovementHistory(
+        existingUnit?.movement_history,
+        {
+          ...existingUnit,
+          cts_origin_site: cleanCtsOriginSite || existingUnit?.cts_origin_site || null,
+          site_code: targetSiteCode
+        }
+      );
+      if (cleanMovementHistory[cleanMovementHistory.length - 1] !== normDest) {
+        cleanMovementHistory.push(normDest);
+      }
+
       const preservedCtsId = (existingUnit?.id && !String(existingUnit.id).startsWith('unit-fixably-'))
         ? existingUnit.id
         : `unit-cts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1918,25 +1972,35 @@ export function useInventory({
         created_by_site_id: currentUser?.siteId || targetSiteId,
         stocking_price: Number(part.stocking_price) > 0 ? Number(part.stocking_price) : (Number(row.stocking_price) || 99),
         current_owner: formatSiteOwner(normDest),
-        movement_history: [
-          ...prevHistory,
-          {
-            date: nowIso,
-            from_site: cleanCtsOriginSite || existingUnit?.site_code || 'ORIGIN SITE',
-            to_site: targetSiteCode,
-            owner: formatSiteOwner(normDest),
-            status: 'On Hold (CTS In-Transit to DC)',
-            by: currentUser?.fullName || 'Warehouse Staff',
-            notes: cleanCtsRemarks
-              ? `Imported via CTS Site Packing List Center (On Hold) — ${cleanCtsRemarks}`
-              : 'Imported via CTS Site Packing List Center (On Hold pending DC arrival)'
-          }
-        ],
-        transfer_count: (Number(existingUnit?.transfer_count) || 0) + (existingUnit ? 1 : 0),
+        movement_history: cleanMovementHistory,
+        transfer_count: cleanMovementHistory.length > 1 ? cleanMovementHistory.length - 1 : 0,
         latest_transfer_date: nowIso
       };
 
       newUnits.push(newUnit);
+      if (ctsOriginCode && ctsOriginCode !== normDest) {
+        ctsTransferEntries.push({
+          partNumber: part.part_number,
+          serialNumber: cleanSerial !== 'N/A' ? cleanSerial : null,
+          fromSiteCode: ctsOriginCode,
+          fromSiteName: cleanCtsOriginSite || ctsOriginCode,
+          toSiteCode: normDest,
+          toSiteName: targetSiteName || 'Distribution Center (DC-MDC)',
+          fromOwner: formatSiteOwner(ctsOriginCode),
+          toOwner: formatSiteOwner(normDest),
+          transferType: 'CTS Transfer (On Hold)',
+          userName: currentUser?.fullName || 'Warehouse Staff',
+          userId: currentUser?.id || null,
+          manifestRef: cleanCtsCoNumber || cleanCtsRepairId || null,
+          notes: buildCtsTransferNotes(
+            newUnit,
+            cleanCtsRemarks
+              ? `Imported via CTS Site Packing List Center (On Hold) — ${cleanCtsRemarks}`
+              : 'Imported via CTS Site Packing List Center (On Hold pending DC arrival)'
+          ),
+          transferDate: effectiveReceivedAt
+        });
+      }
       auditRecs.push(
         buildScanInAuditRecord(newUnit, {
           originSite: cleanCtsOriginSite || 'Origin Service Site',
@@ -1989,6 +2053,10 @@ export function useInventory({
       persistCtsRegistry(normalized, { immediate: true });
       return normalized;
     });
+
+    if (ctsTransferEntries.length > 0) {
+      try { recordBatchTransfers(ctsTransferEntries); } catch (e) {}
+    }
 
     try {
       appendScanInAuditRecords(auditRecs, { userName: currentUser?.fullName || 'Warehouse Staff' }).catch(() => {});
@@ -2100,7 +2168,18 @@ export function useInventory({
         }
       }
 
-      const prevHistory = Array.isArray(existing?.movement_history) ? existing.movement_history : [];
+      const cleanMovementHistory = sanitizeMovementHistory(
+        existing?.movement_history,
+        {
+          ...existing,
+          cts_origin_site: cleanCtsOriginSite || existing?.cts_origin_site || null,
+          site_code: targetSiteCode
+        }
+      );
+      if (cleanMovementHistory[cleanMovementHistory.length - 1] !== normDest) {
+        cleanMovementHistory.push(normDest);
+      }
+
       const preservedCtsId = (existing?.id && !String(existing.id).startsWith('unit-fixably-'))
         ? existing.id
         : `unit-cts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -2142,18 +2221,8 @@ export function useInventory({
         received_by: existing?.received_by || currentUser?.fullName || 'Warehouse Staff',
         stocking_price: Number(part.stocking_price) > 0 ? Number(part.stocking_price) : (Number(row.stocking_price) || 99),
         current_owner: existing?.current_owner || formatSiteOwner(normDest),
-        movement_history: [
-          ...prevHistory,
-          {
-            date: nowIso,
-            from_site: cleanCtsOriginSite || 'ORIGIN SITE',
-            to_site: targetSiteCode,
-            owner: existing?.current_owner || formatSiteOwner(normDest),
-            status: existing ? 'Revised via Resubmitted CTS XLSX' : 'Added via Resubmitted CTS XLSX',
-            by: currentUser?.fullName || 'Warehouse Staff',
-            notes: cleanCtsRemarks || 'Updated existing On Hold CTS shipment'
-          }
-        ],
+        movement_history: cleanMovementHistory,
+        transfer_count: cleanMovementHistory.length > 1 ? cleanMovementHistory.length - 1 : 0,
         latest_transfer_date: nowIso
       };
 
@@ -2329,19 +2398,11 @@ export function useInventory({
         if (!targetSet.has(cleanSerial)) return u;
         if (u.status !== 'on_hold') return u;
 
-        const prevHistory = Array.isArray(u.movement_history) ? u.movement_history : [];
-        const nextHistory = [
-          ...prevHistory,
-          {
-            date: nowIso,
-            from_site: u.cts_origin_site || u.previous_site_code || 'ORIGIN SITE',
-            to_site: u.site_code || 'DC-MDC',
-            owner: u.current_owner || 'DC-MDC',
-            status: 'Confirmed Received at DC',
-            by: confirmerName,
-            notes: 'CTS transfer confirmed received at DC without issues'
-          }
-        ];
+        const normDest = normalizeSiteCode(u.site_code || 'DC-MDC');
+        const nextHistory = sanitizeMovementHistory(u.movement_history, u);
+        if (nextHistory[nextHistory.length - 1] !== normDest) {
+          nextHistory.push(normDest);
+        }
 
         const nextUnit = {
           ...u,
@@ -2358,7 +2419,10 @@ export function useInventory({
           received_confirmed_at: nowIso,
           received_confirmed_by: confirmerName,
           updated_at: nowIso,
-          movement_history: nextHistory
+          current_owner: formatSiteOwner(normDest),
+          movement_history: nextHistory,
+          transfer_count: nextHistory.length > 1 ? nextHistory.length - 1 : 0,
+          latest_transfer_date: nowIso
         };
         confirmedUnits.push(nextUnit);
         return nextUnit;
@@ -2377,6 +2441,34 @@ export function useInventory({
     if (confirmedUnits.length === 0) {
       return { success: false, confirmedCount: 0, confirmedSerials: [] };
     }
+
+    // Record immutable transfer history entries (Origin Branch -> DC) for confirmed CTS receipt
+    try {
+      const confirmedXfers = confirmedUnits.map(unit => {
+        const rawOrigin = unit.cts_origin_site || unit.previous_site_code || null;
+        const fromCode = rawOrigin ? normalizeSiteCode(rawOrigin) : 'DC';
+        const toCode = normalizeSiteCode(unit.site_code || 'DC-MDC');
+        return {
+          partNumber: unit.part_number,
+          serialNumber: unit.serial_number && unit.serial_number !== 'N/A' ? unit.serial_number : null,
+          fromSiteCode: fromCode,
+          fromSiteName: rawOrigin || fromCode,
+          toSiteCode: toCode,
+          toSiteName: unit.site_name || 'Distribution Center (DC-MDC)',
+          fromOwner: formatSiteOwner(fromCode),
+          toOwner: formatSiteOwner(toCode),
+          transferType: 'CTS Return to DC',
+          userName: confirmerName,
+          userId: currentUser?.id || null,
+          manifestRef: unit.cts_co_number || unit.cts_repair_id || null,
+          notes: buildCtsTransferNotes(unit, `CTS transfer confirmed received at DC by ${confirmerName}`),
+          transferDate: nowIso
+        };
+      });
+      if (confirmedXfers.length > 0) {
+        recordBatchTransfers(confirmedXfers);
+      }
+    } catch (e) {}
 
     // Record permanent audit trail entries for confirmed CTS receipt
     try {
@@ -3224,7 +3316,11 @@ export function useInventory({
         created_by_site_id: existingUnit?.created_by_site_id || itemSiteId,
         stocking_price: resolvedStockingPrice,
         current_owner: isItemDc ? 'DC_MSPI-OWNED' : (item.current_owner || item.currentOwner || existingUnit?.current_owner || null),
-        movement_history: item.movement_history || item.movementHistory || existingUnit?.movement_history || null,
+        movement_history: sanitizeMovementHistory(item.movement_history || item.movementHistory || existingUnit?.movement_history || null, {
+          ...existingUnit,
+          ...item,
+          site_code: itemSiteCode
+        }),
         transfer_count: item.transfer_count ?? item.transferCount ?? existingUnit?.transfer_count ?? 0,
         latest_transfer_date: item.latest_transfer_date || item.latestTransfer?.receivedDate || existingUnit?.latest_transfer_date || null,
         is_summary_only: Boolean(item.summary_only),

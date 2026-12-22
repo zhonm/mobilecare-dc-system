@@ -172,9 +172,39 @@ export function applyS2STransferToUnits(inventoryUnits = [], transfer, action = 
     }
 
     if (action === 'confirm_receive') {
-      const baseHistory = Array.isArray(u.movement_history) && u.movement_history.length > 0
-        ? [...u.movement_history]
-        : [originShortCode];
+      const rawHistory = Array.isArray(u.movement_history) ? u.movement_history : [];
+      const baseHistory = [];
+      const normCode = (rawVal) => {
+        const clean = String(rawVal || '').trim().toUpperCase().split(/\s*[—–|]\s*/)[0].replace(/^(ASP|APP)[-\s]+/, '').trim();
+        const code = (clean === 'DC-MDC' || clean === 'SITE-DC' || clean === 'MDC') ? 'DC' : clean;
+        if (!code || code === '[OBJECT OBJECT]' || code === 'ORIGIN SITE') return '';
+        return code;
+      };
+      const pushCode = (rawVal) => {
+        const code = normCode(rawVal);
+        if (code && baseHistory[baseHistory.length - 1] !== code) {
+          baseHistory.push(code);
+        }
+      };
+      const ctsOriginCode = u.cts_origin_site ? normCode(u.cts_origin_site) : '';
+      if (ctsOriginCode) pushCode(ctsOriginCode);
+
+      const objectEntries = rawHistory.filter(e => e && typeof e === 'object');
+      const stringEntries = rawHistory.filter(e => typeof e === 'string').map(normCode).filter(Boolean);
+      const isSpuriousLeadingDc = Boolean(ctsOriginCode && ctsOriginCode !== 'DC' && stringEntries[0] === 'DC');
+
+      objectEntries.forEach((entry) => {
+        if (entry.from_site || entry.from_site_code) pushCode(entry.from_site || entry.from_site_code);
+        if (entry.to_site || entry.to_site_code) pushCode(entry.to_site || entry.to_site_code);
+      });
+      stringEntries.forEach((code, idx) => {
+        if (idx === 0 && isSpuriousLeadingDc) {
+          pushCode('DC');
+          return;
+        }
+        pushCode(code);
+      });
+      if (baseHistory.length === 0) pushCode(originShortCode);
       if (destShortCode && baseHistory[baseHistory.length - 1] !== destShortCode) {
         baseHistory.push(destShortCode);
       }

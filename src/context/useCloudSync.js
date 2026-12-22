@@ -3,6 +3,7 @@ import seedData from '../data/seedData.json';
 import { supabase, clearStaleSupabaseAuthStorage } from '../supabase/client';
 import dbStorage from '../utils/dbStorage';
 import { normalizeInventoryUnits, isProvincialSite } from '../utils/partResolver';
+import { mergeTransferHistoryRecords, sanitizeMovementHistory } from '../services/transferHistoryService';
 import { resolveSafeRegion, normalizeCanonicalPartDescription } from '../constants/config';
 import { enrichSiteWithDirectory } from '../constants/branchDirectory.js';
 import { defaultPartsCatalog } from '../data/defaultCatalog.js';
@@ -55,7 +56,7 @@ import {
   persistPartsCatalog,
   FULL_MERGED_CATALOG_MIN_PARTS
 } from '../utils/gsxCatalogImporter.js';
-import { buildSerialDictionary, healShipmentItem, isUnknownPn, isUnknownDesc, getShipmentRiderName, isShipmentReceived, resolveMergedShipmentStatus } from '../utils/shipmentHelpers';
+import { buildSerialDictionary, healShipmentItem, isUnknownPn, isUnknownDesc, getShipmentRiderName, isShipmentReceived, isShipmentPreDispatch, resolveMergedShipmentStatus } from '../utils/shipmentHelpers';
 import {
   ARCHIVE_CUTOFF_DAYS,
   getArchiveCutoffDate,
@@ -1149,12 +1150,14 @@ export function useCloudSync({
               'deleted_unit_serials_registry',
               'master_fixably_inventory_snapshot',
               'master_cts_stock_registry',
-              'master_site_to_site_transfers_registry'
+              'master_site_to_site_transfers_registry',
+              'part_transfer_history_registry'
             ];
             const PMG_HEAVY_IDS = [
               'master_branch_inventory_registry',
               'master_used_parts_registry',
-              'master_fixably_inventory_snapshot'
+              'master_fixably_inventory_snapshot',
+              'part_transfer_history_registry'
             ];
             const PMG_LIGHT_IDS = PMG_DOC_IDS.filter(id => !PMG_HEAVY_IDS.includes(id));
 
@@ -1291,7 +1294,8 @@ export function useCloudSync({
             'cleared_sites_registry',
             'master_fixably_inventory_snapshot',
             'master_cts_stock_registry',
-            'master_site_to_site_transfers_registry'
+            'master_site_to_site_transfers_registry',
+            'part_transfer_history_registry'
           ];
           const HEAVY_DOC_IDS = [
             LIVE_MASTER_RECORD_ID,
@@ -1299,7 +1303,8 @@ export function useCloudSync({
             'live_master_dc_inventory',
             'master_branch_inventory_registry',
             'master_fixably_inventory_snapshot',
-            'master_used_parts_registry'
+            'master_used_parts_registry',
+            'part_transfer_history_registry'
           ];
           const LIGHTWEIGHT_SYSTEM_DOC_IDS = SYSTEM_DOC_IDS.filter(id => !HEAVY_DOC_IDS.includes(id));
 
@@ -3002,14 +3007,17 @@ export function useCloudSync({
               const resolvedCarrier = dbS.carrier || dbS.courier || existing?.carrier || existing?.courier || '';
               const resolvedTrackingNumber = (dbS.tracking_number && String(dbS.tracking_number).trim()) || existing?.tracking_number || '';
               const resolvedBookingId = (dbS.booking_id && String(dbS.booking_id).trim()) || existing?.booking_id || resolvedTrackingNumber || '';
-              const resolvedPickupDate = dbS.pickup_date || dbS.shipment_date || existing?.pickup_date || existing?.shipment_date || '';
+              const mergedLifecycle = resolveMergedShipmentStatus(existing, dbS);
+              const isMergedPreDispatch = isShipmentPreDispatch({ status: mergedLifecycle.status });
+              const resolvedPickupDate = isMergedPreDispatch
+                ? ''
+                : (dbS.pickup_date || dbS.shipment_date || existing?.pickup_date || existing?.shipment_date || '');
               const resolvedReceivedDate = dbS.received_date || existing?.received_date || (dbS.received_at ? String(dbS.received_at).substring(0, 10) : (existing?.received_at ? String(existing.received_at).substring(0, 10) : ''));
               const resolvedReceivedAt = dbS.received_at || existing?.received_at || '';
               const resolvedReceivedByName = dbS.received_by_name || existing?.received_by_name || dbS.receiving_signature || existing?.receiving_signature || '';
               const resolvedReceivingSignature = dbS.receiving_signature || existing?.receiving_signature || resolvedReceivedByName || '';
               const resolvedReceivingCondition = dbS.receiving_condition || existing?.receiving_condition || '';
               const resolvedReceivingNotes = dbS.receiving_notes || existing?.receiving_notes || '';
-              const mergedLifecycle = resolveMergedShipmentStatus(existing, dbS);
 
               const hasValidFormatted = formattedItems.length > 0 && !formattedItems.every(it => isUnknownPn(it.part_number));
               const hasValidExisting = existingItems.length > 0 && !existingItems.every(it => isUnknownPn(it.part_number));
@@ -3032,7 +3040,7 @@ export function useCloudSync({
                 destination_site_name: resolvedSiteName,
                 destination_site_code: resolvedSiteCode,
                 pickup_date: resolvedPickupDate,
-                shipment_date: resolvedPickupDate || existing?.shipment_date || dbS.shipment_date || '',
+                shipment_date: isMergedPreDispatch ? '' : (resolvedPickupDate || existing?.shipment_date || dbS.shipment_date || ''),
                 received_date: resolvedReceivedDate,
                 received_at: resolvedReceivedAt,
                 received_by_name: resolvedReceivedByName,
@@ -3125,7 +3133,9 @@ export function useCloudSync({
             const resolvedStatus = isConfirmed ? 'received_confirmed' : (s.status || 'pending_pickup');
             const isArchived = isShipmentArchived(s, ARCHIVE_CUTOFF_DAYS);
 
-            const effectivePickupDate = s.pickup_date || s.shipment_date || '';
+            const effectivePickupDate = isShipmentPreDispatch({ status: resolvedStatus })
+              ? ''
+              : (s.pickup_date || s.shipment_date || '');
             let effectiveReceivedDate = s.received_date || (s.received_at ? String(s.received_at).substring(0, 10) : '');
             let effectiveReceivedAt = s.received_at || '';
 
@@ -3957,7 +3967,14 @@ export function useCloudSync({
                   current_site_id: siteJoined?.id || targetSiteId,
                   site_code: siteJoined?.code || meta?.site_code || recvInfo?.site_code || dbU.site_code || 'DC-MDC',
                   site_name: siteJoined?.name || meta?.site_name || null,
+                  current_owner: meta?.current_owner || dbU.current_owner || null,
+                  movement_history: meta?.movement_history || dbU.movement_history || null,
+                  transfer_count: meta?.transfer_count ?? dbU.transfer_count ?? undefined,
+                  latest_transfer_date: meta?.latest_transfer_date || dbU.latest_transfer_date || null,
+                  previous_site_code: meta?.previous_site_code || dbU.previous_site_code || null,
+                  s2s_origin_site_code: meta?.s2s_origin_site_code || dbU.s2s_origin_site_code || null,
                   po_id: dbU.po_id || null,
+                  po_number: meta?.po_number || dbU.po_number || null,
                   status: effectiveStatus,
                   work_order_number: meta?.work_order_number || dbU.work_order_number || null,
                   usage_notes: meta?.usage_notes || dbU.usage_notes || null,
@@ -4065,6 +4082,18 @@ export function useCloudSync({
                     po_id: existing.po_id || u.po_id || null,
                     intake_assignment: resolvedAssignment,
                     notes: resolvedNotes,
+                    cts_origin_site: existing.cts_origin_site || u.cts_origin_site || null,
+                    movement_history: sanitizeMovementHistory(
+                      (Array.isArray(u.movement_history) && u.movement_history.length > (Array.isArray(existing.movement_history) ? existing.movement_history.length : 0))
+                        ? u.movement_history
+                        : (existing.movement_history || u.movement_history || null),
+                      {
+                        ...u,
+                        ...existing,
+                        cts_origin_site: existing.cts_origin_site || u.cts_origin_site || null,
+                        site_code: preferExisting ? (existing.site_code || u.site_code) : (u.site_code || existing.site_code)
+                      }
+                    ),
                     stocking_price: existing.stocking_price || u.stocking_price || 99,
                     updated_at: preferExisting ? (existing.updated_at || u.updated_at) : (u.updated_at || existing.updated_at)
                   });
@@ -4781,6 +4810,16 @@ export function useCloudSync({
             dbStorage.setItem('mdc_system_audit_logs', merged);
             return merged;
           });
+        }
+      }
+
+      // 8c-2. Hydrate Part Transfer & Stock Ownership History Registry from Cloud
+      if (shouldFetch('saved_records') && dbSavedRecords && dbSavedRecords.length > 0) {
+        const cloudTransferHistoryDoc = dbSavedRecords.find(r => r.id === 'part_transfer_history_registry');
+        if (Array.isArray(cloudTransferHistoryDoc?.snapshot_data?.transfers) && cloudTransferHistoryDoc.snapshot_data.transfers.length > 0) {
+          try {
+            mergeTransferHistoryRecords(cloudTransferHistoryDoc.snapshot_data.transfers);
+          } catch (e) {}
         }
       }
 

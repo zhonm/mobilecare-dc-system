@@ -14,10 +14,12 @@ import {
   ShieldAlert,
   AlertTriangle,
   Barcode,
-  History
+  History,
+  MapPin
 } from 'lucide-react';
 import MovementHistoryModal from './MovementHistoryModal.jsx';
 import { analyzeSerialAnomaly } from '../utils/serialAnomalyDetector.js';
+import { sanitizeMovementHistory } from '../services/transferHistoryService.js';
 
 export default function SerialDossierModal({
   serialDetails,
@@ -52,6 +54,12 @@ export default function SerialDossierModal({
 
   const currentBadgeStyle = badgeStyles[serialDetails.statusBadgeType] || badgeStyles.dc;
   const serialAnomaly = analyzeSerialAnomaly(serialDetails.serialNumber);
+  const safeMovementSites = sanitizeMovementHistory(serialDetails.movementHistory || serialDetails.movement_history, serialDetails);
+  const safeMovementTrail = safeMovementSites.length > 0
+    ? safeMovementSites.join(' → ')
+    : (serialDetails.isDcSite ? 'DC' : `${serialDetails.siteCode || 'SITE'}`);
+  const originDisplayName = serialDetails.ctsOriginSite || serialDetails.originSiteName || serialDetails.originSiteCode || (safeMovementSites[0] || (serialDetails.isDcSite ? 'Distribution Center (DC-MDC)' : serialDetails.siteName));
+  const originSourceLabel = serialDetails.originSourceType || (serialDetails.isCts ? 'CTS Origin Branch' : 'Initial Stock');
 
   return (
     <div
@@ -185,7 +193,7 @@ export default function SerialDossierModal({
 
         {/* Stock Ownership & Movement History Card */}
         <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', padding: '14px', marginBottom: '18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-          <div>
+          <div style={{ flex: 1, minWidth: '240px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: 800, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               <History size={13} color="#15803d" />
               <span>Stock Ownership &amp; Transfer History</span>
@@ -196,10 +204,18 @@ export default function SerialDossierModal({
               </span>
               <span style={{ color: '#86efac' }}>&bull;</span>
               <span style={{ fontSize: '13px', color: '#14532d', fontWeight: 700 }}>
-                Movement History: <strong style={{ color: '#0f172a', fontFamily: 'var(--font-sans)' }}>{serialDetails.movementTrail || (serialDetails.isDcSite ? 'DC' : `${serialDetails.siteCode || 'SITE'}`)}</strong>
+                Movement History: <strong style={{ color: '#0f172a', fontFamily: 'var(--font-sans)' }}>{safeMovementTrail}</strong>
               </span>
             </div>
-            <div style={{ fontSize: '11.5px', color: '#15803d', marginTop: '3px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '5px', flexWrap: 'wrap', fontSize: '12px', color: '#14532d' }}>
+              <MapPin size={12} color="#0284c7" />
+              <span style={{ fontWeight: 700, color: '#0369a1' }}>Original Origin:</span>
+              <strong style={{ color: '#0f172a' }}>{originDisplayName}</strong>
+              <span style={{ background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', borderRadius: '4px', padding: '1px 6px', fontSize: '10.5px', fontWeight: 700 }}>
+                {originSourceLabel}
+              </span>
+            </div>
+            <div style={{ fontSize: '11.5px', color: '#15803d', marginTop: '4px' }}>
               Transfers: <strong>{serialDetails.transferCount || 0}</strong> &bull; Latest: <strong>{serialDetails.latestTransferFormatted || 'Recorded'}</strong>
             </div>
           </div>
@@ -330,6 +346,50 @@ export default function SerialDossierModal({
           </h4>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {/* Step 0: Original Source / Origin Branch (shown for CTS parts, S2S transfers, or PO/Supplier origins) */}
+            {(serialDetails.ctsOriginSite || serialDetails.isCts || serialDetails.s2s_origin_site_code || serialDetails.po_number || (serialDetails.originSiteCode && serialDetails.originSiteCode !== 'DC')) && (
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+                <div style={{ padding: '4px', background: '#e0f2fe', color: '#0284c7', borderRadius: '50%', marginTop: '2px' }}>
+                  <MapPin size={14} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#0369a1' }}>
+                      0. Original Origin &amp; Provenance ({originSourceLabel})
+                    </span>
+                    <span style={{ fontSize: '11px', color: '#0284c7', fontWeight: 700 }}>
+                      {serialDetails.ctsReceivedDate
+                        ? `Site Received: ${String(serialDetails.ctsReceivedDate).slice(0, 10)}`
+                        : (serialDetails.po_number ? `PO: ${serialDetails.po_number}` : 'Origin Recorded')}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#334155', marginTop: '2px' }}>
+                    Originated from: <strong>{originDisplayName}</strong>
+                    {serialDetails.ctsStockType ? <> &bull; {serialDetails.ctsStockType}</> : null}
+                  </div>
+                  {(serialDetails.ctsRepairId || serialDetails.ctsCoNumber || serialDetails.ctsArNumber) && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {serialDetails.ctsRepairId && (
+                        <span style={{ fontSize: '10.5px', background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', borderRadius: '4px', padding: '1px 6px', fontWeight: 700 }}>
+                          Repair ID: {serialDetails.ctsRepairId}
+                        </span>
+                      )}
+                      {serialDetails.ctsCoNumber && (
+                        <span style={{ fontSize: '10.5px', background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', borderRadius: '4px', padding: '1px 6px', fontWeight: 700 }}>
+                          CO: {serialDetails.ctsCoNumber}
+                        </span>
+                      )}
+                      {serialDetails.ctsArNumber && (
+                        <span style={{ fontSize: '10.5px', background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', borderRadius: '4px', padding: '1px 6px', fontWeight: 700 }}>
+                          AR: {serialDetails.ctsArNumber}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Step 1: DC Intake */}
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
               <div style={{ padding: '4px', background: '#dcfce7', color: '#16a34a', borderRadius: '50%', marginTop: '2px' }}>
@@ -341,7 +401,9 @@ export default function SerialDossierModal({
                   <span style={{ fontSize: '11px', color: '#64748b' }}>{serialDetails.dcScanInFormatted || 'Recorded'}</span>
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#64748b' }}>
-                  Received at Central DC &bull; Assignment: {serialDetails.intakeAssignment} &bull; Box #{serialDetails.boxNumber}
+                  Received at Central DC
+                  {serialDetails.ctsOriginSite ? <> (from <strong>{serialDetails.ctsOriginSite}</strong>)</> : null}
+                  {' '}&bull; Assignment: {serialDetails.intakeAssignment} &bull; Box #{serialDetails.boxNumber}
                 </div>
               </div>
             </div>
@@ -384,7 +446,11 @@ export default function SerialDossierModal({
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#64748b' }}>
                   {serialDetails.siteArrivalFormatted ? (
-                    <>Confirmed arrival at <strong>{serialDetails.siteName}</strong> &bull; Activated into active branch stock</>
+                    serialDetails.isDcSite && !serialDetails.linkedShipment ? (
+                      <>Confirmed physical receipt at <strong>Central DC (DC-MDC)</strong> &bull; Activated into available DC stock</>
+                    ) : (
+                      <>Confirmed arrival at <strong>{serialDetails.siteName}</strong> &bull; Activated into active branch stock</>
+                    )
                   ) : serialDetails.statusBadgeType === 'transit' ? (
                     <span>Dispatched from DC &bull; Courier in transit to destination branch</span>
                   ) : (

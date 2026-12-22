@@ -3,7 +3,7 @@
  */
 import { defaultPartsCatalog } from '../data/defaultCatalog.js';
 import appleStockingPrices from '../data/appleStockingPrices.json' with { type: 'json' };
-import { formatSiteOwner, normalizeSiteCode } from '../services/transferHistoryService.js';
+import { formatSiteOwner, normalizeSiteCode, extractAndSanitizeMovementHistory } from '../services/transferHistoryService.js';
 
 const catalogIndexCache = new WeakMap();
 let defaultCatalogIndex = null;
@@ -397,7 +397,7 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
   const enrichUnitWithOwnership = (resolvedUnit, rawUnit) => {
     const rawNotes = rawUnit?.notes || '';
     let meta = null;
-    if ((!rawUnit?.current_owner || !rawUnit?.movement_history) && typeof rawNotes === 'string' && rawNotes.includes('__META__')) {
+    if ((!rawUnit?.current_owner || !rawUnit?.movement_history || !rawUnit?.cts_origin_site) && typeof rawNotes === 'string' && rawNotes.includes('__META__')) {
       try {
         const match = rawNotes.match(/__META__:(.+)$/);
         if (match) meta = JSON.parse(match[1]);
@@ -408,21 +408,36 @@ export function normalizeInventoryUnits(units = [], partsCatalog = []) {
     const normSite = normalizeSiteCode(rawUnit?.site_code || rawUnit?.current_site_id || 'DC');
     const resolvedOwner = (rawCurrentOwner ? String(rawCurrentOwner).toUpperCase() : null) || formatSiteOwner(normSite);
     const rawMovement = rawUnit?.movement_history || meta?.movement_history || null;
+    const mergedForOrigin = {
+      ...resolvedUnit,
+      ...rawUnit,
+      cts_origin_site: rawUnit?.cts_origin_site || resolvedUnit?.cts_origin_site || meta?.cts_origin_site || null,
+      s2s_origin_site_code: rawUnit?.s2s_origin_site_code || resolvedUnit?.s2s_origin_site_code || meta?.s2s_origin_site_code || null,
+      previous_site_code: rawUnit?.previous_site_code || resolvedUnit?.previous_site_code || meta?.previous_site_code || null
+    };
 
-    const resolvedMovement = Array.isArray(rawMovement) && rawMovement.length > 0
-      ? rawMovement
-      : [normSite];
+    const { movementHistory: resolvedMovement, extractedTransfers } = extractAndSanitizeMovementHistory(rawMovement, mergedForOrigin);
+    const preservedLegacyEvents = extractedTransfers.length > 0
+      ? extractedTransfers
+      : (Array.isArray(rawUnit?.legacy_movement_events) && rawUnit.legacy_movement_events.length > 0
+          ? rawUnit.legacy_movement_events
+          : null);
 
+    const minTransfersFromTrail = resolvedMovement.length > 1 ? resolvedMovement.length - 1 : 0;
     const transferCount = typeof rawUnit?.transfer_count === 'number'
-      ? rawUnit.transfer_count
-      : (resolvedMovement.length > 1 ? resolvedMovement.length - 1 : 0);
+      ? Math.max(rawUnit.transfer_count, minTransfersFromTrail)
+      : minTransfersFromTrail;
 
     return {
       ...resolvedUnit,
+      ...(mergedForOrigin.cts_origin_site ? { cts_origin_site: mergedForOrigin.cts_origin_site } : {}),
+      ...(mergedForOrigin.s2s_origin_site_code ? { s2s_origin_site_code: mergedForOrigin.s2s_origin_site_code } : {}),
+      ...(mergedForOrigin.previous_site_code ? { previous_site_code: mergedForOrigin.previous_site_code } : {}),
       current_owner: resolvedOwner,
       movement_history: resolvedMovement,
+      ...(preservedLegacyEvents ? { legacy_movement_events: preservedLegacyEvents } : {}),
       transfer_count: transferCount,
-      latest_transfer_date: rawUnit?.latest_transfer_date || null
+      latest_transfer_date: rawUnit?.latest_transfer_date || meta?.latest_transfer_date || null
     };
   };
 

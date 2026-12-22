@@ -8,7 +8,8 @@ import {
   resolvePartOwnershipDetails,
   loadLocalTransferHistory,
   normalizeSiteCode,
-  formatSiteOwner
+  formatSiteOwner,
+  sanitizeMovementHistory
 } from '../services/transferHistoryService.js';
 
 /**
@@ -295,6 +296,20 @@ export function resolveSerialFullDetails(serialInput, {
     )
   );
 
+  const isUnitCts = Boolean(
+    unit && (
+      unit.is_cts === true ||
+      unit.source === 'cts_stock' ||
+      unit.cts_origin_site ||
+      unit.cts_repair_id ||
+      unit.cts_co_number ||
+      unit.cts_ar_number ||
+      unit.cts_stock_type ||
+      /\bCTS\b/i.test(String(unit.intake_assignment || '')) ||
+      String(unit.intake_assignment || '').toUpperCase().includes('CONVERT TO STOCK')
+    )
+  );
+
   const primaryUnitRef = preferFixably
     ? {
         ...unit,
@@ -304,15 +319,40 @@ export function resolveSerialFullDetails(serialInput, {
         site_code: fixablyUnit.siteCode || fixablyUnit.site_code || unit?.site_code,
         current_site_id: fixablyUnit.siteId || fixablyUnit.current_site_id || unit?.current_site_id,
         current_owner: fixablyUnit.currentOwner || fixablyUnit.current_owner || unit?.current_owner,
-        movement_history: fixablyUnit.movementHistory || fixablyUnit.movement_history || unit?.movement_history,
-        transfer_count: fixablyUnit.transferCount ?? fixablyUnit.transfer_count ?? unit?.transfer_count
+        movement_history: sanitizeMovementHistory(
+          fixablyUnit.movementHistory || fixablyUnit.movement_history || unit?.movement_history,
+          { ...fixablyUnit, ...unit, site_code: fixablyUnit.siteCode || fixablyUnit.site_code || unit?.site_code }
+        ),
+        transfer_count: fixablyUnit.transferCount ?? fixablyUnit.transfer_count ?? unit?.transfer_count,
+        // Always preserve CTS & origin provenance from unit even when Fixably snapshot has newer branch data
+        is_cts: isUnitCts,
+        cts_origin_site: unit?.cts_origin_site || null,
+        cts_repair_id: unit?.cts_repair_id || null,
+        cts_co_number: unit?.cts_co_number || null,
+        cts_ar_number: unit?.cts_ar_number || null,
+        cts_stock_type: unit?.cts_stock_type || null,
+        cts_received_date: unit?.cts_received_date || null,
+        cts_remarks: unit?.cts_remarks || null,
+        received_confirmed_at: unit?.received_confirmed_at || null,
+        received_confirmed_by: unit?.received_confirmed_by || null,
+        s2s_origin_site_code: unit?.s2s_origin_site_code || null,
+        previous_site_code: unit?.previous_site_code || fixablyUnit?.previousSiteCode || null,
+        po_number: unit?.po_number || null,
+        legacy_movement_events: unit?.legacy_movement_events || null,
+        linkedShipment
       }
-    : (unit || {
-        serial_number: cleanSerial,
-        part_number: partNumber,
-        site_code: fixablyUnit?.siteCode || linkedShipment?.site_code || latestMatchedTransfer?.to_site_code || 'DC',
-        current_site_id: fixablyUnit?.siteId || linkedShipment?.site_id
-      });
+    : (unit
+        ? {
+            ...unit,
+            linkedShipment
+          }
+        : {
+            serial_number: cleanSerial,
+            part_number: partNumber,
+            site_code: fixablyUnit?.siteCode || linkedShipment?.site_code || latestMatchedTransfer?.to_site_code || 'DC',
+            current_site_id: fixablyUnit?.siteId || linkedShipment?.site_id,
+            linkedShipment
+          });
 
   const ownership = resolvePartOwnershipDetails(
     primaryUnitRef,
@@ -511,13 +551,27 @@ export function resolveSerialFullDetails(serialInput, {
     }
   }
 
+  const sanitizedUnitMovement = unit?.movement_history
+    ? sanitizeMovementHistory(unit.movement_history, unit)
+    : [];
+  const sanitizedFixablyMovement = fixablyUnit?.movementHistory
+    ? sanitizeMovementHistory(fixablyUnit.movementHistory, { ...unit, ...fixablyUnit })
+    : [];
+  const sanitizedOwnershipMovement = Array.isArray(ownership.movementHistory)
+    ? sanitizeMovementHistory(ownership.movementHistory, primaryUnitRef)
+    : [];
+
+  const hasAuthoritativeOwnershipTransfers = Array.isArray(ownership.transfers) && ownership.transfers.length > 0;
   const resolvedMovementHistory =
-    (ownership.movementHistory?.length > (fixablyUnit?.movementHistory?.length || 0) &&
-     ownership.movementHistory?.length >= (unit?.movement_history?.length || 0))
-      ? ownership.movementHistory
-      : (fixablyUnit?.movementHistory?.length >= (unit?.movement_history?.length || 0)
-          ? fixablyUnit.movementHistory
-          : (unit?.movement_history || ownership.movementHistory));
+    (hasAuthoritativeOwnershipTransfers && sanitizedOwnershipMovement.length > 0)
+      ? sanitizedOwnershipMovement
+      : (sanitizedOwnershipMovement.length >= sanitizedFixablyMovement.length &&
+         sanitizedOwnershipMovement.length >= sanitizedUnitMovement.length &&
+         sanitizedOwnershipMovement.length > 0)
+          ? sanitizedOwnershipMovement
+          : (sanitizedFixablyMovement.length >= sanitizedUnitMovement.length && sanitizedFixablyMovement.length > 0
+              ? sanitizedFixablyMovement
+              : (sanitizedUnitMovement.length > 0 ? sanitizedUnitMovement : sanitizedOwnershipMovement));
   const resolvedMovementTrail = Array.isArray(resolvedMovementHistory) && resolvedMovementHistory.length > 0
     ? resolvedMovementHistory.join(' → ')
     : ownership.movementTrail;
@@ -527,12 +581,15 @@ export function resolveSerialFullDetails(serialInput, {
     unit?.current_owner ||
     fixablyUnit?.currentOwner ||
     ownership.currentOwner;
-  const resolvedTransferCount = Math.max(
-    ownership.transferCount || 0,
-    fixablyUnit?.transferCount || 0,
-    unit?.transfer_count || 0,
-    matchedTransfers.length
-  );
+  const resolvedTransferCount = hasAuthoritativeOwnershipTransfers
+    ? Math.max(ownership.transferCount || 0, resolvedMovementHistory.length > 1 ? resolvedMovementHistory.length - 1 : 0)
+    : Math.max(
+        ownership.transferCount || 0,
+        fixablyUnit?.transferCount || 0,
+        unit?.transfer_count || 0,
+        matchedTransfers.length,
+        resolvedMovementHistory.length > 1 ? resolvedMovementHistory.length - 1 : 0
+      );
 
   return {
     found: true,
@@ -547,9 +604,36 @@ export function resolveSerialFullDetails(serialInput, {
     category_id: categoryId,
     stockingPrice,
     stocking_price: stockingPrice,
-    // Stock Ownership & Movement History
+    // Stock Ownership, Original Origin & Movement History
     currentOwner: resolvedCurrentOwner,
     current_owner: resolvedCurrentOwner,
+    originSiteCode: ownership.originSiteCode || (resolvedMovementHistory[0] || siteCode),
+    origin_site_code: ownership.originSiteCode || (resolvedMovementHistory[0] || siteCode),
+    originSiteName: ownership.originSiteName || unit?.cts_origin_site || (isDcSite ? 'Distribution Center (DC-MDC)' : siteName),
+    origin_site_name: ownership.originSiteName || unit?.cts_origin_site || (isDcSite ? 'Distribution Center (DC-MDC)' : siteName),
+    originSourceType: ownership.originSourceType || (isUnitCts ? 'CTS Origin Branch' : 'Initial Stock'),
+    isCts: isUnitCts,
+    is_cts: isUnitCts,
+    ctsOriginSite: unit?.cts_origin_site || null,
+    cts_origin_site: unit?.cts_origin_site || null,
+    ctsRepairId: unit?.cts_repair_id || null,
+    cts_repair_id: unit?.cts_repair_id || null,
+    ctsCoNumber: unit?.cts_co_number || null,
+    cts_co_number: unit?.cts_co_number || null,
+    ctsArNumber: unit?.cts_ar_number || null,
+    cts_ar_number: unit?.cts_ar_number || null,
+    ctsStockType: unit?.cts_stock_type || null,
+    cts_stock_type: unit?.cts_stock_type || null,
+    ctsReceivedDate: unit?.cts_received_date || null,
+    cts_received_date: unit?.cts_received_date || null,
+    ctsRemarks: unit?.cts_remarks || null,
+    receivedConfirmedAt: unit?.received_confirmed_at || null,
+    received_confirmed_at: unit?.received_confirmed_at || null,
+    receivedConfirmedBy: unit?.received_confirmed_by || null,
+    received_confirmed_by: unit?.received_confirmed_by || null,
+    s2s_origin_site_code: unit?.s2s_origin_site_code || null,
+    previous_site_code: unit?.previous_site_code || fixablyUnit?.previousSiteCode || null,
+    legacy_movement_events: unit?.legacy_movement_events || null,
     movementHistory: resolvedMovementHistory,
     movement_history: resolvedMovementHistory,
     movementTrail: resolvedMovementTrail,
