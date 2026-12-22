@@ -331,7 +331,14 @@ export default function SerialDossierModal({
             </div>
             <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
               {serialDetails.linkedShipment ? (
-                <span>{serialDetails.linkedShipment.courierName} &bull; #{serialDetails.linkedShipment.trackingNumber || 'Direct Transfer'}</span>
+                <span>
+                  {serialDetails.linkedShipment.carrier || serialDetails.linkedShipment.courierName || 'Courier'}
+                  {' '}&bull;{' '}
+                  {serialDetails.linkedShipment.trackingNumber
+                    ? `#${String(serialDetails.linkedShipment.trackingNumber).replace(/^#+/, '')}`
+                    : 'Direct Transfer'}
+                  {serialDetails.linkedShipment.riderName ? ` • Rider: ${serialDetails.linkedShipment.riderName}` : ''}
+                </span>
               ) : (
                 <span>Stored at DC or received directly at site</span>
               )}
@@ -422,7 +429,11 @@ export default function SerialDossierModal({
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#64748b' }}>
                   {serialDetails.linkedShipment ? (
-                    <>Manifest: <strong>{serialDetails.linkedShipment.invoiceRef}</strong> via <strong>{serialDetails.linkedShipment.courierName}</strong> to {serialDetails.siteName}</>
+                    <>
+                      Manifest: <strong>{serialDetails.linkedShipment.invoiceRef}</strong> via <strong>{serialDetails.linkedShipment.carrier || serialDetails.linkedShipment.courierName || 'Courier'}</strong>
+                      {serialDetails.linkedShipment.riderName ? <> (Rider: {serialDetails.linkedShipment.riderName})</> : null}
+                      {' '}to <strong>{serialDetails.linkedShipment.siteName || serialDetails.siteName}</strong>
+                    </>
                   ) : (
                     <span>Currently held in Central DC reserve inventory</span>
                   )}

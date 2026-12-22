@@ -380,9 +380,11 @@ export function resolveSerialFullDetails(serialInput, {
   );
 
   // Determine Destination Site / Current Site
-  const currentSiteId = preferFixably
-    ? (fixablyUnit?.siteId || unit?.current_site_id || unit?.site_id || linkedShipment?.site_id)
-    : (hasNewerTransferOverride ? null : (unit?.current_site_id || unit?.site_id || linkedShipment?.site_id || fixablyUnit?.siteId));
+  const currentSiteId = hasNewerTransferOverride
+    ? null
+    : (preferFixably
+        ? (fixablyUnit?.siteId || unit?.current_site_id || unit?.site_id || linkedShipment?.site_id)
+        : (unit?.current_site_id || unit?.site_id || linkedShipment?.site_id || fixablyUnit?.siteId));
   const currentSiteCode = hasNewerTransferOverride
     ? latestTransferToCode
     : (preferFixably
@@ -710,19 +712,33 @@ export function resolveSerialFullDetails(serialInput, {
     shipped_at: unit?.shipped_at || linkedShipment?.shipment_date || null,
     intakeAssignment: unit?.intake_assignment || (/\bCTS\b/i.test(unit?.notes || '') || String(unit?.notes || '').toUpperCase().includes('CONVERT TO STOCK') ? 'CTS - Convert to Stock' : unit?.notes?.toUpperCase().includes('TRANSFER PARTS') ? 'Transfer Parts' : unit?.notes?.includes('SVNR') ? 'SVNR - Service Non-Repair' : unit?.notes?.includes('CRBR') ? 'DC - CRBR' : 'MDC - Forecasting'),
     // Linked Outbound Shipment Manifest Details
-    linkedShipment: linkedShipment ? {
-      id: linkedShipment.id,
-      shipmentNumber: linkedShipment.shipment_number,
-      invoiceRef: linkedShipment.invoice_ref || linkedShipment.shipment_number,
-      status: linkedShipment.status,
-      shipmentDate: linkedShipment.shipment_date,
-      receivedDate: linkedShipment.received_date,
-      receivedAt: linkedShipment.received_at,
-      receivedByName: linkedShipment.received_by_name,
-      courierName: linkedShipment.courier_name,
-      trackingNumber: linkedShipment.tracking_number,
-      riderName: linkedShipment.rider_name
-    } : null,
+    linkedShipment: linkedShipment ? (() => {
+      const shSiteObj = (sites || []).find(s =>
+        (linkedShipment.site_id && s.id === linkedShipment.site_id) ||
+        (linkedShipment.destination_site_code && s.code?.toUpperCase() === String(linkedShipment.destination_site_code).toUpperCase()) ||
+        (linkedShipment.site_code && s.code?.toUpperCase() === String(linkedShipment.site_code).toUpperCase())
+      ) || null;
+      const shCarrier = String(linkedShipment.carrier || linkedShipment.courier || '').trim();
+      const shRider = String(linkedShipment.rider_name || linkedShipment.pickup_by_name || linkedShipment.courier_name || '').trim();
+      const normalizedTracking = String(linkedShipment.tracking_number || linkedShipment.booking_id || '').trim().replace(/^#+/, '');
+      return {
+        id: linkedShipment.id,
+        shipmentNumber: linkedShipment.shipment_number,
+        invoiceRef: linkedShipment.invoice_ref || linkedShipment.shipment_number,
+        status: linkedShipment.status,
+        shipmentDate: linkedShipment.shipment_date,
+        receivedDate: linkedShipment.received_date,
+        receivedAt: linkedShipment.received_at,
+        receivedByName: linkedShipment.received_by_name,
+        carrier: shCarrier || 'Courier',
+        courierName: shCarrier || shRider || 'Courier',
+        riderName: (shRider && shRider.toLowerCase() !== shCarrier.toLowerCase()) ? shRider : '',
+        trackingNumber: normalizedTracking,
+        siteId: shSiteObj?.id || linkedShipment.site_id || null,
+        siteCode: shSiteObj?.code || linkedShipment.destination_site_code || linkedShipment.site_code || null,
+        siteName: shSiteObj?.name || linkedShipment.destination_site_name || linkedShipment.site_name || null
+      };
+    })() : null,
     // Raw source reference
     rawUnit: unit || fixablyUnit || latestMatchedTransfer || null
   };
