@@ -469,9 +469,12 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     } catch (e) {}
   }, []);
 
-  // View & Filter States for Table (Defaults to All Authorized Stock)
-  const [assignmentFilter, setAssignmentFilter] = useState('ALL'); // 'ALL' | 'MDC - Forecasting' | 'DC - CRBR' | 'SVNR'
+  // View & Filter States for Table (Defaults to All Authorized In-Stock)
+  const [assignmentFilter, setAssignmentFilter] = useState('ALL'); // 'ALL' | 'MDC - Forecasting' | 'DC - CRBR' | 'SVNR' | 'Transfer Parts' | 'CTS - Convert to Stock' | 'ON_HOLD'
   const [categoryFilter, setCategoryFilter] = useState('ALL'); // 'ALL' | category code
+  const [originSiteFilter, setOriginSiteFilter] = useState('ALL'); // 'ALL' | normalized origin site code (In-Stock only)
+  const [sortMode, setSortMode] = useState('site_asc'); // 'site_asc' | 'date_desc' | 'date_asc' | 'part_asc'
+  const [ctsInStockGroupedView, setCtsInStockGroupedView] = useState(true); // Group in-stock CTS units by single combined PL #
   const [tableSearch, setTableSearch] = useState('');
 
   const handleCopySerial = (serial) => {
@@ -1754,8 +1757,9 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     });
   }, [activeReceiveTab, availableInStockUnits, parts, categories]);
 
-  // Assignment counts for DC intake tabs
+  // Assignment counts for DC intake tabs (On-Hold CTS units are strictly separated into the On Hold tab)
   const assignmentCounts = useMemo(() => {
+    let allInStock = 0;
     let forecasting = 0;
     let crbr = 0;
     let svnr = 0;
@@ -1764,7 +1768,11 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     let onHold = 0;
 
     (availableInStockUnits || []).forEach(u => {
-      if (u.status === 'on_hold') onHold++;
+      if (u.status === 'on_hold') {
+        onHold++;
+        return;
+      }
+      allInStock++;
       if (isUnitCts(u)) cts++;
       else if (isUnitTransferParts(u)) transferParts++;
       else if (isUnitSvnr(u)) svnr++;
@@ -1773,7 +1781,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     });
 
     return {
-      all: (availableInStockUnits || []).length,
+      all: allInStock,
+      totalAll: (availableInStockUnits || []).length,
       forecasting,
       crbr,
       svnr,
@@ -1904,7 +1913,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     setIsConfirmingCts(true);
     try {
       const serials = ctsConfirmModal.units.map(u => u.serial_number).filter(Boolean);
-      const res = await confirmCtsUnitsReceived(serials);
+      const res = await confirmCtsUnitsReceived(serials, { manifestRef: ctsConfirmModal.manifestRef || null });
       if (res?.success) {
         setSessionScans(prev => (prev || []).map(u => {
           const sn = String(u.serial_number || '').toUpperCase();
@@ -1943,8 +1952,34 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     };
   }, [activeReceiveTab, isPmgUser, enrichedReceivedUnits, isDcStockUnit, isUnitAddedByCurrentUser]);
 
-  // Table items calculation with Assignment, Category, PMG View Mode & Search Filters
-  const displayedUnits = useMemo(() => {
+  // Resolve canonical CTS Packing List number (e.g. "CTS-ASPNES-122226") for any CTS unit
+  const resolveUnitCtsPackingListRef = useCallback((u) => {
+    if (!u) return '';
+    const explicit = String(u.cts_manifest_ref || u.cts_batch_ref || '').trim();
+    if (explicit) return explicit;
+    if (!isUnitCts(u)) return '';
+    const origin = String(u.cts_origin_site || '').trim();
+    const resolved = origin ? resolveCtsOriginSite(origin, sites) : null;
+    const cleanCode = String(resolved?.code || origin.split(/\s*[—–|]\s*/)[0] || 'SITE').replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+    const rawTs = u.cts_imported_at || u.created_at || u.received_at || '';
+    const d = rawTs ? new Date(rawTs) : null;
+    const valid = d && !Number.isNaN(d.getTime()) ? d : null;
+    const dateStamp = valid
+      ? `${String(valid.getMonth() + 1).padStart(2, '0')}${String(valid.getDate()).padStart(2, '0')}${String(valid.getFullYear()).slice(-2)}`
+      : '000000';
+    return `CTS-${cleanCode}-${dateStamp}`;
+  }, [sites]);
+
+  // Resolve canonical origin site key/label for grouping & sorting In-Stock units by Site
+  const getUnitOriginSiteKey = useCallback((u) => {
+    const rawOrigin = String(u?.cts_origin_site || '').trim();
+    if (!rawOrigin) return '';
+    const resolved = resolveCtsOriginSite(rawOrigin, sites);
+    return String(resolved?.code || rawOrigin.split(/\s*[—–|]\s*/)[0] || rawOrigin).trim().toUpperCase();
+  }, [sites]);
+
+  // Base filtered units BEFORE category & origin-site filters (strictly excludes on_hold outside ON_HOLD tab)
+  const assignmentScopedUnits = useMemo(() => {
     if (activeReceiveTab !== 'station') return [];
     return (enrichedReceivedUnits || []).filter(u => {
       if (isPmgUser) {
@@ -1954,27 +1989,68 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
         if (pmgViewMode === 'my_added' && !isUnitAddedByCurrentUser(u)) {
           return false;
         }
+        return true;
       }
 
-      // 1. Assignment Filter (DC only)
-      if (!isPmgUser) {
-        if (assignmentFilter === 'MDC - Forecasting' && !isUnitForecasting(u)) return false;
-        if (assignmentFilter === 'DC - CRBR' && !isUnitCrbr(u)) return false;
-        if ((assignmentFilter === 'SVNR - Service Non-Repair' || assignmentFilter === 'SVNR') && !isUnitSvnr(u)) return false;
-        if (assignmentFilter === 'Transfer Parts' && !isUnitTransferParts(u)) return false;
-        if (assignmentFilter === 'CTS - Convert to Stock' && !isUnitCts(u)) return false;
-        if (assignmentFilter === 'ON_HOLD' && u.status !== 'on_hold') return false;
+      // 1. Assignment & Status Filter (DC only)
+      // On-hold parts are strictly isolated to the dedicated On Hold (In-Transit) tab
+      if (assignmentFilter === 'ON_HOLD') {
+        return u.status === 'on_hold';
+      }
+      if (u.status === 'on_hold') return false;
+
+      if (assignmentFilter === 'MDC - Forecasting' && !isUnitForecasting(u)) return false;
+      if (assignmentFilter === 'DC - CRBR' && !isUnitCrbr(u)) return false;
+      if ((assignmentFilter === 'SVNR - Service Non-Repair' || assignmentFilter === 'SVNR') && !isUnitSvnr(u)) return false;
+      if (assignmentFilter === 'Transfer Parts' && !isUnitTransferParts(u)) return false;
+      if (assignmentFilter === 'CTS - Convert to Stock' && !isUnitCts(u)) return false;
+      return true;
+    });
+  }, [activeReceiveTab, enrichedReceivedUnits, isPmgUser, pmgViewMode, isDcStockUnit, isUnitAddedByCurrentUser, assignmentFilter]);
+
+  // Available Origin Site options built strictly from In-Stock units (never includes On Hold parts)
+  const inStockOriginSites = useMemo(() => {
+    if (isPmgUser || assignmentFilter === 'ON_HOLD') return [];
+    const map = new Map();
+    assignmentScopedUnits.forEach(u => {
+      if (u.status === 'on_hold') return;
+      const siteCode = getUnitOriginSiteKey(u);
+      if (!siteCode) return;
+      const prev = map.get(siteCode);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        const resolved = resolveCtsOriginSite(u.cts_origin_site, sites);
+        map.set(siteCode, {
+          code: siteCode,
+          name: resolved?.name || u.cts_origin_site || siteCode,
+          count: 1
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
+  }, [isPmgUser, assignmentFilter, assignmentScopedUnits, getUnitOriginSiteKey, sites]);
+
+  // Keep originSiteFilter valid when switching tabs or when a site's stock reaches 0
+  useEffect(() => {
+    if (assignmentFilter === 'ON_HOLD') {
+      if (originSiteFilter !== 'ALL') setOriginSiteFilter('ALL');
+      return;
+    }
+    if (originSiteFilter !== 'ALL' && !inStockOriginSites.some(s => s.code === originSiteFilter)) {
+      setOriginSiteFilter('ALL');
+    }
+  }, [assignmentFilter, inStockOriginSites, originSiteFilter]);
+
+  // Units filtered by Assignment, Origin Site, and Search (used for accurate Part Type pill counts)
+  const preCategoryFilteredUnits = useMemo(() => {
+    return assignmentScopedUnits.filter(u => {
+      // Origin Site Filter (DC In-Stock tabs only)
+      if (!isPmgUser && assignmentFilter !== 'ON_HOLD' && originSiteFilter !== 'ALL') {
+        if (getUnitOriginSiteKey(u) !== originSiteFilter) return false;
       }
 
-      // 2. Sub-Category Filter
-      if (categoryFilter !== 'ALL') {
-        const targetCode = categoryFilter.toUpperCase();
-        const uCode = (u.category_code || '').toUpperCase();
-        const uName = (u.category_name || '').toUpperCase();
-        if (uCode !== targetCode && !uName.includes(targetCode)) return false;
-      }
-
-      // 3. Search Filter
+      // Search Filter
       if (tableSearch.trim()) {
         const q = tableSearch.toLowerCase().trim();
         const matchesPn = (u.part_number || '').toLowerCase().includes(q);
@@ -1991,18 +2067,104 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           (u.cts_co_number || '').toLowerCase().includes(q) ||
           (u.cts_ar_number || '').toLowerCase().includes(q) ||
           (u.cts_stock_type || '').toLowerCase().includes(q) ||
-          (u.cts_origin_site || '').toLowerCase().includes(q);
+          (u.cts_origin_site || '').toLowerCase().includes(q) ||
+          resolveUnitCtsPackingListRef(u).toLowerCase().includes(q);
         if (!matchesPn && !matchesSn && !matchesDesc && !matchesModel && !matchesCat && !matchesAssign && !matchesNotes && !matchesCts) return false;
       }
 
       return true;
-    }).sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || '')));
-  }, [activeReceiveTab, enrichedReceivedUnits, isPmgUser, pmgViewMode, isDcStockUnit, canViewUnitSerial, isUnitAddedByCurrentUser, assignmentFilter, categoryFilter, tableSearch]);
+    });
+  }, [assignmentScopedUnits, isPmgUser, assignmentFilter, originSiteFilter, getUnitOriginSiteKey, tableSearch, canViewUnitSerial, resolveUnitCtsPackingListRef]);
+
+  // Table items calculation with Category Filter & Deterministic Sorting (default: Site A→Z, then Part #, then Date)
+  const displayedUnits = useMemo(() => {
+    const filtered = preCategoryFilteredUnits.filter(u => {
+      if (categoryFilter !== 'ALL') {
+        const targetCode = categoryFilter.toUpperCase();
+        const uCode = (u.category_code || '').toUpperCase();
+        const uName = (u.category_name || '').toUpperCase();
+        if (uCode !== targetCode && !uName.includes(targetCode)) return false;
+      }
+      return true;
+    });
+
+    const getDateSortVal = (u) => String(u.cts_received_date || u.received_at || u.created_at || '').slice(0, 10);
+
+    return [...filtered].sort((a, b) => {
+      if (sortMode === 'site_asc') {
+        const siteA = getUnitOriginSiteKey(a) || 'ZZZ';
+        const siteB = getUnitOriginSiteKey(b) || 'ZZZ';
+        const siteCmp = siteA.localeCompare(siteB);
+        if (siteCmp !== 0) return siteCmp;
+        const pnCmp = String(a.part_number || '').localeCompare(String(b.part_number || ''));
+        if (pnCmp !== 0) return pnCmp;
+        return getDateSortVal(b).localeCompare(getDateSortVal(a));
+      }
+      if (sortMode === 'date_asc') {
+        const dtCmp = getDateSortVal(a).localeCompare(getDateSortVal(b));
+        if (dtCmp !== 0) return dtCmp;
+        return String(a.part_number || '').localeCompare(String(b.part_number || ''));
+      }
+      if (sortMode === 'part_asc') {
+        const pnCmp = String(a.part_number || '').localeCompare(String(b.part_number || ''));
+        if (pnCmp !== 0) return pnCmp;
+        return (getUnitOriginSiteKey(a) || 'ZZZ').localeCompare(getUnitOriginSiteKey(b) || 'ZZZ');
+      }
+      // Default 'date_desc'
+      return String(b.received_at || '').localeCompare(String(a.received_at || ''));
+    });
+  }, [preCategoryFilteredUnits, categoryFilter, sortMode, getUnitOriginSiteKey]);
 
   const displayedOnHoldByOrigin = useMemo(() => {
     if (isPmgUser || assignmentFilter !== 'ON_HOLD') return [];
     return buildOnHoldShipmentGroups(displayedUnits);
   }, [isPmgUser, assignmentFilter, displayedUnits, buildOnHoldShipmentGroups]);
+
+  // Combine all in-stock CTS parts sharing the same CTS Packing List # into a single organized PL card
+  const displayedInStockCtsByPl = useMemo(() => {
+    if (isPmgUser || assignmentFilter === 'ON_HOLD' || !ctsInStockGroupedView) return [];
+    const ctsOnly = (displayedUnits || []).filter(u => isUnitCts(u));
+    if (ctsOnly.length === 0) return [];
+    // Only engage grouped PL cards when viewing CTS tab or when every displayed unit is CTS
+    if (assignmentFilter !== 'CTS - Convert to Stock' && ctsOnly.length !== displayedUnits.length) return [];
+
+    const byPl = new Map();
+    ctsOnly.forEach(u => {
+      const plRef = resolveUnitCtsPackingListRef(u) || 'CTS-UNASSIGNED';
+      const origin = String(u.cts_origin_site || 'Origin Site').trim() || 'Origin Site';
+      const originCode = getUnitOriginSiteKey(u) || 'SITE';
+      if (!byPl.has(plRef)) {
+        byPl.set(plRef, {
+          manifestRef: plRef,
+          origin,
+          originCode,
+          units: [],
+          latestConfirmedAt: null
+        });
+      }
+      const grp = byPl.get(plRef);
+      grp.units.push(u);
+      const ts = u.received_confirmed_at || u.received_at || u.updated_at || u.created_at || null;
+      if (ts && (!grp.latestConfirmedAt || String(ts) > String(grp.latestConfirmedAt))) {
+        grp.latestConfirmedAt = ts;
+      }
+    });
+
+    return Array.from(byPl.values())
+      .map(grp => ({
+        ...grp,
+        declaredValuePhp: calculateDeclaredValuePHP(grp.units, parts)
+      }))
+      .sort((a, b) => {
+        if (sortMode === 'date_desc') {
+          return String(b.latestConfirmedAt || '').localeCompare(String(a.latestConfirmedAt || '')) || a.originCode.localeCompare(b.originCode);
+        }
+        if (sortMode === 'date_asc') {
+          return String(a.latestConfirmedAt || '').localeCompare(String(b.latestConfirmedAt || '')) || a.originCode.localeCompare(b.originCode);
+        }
+        return a.originCode.localeCompare(b.originCode) || a.manifestRef.localeCompare(b.manifestRef);
+      });
+  }, [isPmgUser, assignmentFilter, ctsInStockGroupedView, displayedUnits, resolveUnitCtsPackingListRef, getUnitOriginSiteKey, parts, sortMode]);
 
   // Aggregated Designated Sites Summary Table (Part Numbers & Quantities Only - Zero Serial Visibility)
   const pmgSiteSummaryRows = useMemo(() => {
@@ -2054,7 +2216,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
   useEffect(() => {
     setStationPage(1);
-  }, [tableSearch, categoryFilter, assignmentFilter, pmgViewMode, activeReceiveTab, stationPageSize]);
+  }, [tableSearch, categoryFilter, assignmentFilter, originSiteFilter, sortMode, pmgViewMode, activeReceiveTab, stationPageSize]);
 
   const activeStationTotal = (isPmgUser && pmgViewMode === 'site_summary')
     ? pmgSiteSummaryRows.length
@@ -2255,7 +2417,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   <span className="scanin-tab-card-title">DC Receive Scan-In Station</span>
                   <span className="scanin-tab-badge">
                     <span className="scanin-tab-dot live" />
-                    {availableInStockUnits.length} in stock
+                    {assignmentCounts.all} in stock
                   </span>
                 </div>
                 <div className="scanin-tab-card-subtitle">
@@ -2428,7 +2590,15 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   <span className="workstation-meta-divider">•</span>
                   <span className="workstation-meta-item">
                     <Database size={13} color="#38bdf8" />
-                    <span>{isPmgUser ? `${activeReceivingSite?.code || 'Branch'} Stock:` : 'DC Stock:'} <strong style={{ color: '#38bdf8' }}>{availableInStockUnits.length}</strong> units</span>
+                    <span>
+                      {isPmgUser ? `${activeReceivingSite?.code || 'Branch'} Stock:` : 'DC Stock:'}{' '}
+                      <strong style={{ color: '#38bdf8' }}>{isPmgUser ? availableInStockUnits.length : assignmentCounts.all}</strong> in stock
+                      {!isPmgUser && assignmentCounts.onHold > 0 && (
+                        <span style={{ color: '#fbbf24', marginLeft: '6px', fontWeight: 700 }}>
+                          ({assignmentCounts.onHold} on hold)
+                        </span>
+                      )}
+                    </span>
                   </span>
                 </div>
               </div>
@@ -3417,7 +3587,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                   {isPmgUser ? `${activeReceivingSite?.code || 'Branch'} Received Stock & Inventory Table` : 'Received DC Stock & Intake History'}
                 </h3>
                 <span className="badge badge-success" style={{ fontSize: '11.5px', padding: '2px 8px' }}>
-                  {isPmgUser ? availableInStockUnits.length : Math.max(0, assignmentCounts.all - assignmentCounts.onHold)} in-stock
+                  {isPmgUser ? availableInStockUnits.length : assignmentCounts.all} in-stock
                 </span>
                 {!isPmgUser && assignmentCounts.onHold > 0 && (
                   <span
@@ -3436,7 +3606,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                 )}
                 {!isPmgUser && (
                   <span className="badge" style={{ background: '#e0f2fe', color: '#0369a1', fontSize: '11px', padding: '2px 8px' }}>
-                    {assignmentCounts.all} Total Units
+                    {assignmentCounts.totalAll} Total Units
                   </span>
                 )}
               </div>
@@ -3931,42 +4101,183 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           </div>
         )}
 
-        {/* 2. Sub-Category Filter Pills */}
-        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px', paddingBottom: '4px' }}>
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600, marginRight: '2px' }}>Filter Part Type:</span>
-          <button
-            type="button"
-            className={`btn btn-sm ${categoryFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setCategoryFilter('ALL')}
-            style={{ padding: '2px 8px', fontSize: '11px', borderRadius: 'var(--radius-full)' }}
-          >
-            All Types
-          </button>
-          {['DISPLAY', 'BATTERY', 'CAMERA', 'BACK_GLASS', 'MID_REAR'].map(code => {
-            const countForCat = (isPmgUser && pmgViewMode === 'site_summary' ? pmgSiteSummaryRows : displayedUnits).filter(u => {
-              if (!isPmgUser) {
-                if (assignmentFilter === 'MDC - Forecasting' && !isUnitForecasting(u)) return false;
-                if (assignmentFilter === 'DC - CRBR' && !isUnitCrbr(u)) return false;
-                if ((assignmentFilter === 'SVNR - Service Non-Repair' || assignmentFilter === 'SVNR') && !isUnitSvnr(u)) return false;
-                if (assignmentFilter === 'Transfer Parts' && !isUnitTransferParts(u)) return false;
-                if (assignmentFilter === 'CTS - Convert to Stock' && !isUnitCts(u)) return false;
-              }
-              return u.category_code === code || u.category_name?.toUpperCase().includes(code);
-            }).length;
-            if (countForCat === 0 && categoryFilter !== code) return null;
-            const catLabel = code === 'DISPLAY' ? 'Display' : code === 'BATTERY' ? 'Battery' : code === 'CAMERA' ? 'Camera' : code === 'BACK_GLASS' ? 'Back Glass' : 'Logic / Mid';
-            return (
+        {/* 2. Origin Site Filter Pills (In-Stock Only) + Sort Control */}
+        {!isPmgUser && assignmentFilter !== 'ON_HOLD' && inStockOriginSites.length > 0 && (
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px', padding: '7px 10px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+            <span style={{ fontSize: '11px', color: '#334155', fontWeight: 700, marginRight: '2px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <Building2 size={12} color="#0284c7" />
+              <span>Filter by Site (In-Stock):</span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setOriginSiteFilter('ALL')}
+              style={{
+                padding: '2px 9px',
+                fontSize: '11px',
+                fontWeight: 700,
+                borderRadius: 'var(--radius-full)',
+                border: originSiteFilter === 'ALL' ? '1px solid #0284c7' : '1px solid #cbd5e1',
+                background: originSiteFilter === 'ALL' ? '#0284c7' : '#ffffff',
+                color: originSiteFilter === 'ALL' ? '#ffffff' : '#334155',
+                cursor: 'pointer'
+              }}
+            >
+              All Sites ({assignmentScopedUnits.length})
+            </button>
+            {inStockOriginSites.map(siteOpt => {
+              const isSelected = originSiteFilter === siteOpt.code;
+              return (
+                <button
+                  key={siteOpt.code}
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setOriginSiteFilter(siteOpt.code)}
+                  title={`${siteOpt.name} — ${siteOpt.count} in-stock part${siteOpt.count === 1 ? '' : 's'}`}
+                  style={{
+                    padding: '2px 9px',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    borderRadius: 'var(--radius-full)',
+                    border: isSelected ? '1px solid #0f766e' : '1px solid #cbd5e1',
+                    background: isSelected ? '#0f766e' : '#ffffff',
+                    color: isSelected ? '#ffffff' : '#0f766e',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {siteOpt.code} ({siteOpt.count})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 2b. Sub-Category Filter Pills + Sort Order & Active View Value */}
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', paddingBottom: '4px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600, marginRight: '2px' }}>Filter Part Type:</span>
+            <button
+              type="button"
+              className={`btn btn-sm ${categoryFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setCategoryFilter('ALL')}
+              style={{ padding: '2px 8px', fontSize: '11px', borderRadius: 'var(--radius-full)' }}
+            >
+              All Types ({(isPmgUser && pmgViewMode === 'site_summary' ? pmgSiteSummaryRows : preCategoryFilteredUnits).length})
+            </button>
+            {['DISPLAY', 'BATTERY', 'CAMERA', 'BACK_GLASS', 'MID_REAR'].map(code => {
+              const sourceForCatCounts = isPmgUser && pmgViewMode === 'site_summary' ? pmgSiteSummaryRows : preCategoryFilteredUnits;
+              const countForCat = sourceForCatCounts.filter(u =>
+                u.category_code === code || u.category_name?.toUpperCase().includes(code)
+              ).length;
+              if (countForCat === 0 && categoryFilter !== code) return null;
+              const catLabel = code === 'DISPLAY' ? 'Display' : code === 'BATTERY' ? 'Battery' : code === 'CAMERA' ? 'Camera' : code === 'BACK_GLASS' ? 'Back Glass' : 'Logic / Mid';
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  className={`btn btn-sm ${categoryFilter === code ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setCategoryFilter(code)}
+                  style={{ padding: '2px 8px', fontSize: '11px', borderRadius: 'var(--radius-full)' }}
+                >
+                  {catLabel} ({countForCat})
+                </button>
+              );
+            })}
+            {(originSiteFilter !== 'ALL' || categoryFilter !== 'ALL' || tableSearch.trim()) && (
               <button
-                key={code}
                 type="button"
-                className={`btn btn-sm ${categoryFilter === code ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setCategoryFilter(code)}
-                style={{ padding: '2px 8px', fontSize: '11px', borderRadius: 'var(--radius-full)' }}
+                className="btn btn-sm"
+                onClick={() => {
+                  setOriginSiteFilter('ALL');
+                  setCategoryFilter('ALL');
+                  setTableSearch('');
+                }}
+                style={{
+                  padding: '2px 8px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  borderRadius: 'var(--radius-full)',
+                  background: '#fef2f2',
+                  color: '#b91c1c',
+                  border: '1px solid #fecaca',
+                  cursor: 'pointer'
+                }}
               >
-                {catLabel} ({countForCat})
+                Reset Filters
               </button>
-            );
-          })}
+            )}
+          </div>
+
+          {!isPmgUser && assignmentFilter !== 'ON_HOLD' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {(assignmentFilter === 'CTS - Convert to Stock' || (displayedUnits.length > 0 && displayedUnits.every(u => isUnitCts(u)))) && (
+                <div style={{ display: 'inline-flex', border: '1px solid #cbd5e1', borderRadius: '6px', overflow: 'hidden', background: '#ffffff' }}>
+                  <button
+                    type="button"
+                    onClick={() => setCtsInStockGroupedView(true)}
+                    style={{
+                      padding: '3px 9px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: ctsInStockGroupedView ? '#0f766e' : '#ffffff',
+                      color: ctsInStockGroupedView ? '#ffffff' : '#475569'
+                    }}
+                    title="Combine all parts belonging to each CTS Packing List into one card"
+                  >
+                    Grouped by PL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCtsInStockGroupedView(false)}
+                    style={{
+                      padding: '3px 9px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      border: 'none',
+                      borderLeft: '1px solid #cbd5e1',
+                      cursor: 'pointer',
+                      background: !ctsInStockGroupedView ? '#0f766e' : '#ffffff',
+                      color: !ctsInStockGroupedView ? '#ffffff' : '#475569'
+                    }}
+                    title="Show flat list of individual parts"
+                  >
+                    Flat List
+                  </button>
+                </div>
+              )}
+              {displayedUnits.length > 0 && (
+                <span
+                  style={{
+                    background: '#f0fdfa',
+                    color: '#0f766e',
+                    border: '1px solid #99f6e4',
+                    borderRadius: '6px',
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    fontWeight: 700
+                  }}
+                >
+                  In-Stock Value: ${(calculateDeclaredValuePHP(displayedUnits, parts) / DECLARED_VALUE_EXCHANGE_RATE).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD · PHP {calculateDeclaredValuePHP(displayedUnits, parts).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              )}
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11px', color: '#475569', fontWeight: 700 }}>
+                <span>Sort:</span>
+                <select
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value)}
+                  className="form-input"
+                  style={{ height: '26px', padding: '0 8px', fontSize: '11px', fontWeight: 600, width: 'auto' }}
+                >
+                  <option value="site_asc">Site (A → Z), Part #</option>
+                  <option value="date_desc">Date Received (Newest)</option>
+                  <option value="date_asc">Date Received (Oldest / FIFO)</option>
+                  <option value="part_asc">Part Number (A → Z)</option>
+                </select>
+              </label>
+            </div>
+          )}
         </div>
 
         {/* 3. Table / Empty State */}
@@ -4291,7 +4602,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                         onClick={() => setCtsConfirmModal({
                           title: `Confirm CTS Parts Received from ${origin}`,
                           subtitle: `Confirm all ${siteUnits.length} On Hold CTS unit(s) from ${origin} have arrived at DC without issues and move them to In Stock.`,
-                          units: siteUnits
+                          units: siteUnits,
+                          manifestRef
                         })}
                         style={{
                           padding: '5px 12px',
@@ -4480,6 +4792,307 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
               );
             })}
           </div>
+        ) : !isPmgUser && displayedInStockCtsByPl.length > 0 ? (
+          /* Combined Single-PL Cards for In-Stock CTS Parts */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {displayedInStockCtsByPl.map(({ manifestRef, origin, units: plUnits, declaredValuePhp, latestConfirmedAt }) => {
+              const confirmedLabel = latestConfirmedAt
+                ? new Date(latestConfirmedAt).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
+                : null;
+              return (
+                <div
+                  key={manifestRef}
+                  style={{
+                    border: '1px solid #cbd5e1',
+                    borderLeft: '4px solid #059669',
+                    borderRadius: '8px',
+                    background: '#ffffff',
+                    overflow: 'hidden',
+                    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)'
+                  }}
+                >
+                  {/* Combined PL Header */}
+                  <div
+                    style={{
+                      background: 'linear-gradient(90deg, #f8fafc 0%, #ecfdf5 100%)',
+                      borderBottom: '1px solid #e2e8f0',
+                      padding: '10px 14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ background: '#d1fae5', color: '#047857', padding: '6px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <Building2 size={16} />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>{origin}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                navigator.clipboard?.writeText(manifestRef);
+                                showToast(`Copied CTS Packing List # ${manifestRef}`, 'info');
+                              } catch (e) {}
+                            }}
+                            title="Click to copy CTS Packing List #"
+                            style={{
+                              background: '#eef2ff',
+                              color: '#3730a3',
+                              border: '1px solid #c7d2fe',
+                              borderRadius: '6px',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              fontFamily: 'var(--font-mono, monospace)',
+                              padding: '2px 8px',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                          >
+                            <span>PL: {manifestRef}</span>
+                            <Copy size={10} />
+                          </button>
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#dcfce7',
+                              color: '#15803d',
+                              border: '1px solid #86efac',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              padding: '1px 7px'
+                            }}
+                          >
+                            {plUnits.length} Unit{plUnits.length === 1 ? '' : 's'} In Stock
+                          </span>
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#eff6ff',
+                              color: '#1d4ed8',
+                              border: '1px solid #bfdbfe',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              padding: '1px 7px'
+                            }}
+                          >
+                            ${(declaredValuePhp / DECLARED_VALUE_EXCHANGE_RATE).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                          </span>
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#ecfdf5',
+                              color: '#047857',
+                              border: '1px solid #a7f3d0',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              padding: '1px 7px'
+                            }}
+                          >
+                            PHP {declaredValuePhp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                          Confirmed In-Stock CTS Packing List{confirmedLabel ? ` · DC Confirmed ${confirmedLabel}` : ''} · All {plUnits.length} part{plUnits.length === 1 ? '' : 's'} combined under {manifestRef}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleDownloadOnHoldCtsPdf(origin, plUnits, manifestRef)}
+                        style={{
+                          padding: '5px 11px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          background: '#ffffff',
+                          color: '#0f766e',
+                          border: '1px solid #0d9488',
+                          borderRadius: '6px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          cursor: 'pointer'
+                        }}
+                        title={`Download combined CTS Packing List PDF (${manifestRef})`}
+                      >
+                        <Download size={13} />
+                        <span>Packing List PDF</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Combined Parts Table for this PL */}
+                  <div className="table-container scanin-table-container" style={{ border: 'none', borderRadius: 0 }}>
+                    <table className="data-table scanin-data-table" style={{ margin: 0 }}>
+                      <thead>
+                        <tr>
+                          <th className="col-nowrap" style={{ width: '36px', textAlign: 'center' }}>#</th>
+                          <th className="col-nowrap">Part Number</th>
+                          <th className="col-desc">Description / Model &amp; References</th>
+                          <th className="col-nowrap">Category</th>
+                          <th className="col-nowrap">Serial Number</th>
+                          <th className="col-nowrap">Date Received</th>
+                          <th className="col-nowrap">Status</th>
+                          <th className="col-nowrap" style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {plUnits.map((unit, uIdx) => {
+                          const catBadge = getCategoryBadgeStyle(unit.category_code);
+                          const remarkText = String(unit.cts_remarks || unit.remarks || '').trim();
+                          return (
+                            <tr key={unit.id || `${manifestRef}-${unit.serial_number}-${uIdx}`}>
+                              <td className="col-nowrap" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '11px' }}>
+                                {uIdx + 1}
+                              </td>
+                              <td className="font-mono col-nowrap" style={{ fontWeight: 700, color: '#0f172a' }}>
+                                {unit.part_number}
+                              </td>
+                              <td className="col-desc">
+                                <div className="desc-title">{unit.cts_part_description || unit.description}</div>
+                                {(unit.cts_model || unit.iphone_model) && (
+                                  <div className="desc-model">Model: <strong>{unit.cts_model || unit.iphone_model}</strong></div>
+                                )}
+                                {(unit.cts_repair_id || unit.cts_co_number || unit.cts_ar_number || unit.cts_stock_type) && (
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px', fontSize: '10.5px' }}>
+                                    {unit.cts_repair_id && (
+                                      <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                        Repair ID: {unit.cts_repair_id}
+                                      </span>
+                                    )}
+                                    {unit.cts_co_number && (
+                                      <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                        CO: {unit.cts_co_number}
+                                      </span>
+                                    )}
+                                    {unit.cts_ar_number && (
+                                      <span style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                        AR: {unit.cts_ar_number}
+                                      </span>
+                                    )}
+                                    {unit.cts_stock_type && (
+                                      <span style={{ background: '#ecfeff', color: '#155e75', border: '1px solid #a5f3fc', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
+                                        {unit.cts_stock_type}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {remarkText && (
+                                  <div style={{ marginTop: '4px', fontSize: '11px', color: '#475569', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '4px', padding: '2px 6px', display: 'inline-block' }}>
+                                    <strong style={{ color: '#92400e' }}>Remarks:</strong> {remarkText}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="col-nowrap">
+                                <span className="badge" style={{ fontSize: '10px', padding: '2px 6px', ...catBadge }}>
+                                  {unit.category_name}
+                                </span>
+                              </td>
+                              <td className="font-mono col-nowrap" style={{ fontWeight: 600, color: '#0369a1', letterSpacing: '0.02em' }}>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                  <span>{unit.serial_number}</span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      if (e && e.preventDefault) e.preventDefault();
+                                      handleCopySerial(unit.serial_number);
+                                    }}
+                                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#94a3b8', padding: '1px' }}
+                                    title="Copy Serial Number"
+                                  >
+                                    <Copy size={11} />
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="font-mono col-nowrap" style={{ fontSize: '11.5px', color: '#475569' }}>
+                                {formatPartDate(unit)}
+                              </td>
+                              <td className="col-nowrap">
+                                <span className="badge badge-success" style={{ fontSize: '10.5px', padding: '1px 6px' }}>In Stock</span>
+                              </td>
+                              <td className="col-nowrap" style={{ textAlign: 'right' }}>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setMovementModalPart(unit)}
+                                    style={{
+                                      padding: '3px 7px',
+                                      fontSize: '11px',
+                                      color: '#0284c7',
+                                      borderColor: '#bae6fd',
+                                      background: '#f0f9ff',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '3px',
+                                      borderRadius: '4px'
+                                    }}
+                                    title="View stock ownership & transfer movement history"
+                                  >
+                                    <History size={11} />
+                                    <span>Trail</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openEditUnitModal(unit)}
+                                    style={{
+                                      padding: '3px 7px',
+                                      fontSize: '11px',
+                                      color: '#4338ca',
+                                      borderColor: '#c7d2fe',
+                                      background: '#eef2ff',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '3px',
+                                      borderRadius: '4px'
+                                    }}
+                                    title={`Edit part #${unit.part_number} (${unit.serial_number})`}
+                                  >
+                                    <Edit3 size={11} />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setUnitToDelete(unit)}
+                                    style={{
+                                      padding: '3px 7px',
+                                      fontSize: '11px',
+                                      color: '#ef4444',
+                                      borderColor: '#fca5a5',
+                                      background: '#fff',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '3px',
+                                      borderRadius: '4px'
+                                    }}
+                                    title={`Delete part #${unit.part_number} (${unit.serial_number})`}
+                                  >
+                                    <Trash2 size={12} />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="table-container scanin-table-container">
             <table className="data-table scanin-data-table">
@@ -4525,8 +5138,37 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
                         {(unit.cts_model || unit.iphone_model) && (
                           <div className="desc-model">Model: <strong>{unit.cts_model || unit.iphone_model}</strong></div>
                         )}
-                        {(unit.cts_origin_site || unit.cts_repair_id || unit.cts_co_number || unit.cts_ar_number || unit.cts_stock_type) && (
+                        {(unit.cts_origin_site || unit.cts_repair_id || unit.cts_co_number || unit.cts_ar_number || unit.cts_stock_type || isCts) && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px', fontSize: '10.5px' }}>
+                            {(() => {
+                              const ctsPlRef = resolveUnitCtsPackingListRef(unit);
+                              if (!ctsPlRef) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    try {
+                                      navigator.clipboard?.writeText(ctsPlRef);
+                                      showToast(`Copied CTS Packing List # ${ctsPlRef}`, 'info');
+                                    } catch (e) {}
+                                  }}
+                                  title="Click to copy CTS Packing List #"
+                                  style={{
+                                    background: '#eef2ff',
+                                    color: '#3730a3',
+                                    border: '1px solid #c7d2fe',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    fontWeight: 700,
+                                    fontFamily: 'var(--font-mono, monospace)',
+                                    fontSize: '10.5px',
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  PL: {ctsPlRef}
+                                </button>
+                              );
+                            })()}
                             {unit.cts_origin_site && (
                               <span style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
                                 From: {unit.cts_origin_site}

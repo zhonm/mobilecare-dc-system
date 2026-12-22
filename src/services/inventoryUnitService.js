@@ -73,6 +73,7 @@ export const executeSaveUnitsToSupabase = async ({
         s2s_origin_site_code: u.s2s_origin_site_code || null,
         po_number: u.po_number || null,
         cts_origin_site: u.cts_origin_site || null,
+        cts_manifest_ref: u.cts_manifest_ref || u.cts_batch_ref || null,
         cts_repair_id: u.cts_repair_id || null,
         cts_co_number: u.cts_co_number || null,
         cts_ar_number: u.cts_ar_number || null,

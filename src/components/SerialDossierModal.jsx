@@ -374,8 +374,13 @@ export default function SerialDossierModal({
                     Originated from: <strong>{originDisplayName}</strong>
                     {serialDetails.ctsStockType ? <> &bull; {serialDetails.ctsStockType}</> : null}
                   </div>
-                  {(serialDetails.ctsRepairId || serialDetails.ctsCoNumber || serialDetails.ctsArNumber) && (
+                  {(serialDetails.ctsManifestRef || serialDetails.ctsRepairId || serialDetails.ctsCoNumber || serialDetails.ctsArNumber) && (
                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {serialDetails.ctsManifestRef && (
+                        <span style={{ fontSize: '10.5px', background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: '4px', padding: '1px 6px', fontWeight: 700, fontFamily: 'var(--font-mono, monospace)' }}>
+                          CTS PL: {serialDetails.ctsManifestRef}
+                        </span>
+                      )}
                       {serialDetails.ctsRepairId && (
                         <span style={{ fontSize: '10.5px', background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', borderRadius: '4px', padding: '1px 6px', fontWeight: 700 }}>
                           Repair ID: {serialDetails.ctsRepairId}

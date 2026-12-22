@@ -618,6 +618,14 @@ export function resolveSerialFullDetails(serialInput, {
     is_cts: isUnitCts,
     ctsOriginSite: unit?.cts_origin_site || null,
     cts_origin_site: unit?.cts_origin_site || null,
+    ctsManifestRef: unit?.cts_manifest_ref || unit?.cts_batch_ref || (isUnitCts && unit?.cts_origin_site ? (() => {
+      const lead = String(unit.cts_origin_site).split(/\s*[—–|]\s*/)[0].replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+      const ts = unit.cts_imported_at || unit.created_at || unit.received_at || '';
+      const d = ts ? new Date(ts) : null;
+      if (!d || Number.isNaN(d.getTime())) return null;
+      return `CTS-${lead}-${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}${String(d.getFullYear()).slice(-2)}`;
+    })() : null),
+    cts_manifest_ref: unit?.cts_manifest_ref || unit?.cts_batch_ref || null,
     ctsRepairId: unit?.cts_repair_id || null,
     cts_repair_id: unit?.cts_repair_id || null,
     ctsCoNumber: unit?.cts_co_number || null,

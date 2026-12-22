@@ -50,6 +50,19 @@ function runWithTimeout(promise, ms = 12000, label = 'cloud operation') {
 }
 
 
+// Builds the canonical CTS Site-to-DC Packing List number (e.g. "CTS-ASPNES-122226")
+function buildCtsManifestRef(originSite, isoTimestamp) {
+  const rawOrigin = String(originSite || '').trim();
+  const leadCode = rawOrigin ? rawOrigin.split(/\s*[—–|]\s*/)[0].trim() : '';
+  const cleanCode = leadCode.replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+  const d = isoTimestamp ? new Date(isoTimestamp) : new Date();
+  const valid = !Number.isNaN(d.getTime()) ? d : new Date();
+  const mm = String(valid.getMonth() + 1).padStart(2, '0');
+  const dd = String(valid.getDate()).padStart(2, '0');
+  const yy = String(valid.getFullYear()).slice(-2);
+  return `CTS-${cleanCode}-${mm}${dd}${yy}`;
+}
+
 export function useInventory({
   parts = [],
   setParts,
@@ -1181,6 +1194,7 @@ export function useInventory({
             cts_ar_number: u.cts_ar_number || null,
             cts_stock_type: u.cts_stock_type || null,
             cts_origin_site: u.cts_origin_site || null,
+            cts_manifest_ref: u.cts_manifest_ref || u.cts_batch_ref || null,
             cts_received_date: u.cts_received_date || null,
             cts_imported_at: isProtectedCtsUnit(u) ? (u.cts_imported_at || u.created_at || null) : null,
             cts_remarks: u.cts_remarks || u.remarks || null,
@@ -1562,6 +1576,7 @@ export function useInventory({
       cts_ar_number: cleanCtsArNumber,
       cts_stock_type: cleanCtsStockType,
       cts_origin_site: cleanCtsOriginSite,
+      cts_manifest_ref: isManualCtsUnit ? (ctsDetails?.manifestRef || existingUnit?.cts_manifest_ref || buildCtsManifestRef(cleanCtsOriginSite, nowIso)) : (existingUnit?.cts_manifest_ref || null),
       cts_received_date: cleanCtsReceivedDate,
       cts_part_description: cleanCtsPartDesc,
       current_site_id: resolvedSiteId,
@@ -1948,6 +1963,7 @@ export function useInventory({
         cts_ar_number: cleanCtsArNumber,
         cts_stock_type: cleanCtsStockType,
         cts_origin_site: cleanCtsOriginSite,
+        cts_manifest_ref: String(row.cts_manifest_ref || row.cts_batch_ref || options.manifestRef || '').trim() || buildCtsManifestRef(cleanCtsOriginSite, nowIso),
         cts_received_date: cleanCtsReceivedDate,
         cts_imported_at: nowIso,
         cts_remarks: cleanCtsRemarks,
@@ -1991,7 +2007,7 @@ export function useInventory({
           transferType: 'CTS Transfer (On Hold)',
           userName: currentUser?.fullName || 'Warehouse Staff',
           userId: currentUser?.id || null,
-          manifestRef: cleanCtsCoNumber || cleanCtsRepairId || null,
+          manifestRef: newUnit.cts_manifest_ref || cleanCtsCoNumber || cleanCtsRepairId || null,
           notes: buildCtsTransferNotes(
             newUnit,
             cleanCtsRemarks
@@ -2204,6 +2220,7 @@ export function useInventory({
         cts_ar_number: cleanCtsArNumber,
         cts_stock_type: cleanCtsStockType,
         cts_origin_site: cleanCtsOriginSite,
+        cts_manifest_ref: String(row.cts_manifest_ref || row.cts_batch_ref || existing?.cts_manifest_ref || existing?.cts_batch_ref || options.manifestRef || '').trim() || buildCtsManifestRef(cleanCtsOriginSite, existing?.cts_imported_at || originalImportedAt || nowIso),
         cts_received_date: cleanCtsReceivedDate,
         cts_imported_at: nowIso,
         cts_remarks: cleanCtsRemarks,
@@ -2383,13 +2400,14 @@ export function useInventory({
     };
   };
 
-  const confirmCtsUnitsReceived = async (serialNumbers = []) => {
+  const confirmCtsUnitsReceived = async (serialNumbers = [], options = {}) => {
     const rawList = Array.isArray(serialNumbers) ? serialNumbers : [serialNumbers];
     const targetSet = new Set(rawList.map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
     if (targetSet.size === 0) return { success: false, confirmedCount: 0, confirmedSerials: [] };
 
     const nowIso = new Date().toISOString();
     const confirmerName = currentUser?.fullName || currentUser?.name || 'DC Staff';
+    const explicitManifestRef = String(options?.manifestRef || '').trim() || null;
     const confirmedUnits = [];
 
     setInventoryUnits(prev => {
@@ -2418,6 +2436,7 @@ export function useInventory({
           received_at: nowIso,
           received_confirmed_at: nowIso,
           received_confirmed_by: confirmerName,
+          cts_manifest_ref: explicitManifestRef || u.cts_manifest_ref || u.cts_batch_ref || buildCtsManifestRef(u.cts_origin_site, u.cts_imported_at || u.created_at || nowIso),
           updated_at: nowIso,
           current_owner: formatSiteOwner(normDest),
           movement_history: nextHistory,
@@ -2460,7 +2479,7 @@ export function useInventory({
           transferType: 'CTS Return to DC',
           userName: confirmerName,
           userId: currentUser?.id || null,
-          manifestRef: unit.cts_co_number || unit.cts_repair_id || null,
+          manifestRef: unit.cts_manifest_ref || unit.cts_co_number || unit.cts_repair_id || null,
           notes: buildCtsTransferNotes(unit, `CTS transfer confirmed received at DC by ${confirmerName}`),
           transferDate: nowIso
         };
@@ -2477,7 +2496,7 @@ export function useInventory({
           originSite: unit.cts_origin_site || 'Origin Service Site',
           receivingSiteCode: unit.site_code || 'DC-MDC',
           receivingSiteName: unit.site_name || 'Distribution Center (DC-MDC)',
-          referenceNumber: unit.cts_co_number || unit.cts_repair_id || unit.id,
+          referenceNumber: unit.cts_manifest_ref || unit.cts_co_number || unit.cts_repair_id || unit.id,
           intakeMethod: 'CTS Receipt Confirmed',
           recordSource: 'scan_in',
           notes: `Confirmed received at DC by ${confirmerName} (moved from On Hold to In Stock)`
