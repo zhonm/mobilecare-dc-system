@@ -13,7 +13,7 @@ export function useShipments({
   currentUser,
   _parts = [],
   sites = [],
-  supervisorSettings = {},
+  supervisorSettings: _supervisorSettings = {},
   showToast,
   broadcastCloudEvent,
   logDeletionAudit,
