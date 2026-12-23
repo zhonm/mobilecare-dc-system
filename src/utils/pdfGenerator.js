@@ -3765,12 +3765,53 @@ export function printConsumablesToolsPackingListDirect(shipment = {}, options = 
 }
 
 /**
+ * Parses the MMDDYY date stamp embedded in a CTS Packing List reference
+ * (e.g. "CTS-ASPLAU-122226" or "CTS-ASPLAU-122226-2") into a local Date.
+ */
+export function parseCtsManifestRefDate(manifestRef) {
+  const match = String(manifestRef || '').trim().match(/-(\d{2})(\d{2})(\d{2})(?:-\d+)?$/);
+  if (!match) return null;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const year = 2000 + Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+  if (Number.isNaN(d.getTime()) || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+  return d;
+}
+
+/**
+ * Generates the next unused CTS Packing List reference number for the given
+ * origin site code and date (defaults to today), e.g. "CTS-ASPLAU-122326" or
+ * "CTS-ASPLAU-122326-2" if the base number is already present in existingRefs.
+ */
+export function buildNextCtsManifestRef(originSiteCode, existingRefs = [], targetDate = new Date()) {
+  const cleanCode = String(originSiteCode || 'SITE').replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+  const d = targetDate instanceof Date && !Number.isNaN(targetDate.getTime()) ? targetDate : new Date();
+  const dateStamp = `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}${String(d.getFullYear()).slice(-2)}`;
+  const baseRef = `CTS-${cleanCode}-${dateStamp}`;
+  const used = new Set(
+    (Array.isArray(existingRefs) ? existingRefs : [])
+      .map((ref) => String(ref || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  if (!used.has(baseRef)) {
+    return baseRef;
+  }
+  let seq = 2;
+  while (used.has(`${baseRef}-${seq}`)) {
+    seq += 1;
+  }
+  return `${baseRef}-${seq}`;
+}
+
+/**
  * Generates a dedicated Site-to-DC CTS (Convert to Stock) Return Packing List PDF.
  * Designed specifically for CTS whole units/devices so DC can generate and send the
  * printable manifest back to each origin branch for shipment to DC (NES address).
  */
 export function generateCtsSiteToDcPackingListPDF(items = [], options = {}) {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = getPdfDoc({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 12;

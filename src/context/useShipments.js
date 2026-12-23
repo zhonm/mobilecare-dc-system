@@ -1310,12 +1310,32 @@ export function useShipments({
       ? formatCourierWithMode('Lite Express', shippingMode)
       : (String(courierDetails.carrier || targetShipment.carrier || targetShipment.courier || '').trim() || 'Lite Express');
 
-    const cleanRider = String(courierDetails.riderName || courierDetails.pickup_by_name || courierDetails.courier_name || targetShipment.pickup_by_name || '').trim();
+    const hasExplicitRider = courierDetails.riderName !== undefined || courierDetails.pickup_by_name !== undefined || courierDetails.courier_name !== undefined;
+    const cleanRider = String(
+      hasExplicitRider
+        ? (courierDetails.riderName ?? courierDetails.pickup_by_name ?? courierDetails.courier_name ?? '')
+        : (targetShipment.pickup_by_name ?? '')
+    ).trim();
     const cleanPickupDate = String(courierDetails.pickupDate || courierDetails.pickup_date || courierDetails.shipment_date || '').trim() || getTodayDateString();
     const cleanTS = String(courierDetails.transferSlip || courierDetails.transfer_slip || courierDetails.transfer_slip_number || targetShipment.transfer_slip || '').trim();
-    const cleanRiderPhone = String(courierDetails.riderPhone || courierDetails.rider_phone || targetShipment.rider_phone || '').trim();
-    const cleanVehiclePlate = String(courierDetails.vehiclePlate || courierDetails.vehicle_plate || targetShipment.vehicle_plate || '').trim();
-    const cleanGuardOnDuty = String(courierDetails.guardOnDuty || courierDetails.guard_on_duty || targetShipment.guard_on_duty || supervisorSettings?.guard_on_duty || '').trim();
+    const hasExplicitPhone = courierDetails.riderPhone !== undefined || courierDetails.rider_phone !== undefined;
+    const cleanRiderPhone = String(
+      hasExplicitPhone
+        ? (courierDetails.riderPhone ?? courierDetails.rider_phone ?? '')
+        : (targetShipment.rider_phone ?? '')
+    ).trim();
+    const hasExplicitPlate = courierDetails.vehiclePlate !== undefined || courierDetails.vehicle_plate !== undefined;
+    const cleanVehiclePlate = String(
+      hasExplicitPlate
+        ? (courierDetails.vehiclePlate ?? courierDetails.vehicle_plate ?? '')
+        : (targetShipment.vehicle_plate ?? '')
+    ).trim();
+    const hasExplicitGuard = courierDetails.guardOnDuty !== undefined || courierDetails.guard_on_duty !== undefined;
+    const cleanGuardOnDuty = String(
+      hasExplicitGuard
+        ? (courierDetails.guardOnDuty ?? courierDetails.guard_on_duty ?? '')
+        : (targetShipment.guard_on_duty ?? '')
+    ).trim();
     const nowIso = new Date().toISOString();
     const resolvedDispatchedBy = currentUser?.fullName || currentUser?.name || 'Warehouse Staff';
 

@@ -281,7 +281,7 @@ export default function Shipments() {
           const pdfOptions = {
             supervisorName: supervisorSettings?.supervisor_name || target.verified_by_name || 'Anjo Alcazar',
             supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-            guardOnDuty: target.guard_on_duty || supervisorSettings?.guard_on_duty,
+            guardOnDuty: target.guard_on_duty || '',
             pickupDate: target.pickup_date || target.shipment_date,
             pickupByName: resolvedRider,
             allShipments: shipments
@@ -320,7 +320,7 @@ export default function Shipments() {
     const pdfOptions = {
       supervisorName: supervisorSettings?.supervisor_name || targetShipment.verified_by_name || shipmentObj.verified_by_name || 'Anjo Alcazar',
       supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-      guardOnDuty: targetShipment.guard_on_duty || shipmentObj.guard_on_duty || supervisorSettings?.guard_on_duty,
+      guardOnDuty: targetShipment.guard_on_duty || shipmentObj.guard_on_duty || '',
       pickupDate: targetShipment.pickup_date || targetShipment.shipment_date || shipmentObj.pickup_date || shipmentObj.shipment_date,
       pickupByName: resolvedRider,
       allShipments: shipments,
@@ -689,7 +689,7 @@ export default function Shipments() {
       riderName: getShipmentRiderName(shipment, shipments) || '',
       riderPhone: shipment.rider_phone || '',
       vehiclePlate: shipment.vehicle_plate || '',
-      guardOnDuty: shipment.guard_on_duty || supervisorSettings?.guard_on_duty || 'Anjo Alcazar / MDC DC Guard',
+      guardOnDuty: shipment.guard_on_duty || '',
       pickupDate: (shipment.status === 'shipped' || shipment.status === 'in_transit' || shipment.status === 'received_confirmed' || shipment.status === 'delivered')
         ? (shipment.pickup_date || getTodayDateString())
         : getTodayDateString()
@@ -954,7 +954,7 @@ export default function Shipments() {
       const pdfOptions = {
         supervisorName: supervisorSettings?.supervisor_name || 'Anjo Alcazar',
         supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-        guardOnDuty: updatedShipment.guard_on_duty || supervisorSettings?.guard_on_duty,
+        guardOnDuty: updatedShipment.guard_on_duty || '',
         pickupDate: updatedShipment.pickup_date,
         pickupByName: resolvedRider,
         allShipments: shipments,
@@ -3133,11 +3133,8 @@ export default function Shipments() {
           (sh?.dispatched_at ? new Date(sh.dispatched_at).toLocaleDateString('en-US') : '');
         const preparedByDisplay = sh?.prepared_by_name || sh?.saved_by_name || 'DC Warehouse Staff';
         const riderDisplay =
-          getShipmentRiderName(viewPackageModalState.shipment, shipments) ||
-          sh?.pickup_by_name ||
-          sh?.courier_name ||
-          'Assigned Rider';
-        const supervisorDisplay = sh?.guard_on_duty || sh?.supervisor_verified_by || 'Verified';
+          getShipmentRiderName(viewPackageModalState.shipment, shipments) || '';
+        const supervisorDisplay = sh?.guard_on_duty || '';
 
         const formattedReceiptTime = (() => {
           const raw = sh?.received_at || sh?.received_date || sh?.updated_at;
@@ -3540,7 +3537,9 @@ export default function Shipments() {
                       </div>
                       <div>
                         <div className="pkg-kv-label">Rider / Handover Name</div>
-                        <div className="pkg-kv-value">{riderDisplay}</div>
+                        <div className="pkg-kv-value" style={{ color: riderDisplay ? '#0f172a' : '#94a3b8', fontWeight: riderDisplay ? 600 : 500 }}>
+                          {riderDisplay || '—'}
+                        </div>
                       </div>
                       <div>
                         <div className="pkg-kv-label">Prepared / Packed By</div>
@@ -3548,7 +3547,9 @@ export default function Shipments() {
                       </div>
                       <div>
                         <div className="pkg-kv-label">Supervisor / Guard on Duty</div>
-                        <div className="pkg-kv-value">{supervisorDisplay}</div>
+                        <div className="pkg-kv-value" style={{ color: supervisorDisplay ? '#0f172a' : '#94a3b8', fontWeight: supervisorDisplay ? 600 : 500 }}>
+                          {supervisorDisplay || '—'}
+                        </div>
                       </div>
                       <div>
                         <div className="pkg-kv-label">Rider Phone / Contact</div>

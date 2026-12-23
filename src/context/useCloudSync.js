@@ -3961,6 +3961,7 @@ export function useCloudSync({
                   cts_stock_type: meta?.cts_stock_type || dbU.cts_stock_type || null,
                   cts_origin_site: meta?.cts_origin_site || dbU.cts_origin_site || null,
                   cts_manifest_ref: meta?.cts_manifest_ref || dbU.cts_manifest_ref || null,
+                  cts_pl_generated_at: meta?.cts_pl_generated_at || dbU.cts_pl_generated_at || null,
                   cts_received_date: meta?.cts_received_date || dbU.cts_received_date || null,
                   cts_remarks: meta?.cts_remarks || dbU.cts_remarks || null,
                   remarks: meta?.cts_remarks || dbU.remarks || null,

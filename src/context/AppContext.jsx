@@ -964,6 +964,7 @@ export function AppProvider({ children }) {
         batchImportCtsUnits: inventory.batchImportCtsUnits,
         updateExistingCtsShipment: inventory.updateExistingCtsShipment,
         confirmCtsUnitsReceived: inventory.confirmCtsUnitsReceived,
+        updateCtsUnitsManifestRef: inventory.updateCtsUnitsManifestRef,
         clearSiteParts: inventory.clearSiteParts,
         updateUnitAssignment: inventory.updateUnitAssignment,
         updateUnitDetails: inventory.updateUnitDetails,

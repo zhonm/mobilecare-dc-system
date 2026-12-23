@@ -166,7 +166,7 @@ export default function Dashboard() {
     const pdfOptions = {
       supervisorName: supervisorSettings?.supervisor_name || targetShipment?.verified_by_name || shipmentObj?.verified_by_name || 'Anjo Alcazar',
       supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-      guardOnDuty: targetShipment?.guard_on_duty || shipmentObj?.guard_on_duty || supervisorSettings?.guard_on_duty,
+      guardOnDuty: targetShipment?.guard_on_duty || shipmentObj?.guard_on_duty || '',
       pickupDate: targetShipment?.pickup_date || targetShipment?.shipment_date || shipmentObj?.pickup_date || shipmentObj?.shipment_date,
       pickupByName: resolvedRider,
       allShipments: shipments,

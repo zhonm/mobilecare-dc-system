@@ -261,7 +261,7 @@ export default function ScanOutPacking() {
           const driveResult = await autoArchivePackingListToDrive(target, sourceItems, dest, {
             supervisorName: supervisorSettings?.supervisor_name || target.verified_by_name || 'Anjo Alcazar',
             supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-            guardOnDuty: target.guard_on_duty || supervisorSettings?.guard_on_duty,
+            guardOnDuty: target.guard_on_duty || '',
             pickupDate: target.pickup_date || target.shipment_date,
             pickupByName: resolvedRider,
             allShipments: shipments
@@ -1814,7 +1814,7 @@ export default function ScanOutPacking() {
         generatePackingListPDF(finalized, finalized.items || [], selectedSite, {
           supervisorName: supervisorSettings?.supervisor_name || 'Anjo Alcazar',
           supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-          guardOnDuty: finalized.guard_on_duty || supervisorSettings?.guard_on_duty,
+          guardOnDuty: finalized.guard_on_duty || '',
           pickupDate: finalized.pickup_date || finalized.shipment_date,
           pickupByName: resolvedFinalizedRider,
           allShipments: shipments,
@@ -1833,7 +1833,7 @@ export default function ScanOutPacking() {
         autoArchivePackingListToDrive(finalized, finalized.items || [], selectedSite, {
           supervisorName: supervisorSettings?.supervisor_name || 'Anjo Alcazar',
           supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-          guardOnDuty: finalized.guard_on_duty || supervisorSettings?.guard_on_duty,
+          guardOnDuty: finalized.guard_on_duty || '',
           pickupDate: finalized.pickup_date || finalized.shipment_date,
           pickupByName: resolvedFinalizedRider,
           allShipments: shipments,
@@ -1901,7 +1901,7 @@ export default function ScanOutPacking() {
     const pdfOptions = {
       supervisorName: supervisorSettings?.supervisor_name || targetShipment.verified_by_name || shipmentObj.verified_by_name || 'Anjo Alcazar',
       supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-      guardOnDuty: targetShipment.guard_on_duty || shipmentObj.guard_on_duty || supervisorSettings?.guard_on_duty,
+      guardOnDuty: targetShipment.guard_on_duty || shipmentObj.guard_on_duty || '',
       pickupDate: targetShipment.pickup_date || targetShipment.shipment_date || shipmentObj.pickup_date || shipmentObj.shipment_date,
       pickupByName: resolvedRider,
       allShipments: shipments,
@@ -2014,7 +2014,7 @@ export default function ScanOutPacking() {
       const pdfOptions = {
         supervisorName: supervisorSettings?.supervisor_name || 'Anjo Alcazar',
         supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-        guardOnDuty: updatedShipment.guard_on_duty || supervisorSettings?.guard_on_duty,
+        guardOnDuty: updatedShipment.guard_on_duty || '',
         pickupDate: updatedShipment.pickup_date,
         pickupByName: resolvedRider,
         allShipments: shipments,
@@ -3962,7 +3962,7 @@ export default function ScanOutPacking() {
                           const driveRes = await autoArchivePackingListToDrive(ds, sourceItems, dest, {
                             supervisorName: supervisorSettings?.supervisor_name || ds.verified_by_name || 'Anjo Alcazar',
                             supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-                            guardOnDuty: ds.guard_on_duty || supervisorSettings?.guard_on_duty,
+                            guardOnDuty: ds.guard_on_duty || '',
                             pickupDate: ds.pickup_date || ds.shipment_date,
                             pickupByName: resolvedRider,
                             allShipments: shipments

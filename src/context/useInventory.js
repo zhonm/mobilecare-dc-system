@@ -2530,6 +2530,73 @@ export function useInventory({
     };
   };
 
+  /**
+   * Updates the CTS Packing List reference number (cts_manifest_ref) and generation
+   * timestamp on a batch of CTS units when the user chooses to generate a new
+   * packing list number on download.
+   */
+  const updateCtsUnitsManifestRef = async (serialNumbers = [], newManifestRef, generatedAtIso = null) => {
+    const cleanRef = String(newManifestRef || '').trim().toUpperCase();
+    const rawList = Array.isArray(serialNumbers) ? serialNumbers : [serialNumbers];
+    const targetSet = new Set(rawList.map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
+    if (!cleanRef || targetSet.size === 0) {
+      return { success: false, updatedCount: 0, manifestRef: cleanRef };
+    }
+
+    const nowIso = generatedAtIso || new Date().toISOString();
+    const updatedUnits = [];
+
+    setInventoryUnits(prev => {
+      const updated = (prev || []).map(u => {
+        const cleanSerial = String(u.serial_number || '').trim().toUpperCase();
+        if (!targetSet.has(cleanSerial)) return u;
+        const nextUnit = {
+          ...u,
+          cts_manifest_ref: cleanRef,
+          ...(u.cts_batch_ref ? { cts_batch_ref: cleanRef } : {}),
+          cts_pl_generated_at: nowIso,
+          updated_at: nowIso
+        };
+        updatedUnits.push(nextUnit);
+        return nextUnit;
+      });
+
+      const normalized = normalizeInventoryUnits(updated, parts);
+      try {
+        saveInventoryToLocalStorage(normalized);
+        localStorage.removeItem('mdc_recent_scans');
+      } catch (e) {}
+      dbStorage.setItem('mdc_inventory', normalized);
+      persistCtsRegistry(normalized, { immediate: true });
+      return normalized;
+    });
+
+    if (updatedUnits.length === 0) {
+      return { success: false, updatedCount: 0, manifestRef: cleanRef };
+    }
+
+    try {
+      await saveUnitsToSupabase(updatedUnits, { immediate: true });
+    } catch (e) {
+      console.warn('[useInventory] updateCtsUnitsManifestRef cloud sync warning:', e?.message || e);
+    }
+
+    if (logAuditEvent) {
+      logAuditEvent({
+        action: 'UPDATE_CTS_PACKING_LIST_REF',
+        module: 'Receive Scan-In',
+        details: `Generated new CTS Packing List # ${cleanRef} for ${updatedUnits.length} CTS unit(s): ${updatedUnits.map(u => u.serial_number).slice(0, 10).join(', ')}`
+      });
+    }
+
+    return {
+      success: true,
+      updatedCount: updatedUnits.length,
+      manifestRef: cleanRef,
+      generatedAt: nowIso
+    };
+  };
+
   const updateUnitAssignment = async (serialNumber, newAssignment) => {
     if (!serialNumber) return;
     const cleanSerial = String(serialNumber).trim().toUpperCase();
@@ -5040,6 +5107,7 @@ export function useInventory({
     batchImportCtsUnits,
     updateExistingCtsShipment,
     confirmCtsUnitsReceived,
+    updateCtsUnitsManifestRef,
     updateUnitAssignment,
     updateUnitDetails,
     submitCtsUnitToDc,

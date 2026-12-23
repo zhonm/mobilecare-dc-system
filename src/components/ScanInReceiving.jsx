@@ -51,7 +51,11 @@ import ScanInAuditTrailPanel from './ScanInAuditTrailPanel';
 import { doesAuditRecordBelongToSite } from '../services/scanInAuditService';
 import { loadScanInAuditLedger, subscribeScanInAuditSync } from '../services/scanInAuditService';
 import CtsImportExportModal from './CtsImportExportModal';
-import { generateCtsSiteToDcPackingListPDF } from '../utils/pdfGenerator';
+import {
+  generateCtsSiteToDcPackingListPDF,
+  buildNextCtsManifestRef,
+  parseCtsManifestRefDate
+} from '../utils/pdfGenerator';
 import { resolveCtsOriginSite } from '../utils/ctsSpreadsheetEngine';
 import { calculateDeclaredValuePHP, resolveItemStockingPrice, DECLARED_VALUE_EXCHANGE_RATE } from '../utils/shipmentHelpers';
 
@@ -91,6 +95,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     batchImportCtsUnits,
     updateExistingCtsShipment,
     confirmCtsUnitsReceived,
+    updateCtsUnitsManifestRef,
     clearSiteParts,
     updateUnitAssignment,
     updateUnitDetails,
@@ -385,6 +390,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
   const [ctsModalTargetBatchKey, setCtsModalTargetBatchKey] = useState('');
   const [ctsConfirmModal, setCtsConfirmModal] = useState(null);
   const [isConfirmingCts, setIsConfirmingCts] = useState(false);
+  const [ctsPdfDownloadModal, setCtsPdfDownloadModal] = useState(null);
+  const [isGeneratingCtsPdf, setIsGeneratingCtsPdf] = useState(false);
 
   // Branch sites available as CTS Origin Site (excludes DC itself)
   const ctsOriginSiteOptions = useMemo(() => {
@@ -1886,25 +1893,119 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
   const handleDownloadOnHoldCtsPdf = (origin, units, explicitManifestRef = null) => {
     if (!Array.isArray(units) || units.length === 0) return;
+    const originResolved = resolveCtsOriginSite(origin, sites);
+    const cleanCode = String(originResolved.code || origin || 'SITE').replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'SITE';
+
+    const latestPlGeneratedAt = units
+      .map((u) => u?.cts_pl_generated_at)
+      .filter(Boolean)
+      .sort()
+      .pop() || null;
+    const latestImportedAt = units
+      .map((u) => u?.cts_imported_at || u?.created_at)
+      .filter(Boolean)
+      .sort()
+      .pop() || null;
+
+    const fallbackOriginalDate = latestImportedAt ? new Date(latestImportedAt) : new Date();
+    const originalManifestRef =
+      String(explicitManifestRef || units[0]?.cts_manifest_ref || units[0]?.cts_batch_ref || '').trim() ||
+      buildNextCtsManifestRef(cleanCode, [], fallbackOriginalDate);
+
+    const parsedRefDate = parseCtsManifestRefDate(originalManifestRef);
+    const originalCreatedAt =
+      latestPlGeneratedAt ||
+      (parsedRefDate ? parsedRefDate.toISOString() : null) ||
+      latestImportedAt ||
+      new Date().toISOString();
+
+    const now = new Date();
+    const newCreatedAt = now.toISOString();
+    const todayDateStamp = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}${String(now.getFullYear()).slice(-2)}`;
+    const origMatch = String(originalManifestRef).match(/-(\d{6})(?:-\d+)?$/);
+    const origDateStamp = origMatch ? origMatch[1] : '';
+    const isDifferentDay = Boolean(origDateStamp && origDateStamp !== todayDateStamp);
+
+    const existingRefs = [];
+    (inventoryUnits || []).forEach((u) => {
+      if (u?.cts_manifest_ref) existingRefs.push(u.cts_manifest_ref);
+      if (u?.cts_batch_ref) existingRefs.push(u.cts_batch_ref);
+    });
+    if (originalManifestRef) existingRefs.push(originalManifestRef);
+
+    const newManifestRef = buildNextCtsManifestRef(cleanCode, existingRefs, now);
+
+    setCtsPdfDownloadModal({
+      origin,
+      originResolved,
+      units,
+      originalManifestRef,
+      originalCreatedAt,
+      newManifestRef,
+      newCreatedAt,
+      isDifferentDay,
+      mode: isDifferentDay ? 'new' : 'keep'
+    });
+  };
+
+  const handleConfirmCtsPdfDownload = async () => {
+    if (!ctsPdfDownloadModal || !Array.isArray(ctsPdfDownloadModal.units) || ctsPdfDownloadModal.units.length === 0) return;
+    setIsGeneratingCtsPdf(true);
     try {
-      const originResolved = resolveCtsOriginSite(origin, sites);
-      const latestImportedAt = units
-        .map((u) => u?.cts_imported_at || u?.created_at)
-        .filter(Boolean)
-        .sort()
-        .pop() || null;
+      const {
+        origin,
+        originResolved,
+        units,
+        originalManifestRef,
+        originalCreatedAt,
+        newManifestRef,
+        newCreatedAt,
+        mode
+      } = ctsPdfDownloadModal;
+      const useNewNumber = mode === 'new';
+      const chosenManifestRef = useNewNumber ? newManifestRef : originalManifestRef;
+      const chosenCreatedAt = useNewNumber ? newCreatedAt : originalCreatedAt;
+
+      if (useNewNumber && updateCtsUnitsManifestRef) {
+        const serials = units.map((u) => u.serial_number).filter(Boolean);
+        await updateCtsUnitsManifestRef(serials, chosenManifestRef, chosenCreatedAt);
+        setSessionScans((prev) =>
+          (prev || []).map((u) => {
+            const sn = String(u.serial_number || '').toUpperCase();
+            return serials.some((s) => String(s).toUpperCase() === sn)
+              ? {
+                  ...u,
+                  cts_manifest_ref: chosenManifestRef,
+                  ...(u.cts_batch_ref ? { cts_batch_ref: chosenManifestRef } : {}),
+                  cts_pl_generated_at: chosenCreatedAt,
+                  updated_at: chosenCreatedAt
+                }
+              : u;
+          })
+        );
+      }
+
       const { fileName } = generateCtsSiteToDcPackingListPDF(units, {
         originSiteName: originResolved.name || origin,
         originSiteCode: originResolved.code || 'SITE',
         originSiteAddress: originResolved.address || '',
         courier: 'Warehouse Team',
-        createdAt: latestImportedAt,
-        manifestRef: explicitManifestRef || undefined,
+        createdAt: chosenCreatedAt,
+        manifestRef: chosenManifestRef,
         parts
       });
-      showToast?.(`Downloaded CTS Packing List PDF: ${fileName}`, 'success');
+
+      showToast?.(
+        useNewNumber
+          ? `Generated new CTS Packing List # ${chosenManifestRef} & downloaded ${fileName}`
+          : `Downloaded CTS Packing List PDF (${chosenManifestRef}): ${fileName}`,
+        'success'
+      );
+      setCtsPdfDownloadModal(null);
     } catch (err) {
       showToast?.(`Failed to generate Packing List PDF: ${err?.message || err}`, 'error');
+    } finally {
+      setIsGeneratingCtsPdf(false);
     }
   };
 
@@ -6679,6 +6780,211 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
             return { importedCount, skippedCount };
           }}
         />
+      )}
+
+      {ctsPdfDownloadModal && (
+        <div
+          className="modal-backdrop"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1120,
+            padding: '16px'
+          }}
+          onClick={() => !isGeneratingCtsPdf && setCtsPdfDownloadModal(null)}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '500px',
+              background: '#ffffff',
+              borderRadius: '10px',
+              padding: '20px',
+              boxShadow: '0 20px 50px rgba(15, 23, 42, 0.3)'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <FileText size={19} color="#0f766e" />
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+                  Download CTS Packing List PDF
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isGeneratingCtsPdf}
+                onClick={() => setCtsPdfDownloadModal(null)}
+                style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p style={{ margin: '0 0 14px 0', fontSize: '12.5px', color: '#475569' }}>
+              <strong>{ctsPdfDownloadModal.origin}</strong> · {ctsPdfDownloadModal.units.length} unit{ctsPdfDownloadModal.units.length === 1 ? '' : 's'}. Choose whether to generate a new CTS Packing List number for today or keep the original number.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
+              {/* Option 1: Generate New Number */}
+              <label
+                onClick={() => !isGeneratingCtsPdf && setCtsPdfDownloadModal((prev) => ({ ...prev, mode: 'new' }))}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  padding: '12px',
+                  borderRadius: '8px',
+                  border: ctsPdfDownloadModal.mode === 'new' ? '2px solid #0d9488' : '1px solid #cbd5e1',
+                  background: ctsPdfDownloadModal.mode === 'new' ? '#f0fdfa' : '#ffffff',
+                  cursor: isGeneratingCtsPdf ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <input
+                  type="radio"
+                  name="ctsPdfNumberMode"
+                  checked={ctsPdfDownloadModal.mode === 'new'}
+                  disabled={isGeneratingCtsPdf}
+                  onChange={() => setCtsPdfDownloadModal((prev) => ({ ...prev, mode: 'new' }))}
+                  style={{ marginTop: '3px', accentColor: '#0d9488' }}
+                />
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <RefreshCw size={13} color="#0f766e" />
+                      Generate New Number (Today)
+                    </span>
+                    <span
+                      className="font-mono"
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: '5px',
+                        background: '#ccfbf1',
+                        color: '#0f766e',
+                        border: '1px solid #5eead4'
+                      }}
+                    >
+                      {ctsPdfDownloadModal.newManifestRef}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '4px', lineHeight: 1.4 }}>
+                    Sets generated date to{' '}
+                    <strong>
+                      {new Date(ctsPdfDownloadModal.newCreatedAt).toLocaleDateString('en-US', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        year: 'numeric'
+                      })}
+                    </strong>{' '}
+                    and updates the CTS number on these unit(s) in the system to match the PDF.
+                  </div>
+                </div>
+              </label>
+
+              {/* Option 2: Keep Original Number */}
+              <label
+                onClick={() => !isGeneratingCtsPdf && setCtsPdfDownloadModal((prev) => ({ ...prev, mode: 'keep' }))}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  padding: '12px',
+                  borderRadius: '8px',
+                  border: ctsPdfDownloadModal.mode === 'keep' ? '2px solid #4f46e5' : '1px solid #cbd5e1',
+                  background: ctsPdfDownloadModal.mode === 'keep' ? '#eef2ff' : '#ffffff',
+                  cursor: isGeneratingCtsPdf ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <input
+                  type="radio"
+                  name="ctsPdfNumberMode"
+                  checked={ctsPdfDownloadModal.mode === 'keep'}
+                  disabled={isGeneratingCtsPdf}
+                  onChange={() => setCtsPdfDownloadModal((prev) => ({ ...prev, mode: 'keep' }))}
+                  style={{ marginTop: '3px', accentColor: '#4f46e5' }}
+                />
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <History size={13} color="#4338ca" />
+                      Keep Original Number
+                    </span>
+                    <span
+                      className="font-mono"
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: '5px',
+                        background: '#e0e7ff',
+                        color: '#3730a3',
+                        border: '1px solid #c7d2fe'
+                      }}
+                    >
+                      {ctsPdfDownloadModal.originalManifestRef}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '4px', lineHeight: 1.4 }}>
+                    Re-downloads with the existing CTS number and original date (
+                    <strong>
+                      {new Date(ctsPdfDownloadModal.originalCreatedAt).toLocaleDateString('en-US', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        year: 'numeric'
+                      })}
+                    </strong>
+                    ) without changing system records.
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isGeneratingCtsPdf}
+                onClick={() => setCtsPdfDownloadModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={isGeneratingCtsPdf}
+                onClick={handleConfirmCtsPdfDownload}
+                style={{
+                  background: ctsPdfDownloadModal.mode === 'new' ? '#0f766e' : '#4338ca',
+                  borderColor: ctsPdfDownloadModal.mode === 'new' ? '#0d9488' : '#3730a3',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Download size={14} />
+                <span>
+                  {isGeneratingCtsPdf
+                    ? 'Generating PDF...'
+                    : `Download PDF (${
+                        ctsPdfDownloadModal.mode === 'new'
+                          ? ctsPdfDownloadModal.newManifestRef
+                          : ctsPdfDownloadModal.originalManifestRef
+                      })`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {ctsConfirmModal && (
