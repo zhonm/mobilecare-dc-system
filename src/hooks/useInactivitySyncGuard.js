@@ -1,16 +1,28 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  checkIfPageRefreshRequired,
+  handleChunkLoadError,
+  isModuleLoadError
+} from '../utils/chunkLoadRecovery.js';
 
 // Default 1 hour inactivity threshold (60 minutes = 3,600,000 ms)
 export const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000;
 export const INACTIVITY_STORAGE_KEY = 'mdc_last_user_activity_time';
 export const INACTIVITY_PAUSED_STORAGE_KEY = 'mdc_is_sync_paused_inactivity';
 
+// Passive + active events that keep an active session alive
+export const ACTIVE_INTERACTION_EVENTS = ['mousemove', 'mousedown', 'pointerdown', 'click', 'keydown', 'touchstart', 'scroll', 'wheel'];
+// Deliberate user interactions that wake up and resume an inactive/paused session
+export const RESUME_INTERACTION_EVENTS = ['mousedown', 'pointerdown', 'click', 'keydown', 'touchstart', 'scroll', 'wheel'];
+
 /**
  * MDC SYSTEM: 1-Hour User Inactivity Watchdog for Cloud Data Sync
  *
  * Detects prolonged user inactivity (1 hour without mouse, keyboard, touch, or scroll interaction).
  * When inactive, halts all automatic background data fetches, heartbeats, and WebSocket listeners
- * to protect the Supabase free-tier egress limit (5 GB/month).
+ * to protect the Supabase free-tier egress limit (5 GB/month) and marks sync status as inactive.
+ * When the user clicks or interacts with the system again, seamlessly resumes syncing — and only
+ * refreshes the full page if a refresh is genuinely required (e.g., new deployment bundle).
  */
 export function useInactivitySyncGuard({
   currentUser = null,
@@ -25,6 +37,7 @@ export function useInactivitySyncGuard({
   const [inactiveDurationMs, setInactiveDurationMs] = useState(0);
   const lastActivityTimeRef = useRef(Date.now());
   const lastEventThrottleTimeRef = useRef(0);
+  const isResumingRef = useRef(false);
   const isDataSyncPausedRef = useRef(isDataSyncPaused);
   useEffect(() => {
     isDataSyncPausedRef.current = isDataSyncPaused;
@@ -65,6 +78,7 @@ export function useInactivitySyncGuard({
   // Pause data sync
   const pauseDataSync = useCallback((duration = 0) => {
     if (isDataSyncPausedRef.current) return;
+    isDataSyncPausedRef.current = true;
     setIsDataSyncPaused(true);
     if (duration > 0) {
       setInactiveDurationMs(duration);
@@ -82,11 +96,15 @@ export function useInactivitySyncGuard({
     }
   }, []);
 
-  // Resume data sync & reset timer
+  // Resume data sync & reset timer; only refresh the page if a refresh is genuinely required
   const resumeDataSync = useCallback(async () => {
+    if (isResumingRef.current) return;
+    isResumingRef.current = true;
+
     const now = Date.now();
     lastActivityTimeRef.current = now;
     lastEventThrottleTimeRef.current = now;
+    isDataSyncPausedRef.current = false;
     setIsDataSyncPaused(false);
     setInactiveDurationMs(0);
 
@@ -95,12 +113,28 @@ export function useInactivitySyncGuard({
       localStorage.removeItem(INACTIVITY_PAUSED_STORAGE_KEY);
     } catch {}
 
-    if (typeof onResumeSyncRef.current === 'function') {
-      try {
-        await onResumeSyncRef.current();
-      } catch (err) {
-        console.warn('[InactivityGuard] onResumeSync note:', err);
+    try {
+      const refreshCheck = await checkIfPageRefreshRequired();
+      if (refreshCheck?.required) {
+        const reloaded = handleChunkLoadError(
+          new Error(`Auto-refresh required on resume (${refreshCheck.reason || 'stale_bundle'})`)
+        );
+        if (reloaded) {
+          return;
+        }
       }
+
+      if (typeof onResumeSyncRef.current === 'function') {
+        await onResumeSyncRef.current();
+      }
+    } catch (err) {
+      if (isModuleLoadError(err)) {
+        handleChunkLoadError(err);
+        return;
+      }
+      console.warn('[InactivityGuard] onResumeSync note:', err);
+    } finally {
+      isResumingRef.current = false;
     }
   }, []);
 
@@ -109,6 +143,7 @@ export function useInactivitySyncGuard({
     const now = Date.now();
     lastActivityTimeRef.current = now;
     lastEventThrottleTimeRef.current = now;
+    isDataSyncPausedRef.current = false;
     setIsDataSyncPaused(false);
     setInactiveDurationMs(0);
 
@@ -130,23 +165,27 @@ export function useInactivitySyncGuard({
 
   const currentUserId = currentUser?.id || null;
 
-  // DOM Event Listeners for User Activity
+  // DOM Event Listeners for User Activity & Auto-Resume on Interaction
   useEffect(() => {
     if (!currentUserId) return;
 
-    const handleActivity = () => {
-      if (!isDataSyncPausedRef.current) {
-        recordUserActivity();
+    const handleActivity = (event) => {
+      if (isDataSyncPausedRef.current) {
+        if (RESUME_INTERACTION_EVENTS.includes(event?.type)) {
+          console.info(`[InactivityGuard] User interaction (${event.type}) detected while inactive. Resuming live sync...`);
+          resumeDataSync();
+        }
+        return;
       }
+      recordUserActivity();
     };
 
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'];
-    events.forEach(ev => window.addEventListener(ev, handleActivity, { passive: true }));
+    ACTIVE_INTERACTION_EVENTS.forEach(ev => window.addEventListener(ev, handleActivity, { passive: true, capture: true }));
 
     return () => {
-      events.forEach(ev => window.removeEventListener(ev, handleActivity));
+      ACTIVE_INTERACTION_EVENTS.forEach(ev => window.removeEventListener(ev, handleActivity, { capture: true }));
     };
-  }, [currentUserId, recordUserActivity]);
+  }, [currentUserId, recordUserActivity, resumeDataSync]);
 
   // Periodic Inactivity Checker (evaluates every 10 seconds)
   useEffect(() => {

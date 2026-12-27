@@ -152,3 +152,79 @@ export function setupChunkLoadErrorListeners() {
     }
   });
 }
+
+/**
+ * Extracts the hashed Vite entry module script path (e.g. "/assets/index-abc123.js")
+ * from an HTML document string.
+ *
+ * @param {string} html
+ * @returns {string|null}
+ */
+export function extractEntryModuleSrc(html) {
+  if (typeof html !== 'string' || !html) return null;
+  const match = html.match(/<script[^>]+type=["']module["'][^>]+src=["']([^"']*\/assets\/[^"']+)["']/i)
+    || html.match(/<script[^>]+src=["']([^"']*\/assets\/[^"']+)["'][^>]+type=["']module["']/i);
+  return match ? match[1] : null;
+}
+
+/**
+ * Checks whether a full page refresh is genuinely required (e.g., a new production
+ * deployment invalidated the currently loaded hashed bundle while the tab was inactive).
+ *
+ * Returns `{ required: false }` in dev mode, when offline, on timeout/network errors,
+ * or whenever the deployed entry bundle still matches the active page.
+ *
+ * @param {object} [options]
+ * @param {number} [options.timeoutMs=3000]
+ * @returns {Promise<{ required: boolean, reason: string|null }>}
+ */
+export async function checkIfPageRefreshRequired({ timeoutMs = 3000 } = {}) {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof fetch !== 'function') {
+    return { required: false, reason: null };
+  }
+
+  // Only check in production builds where Vite emits hashed /assets/*.js entry scripts
+  const currentScript = document.querySelector('script[type="module"][src*="/assets/"]');
+  const currentSrc = currentScript?.getAttribute('src') || null;
+  if (!currentSrc) {
+    return { required: false, reason: null };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { required: false, reason: null };
+  }
+
+  let timeoutId = null;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (controller) {
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    }
+
+    const res = await fetch(`${window.location.origin}/index.html?_v=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+
+    if (!res.ok) {
+      return { required: false, reason: null };
+    }
+
+    const html = await res.text();
+    const remoteSrc = extractEntryModuleSrc(html);
+
+    if (remoteSrc && remoteSrc !== currentSrc) {
+      console.info(`[ChunkLoadRecovery] New deployment detected (${currentSrc} -> ${remoteSrc}). Full page refresh required.`);
+      return { required: true, reason: 'new_deployment' };
+    }
+
+    return { required: false, reason: null };
+  } catch {
+    // Never force a reload on transient network/offline errors
+    return { required: false, reason: null };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}

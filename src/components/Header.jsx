@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { clearOperationalLocalStorage } from '../utils/cacheManager';
-import { Search, RefreshCw, Calendar, Menu, CheckCircle2, CloudOff } from 'lucide-react';
+import { Search, RefreshCw, Calendar, Menu, CheckCircle2, CloudOff, PauseCircle } from 'lucide-react';
 import HeaderCategoryFilter from './HeaderCategoryFilter';
 import { formatTo12HourTime } from '../utils/dateUtils';
 
@@ -16,6 +16,7 @@ export default function Header() {
     setIsCommandPaletteOpen,
     isSupabaseConfigured,
     realtimeConnected,
+    isDataSyncPaused,
     offlineQueue,
     processOfflineSyncQueue: _processOfflineSyncQueue,
     activePeriod,
@@ -282,6 +283,8 @@ export default function Header() {
               ? 'sync-refreshing'
               : cloudSyncStatus?.isSaving
               ? 'sync-saving'
+              : isDataSyncPaused
+              ? 'sync-inactive'
               : justSynced
               ? 'sync-online sync-just-completed'
               : 'sync-online'
@@ -298,6 +301,8 @@ export default function Header() {
               ? 'Updating your latest stock and records in the background...'
               : cloudSyncStatus?.isSaving
               ? 'Saving your latest changes...'
+              : isDataSyncPaused
+              ? 'Sync is inactive due to prolonged idle time to conserve bandwidth. Click or interact anywhere to resume syncing.'
               : `All data is up to date (last checked at ${formattedSyncTime}). Click to refresh now.`
           }
         >
@@ -322,6 +327,12 @@ export default function Header() {
               <RefreshCw size={13} className="spin sync-icon" />
               <span className="sync-text-full">Saving Changes...</span>
               <span className="sync-text-short">Saving...</span>
+            </>
+          ) : isDataSyncPaused ? (
+            <>
+              <PauseCircle size={13} className="sync-icon" />
+              <span className="sync-text-full">Sync Inactive</span>
+              <span className="sync-text-short">Inactive</span>
             </>
           ) : offlineQueue && offlineQueue.length > 0 ? (
             <>

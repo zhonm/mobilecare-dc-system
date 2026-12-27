@@ -38,6 +38,7 @@ export default function PmgSidebar() {
     getStockOnHandForSite,
     inventoryUnits = [],
     isAutoRefreshing,
+    isDataSyncPaused,
     isMobileNavOpen,
     setIsMobileNavOpen
   } = useApp();
@@ -393,15 +394,19 @@ export default function PmgSidebar() {
                       fontSize: '10.5px',
                       boxShadow: '0 0 10px rgba(56, 189, 248, 0.35)'
                     }
+                  : isDataSyncPaused
+                  ? { color: '#94a3b8' }
                   : { color: '#10b981' }
               }
             >
               {isAutoRefreshing ? (
                 <RefreshCw size={10} className="spin" />
+              ) : isDataSyncPaused ? (
+                <span className="status-dot" style={{ background: '#94a3b8' }} />
               ) : (
                 <span className="status-dot dot-green" />
               )}
-              <span>{isAutoRefreshing ? 'Syncing...' : 'Connected'}</span>
+              <span>{isAutoRefreshing ? 'Syncing...' : isDataSyncPaused ? 'Inactive' : 'Connected'}</span>
             </div>
           </div>
 

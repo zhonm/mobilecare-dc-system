@@ -5025,7 +5025,7 @@ export function useCloudSync({
   }, [currentUser?.id, broadcastCloudEvent, scheduleIdleStorageWrite, showToast]);
 
   // Centralized Auto-Refresh Controller with strict runaway loop prevention & fast peer delta coalescing
-  const autoRefreshData = useCallback(async ({ silent = true, force = false, reason = 'auto', tables = null, isManual = false } = {}) => {
+  const autoRefreshData = useCallback(async ({ silent = true, force = false, reason = 'auto', tables = null, isManual = false, isResume = false } = {}) => {
     // If user clicked any refresh button (manual refresh or non-silent sync),
     // clear the inactivity paused state immediately and re-arm watchdog
     if (isManual || !silent) {
@@ -5035,7 +5035,7 @@ export function useCloudSync({
     }
 
     // 1-Hour User Inactivity Guard: block automatic background queries if paused
-    if (isDataSyncPaused && !isManual) {
+    if (isDataSyncPaused && !isManual && !isResume) {
       console.debug('[AutoRefresh] Blocked by 1-hour user inactivity guard to conserve egress');
       return { success: false, paused: true, reason: 'inactivity_pause' };
     }
@@ -5043,10 +5043,10 @@ export function useCloudSync({
     const now = Date.now();
 
     // Runaway protection & smart delta cooldown:
-    // 1. Manual user click: allow immediately (0ms).
+    // 1. Manual user click or inactivity resume: allow immediately (0ms).
     // 2. Targeted Realtime / Peer Broadcast table syncs: fast 1500ms coalesce window for instant multi-user updates.
     // 3. Blanket background sweeps: strictly enforce 20000ms cooldown.
-    const minCooldown = isManual ? 0 : 20000;
+    const minCooldown = (isManual || isResume) ? 0 : 20000;
     const isTargetedPeerSync = !isManual && Array.isArray(tables) && tables.length > 0;
     const effectiveCooldown = isTargetedPeerSync ? 1500 : minCooldown;
 

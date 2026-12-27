@@ -32,7 +32,6 @@ import { useCloudSync } from './useCloudSync';
 import { useAutoLogout } from '../hooks/useAutoLogout';
 import AutoLogoutWarningModal from '../components/AutoLogoutWarningModal';
 import { useInactivitySyncGuard } from '../hooks/useInactivitySyncGuard';
-import InactivityRefreshModal from '../components/InactivityRefreshModal';
 import { initOfflineDriveSyncListener } from '../services/driveOfflineQueueService';
 import { parseStockTransferCsv, hydrateFixablySnapshot, isFixablyDcSite, inferDcAssignmentFromStockName } from '../utils/fixablyInventoryEngine';
 import { syncFixablyTransfersToHistory } from '../services/transferHistoryService';
@@ -716,10 +715,10 @@ export function AppProvider({ children }) {
   const onResumeSync = useCallback(async () => {
     if (cloudSyncRef.current?.autoRefreshData) {
       await cloudSyncRef.current.autoRefreshData({
-        force: true,
-        silent: false,
-        reason: 'Resume live sync after 1-hour inactivity',
-        isManual: true
+        force: false,
+        silent: true,
+        reason: 'Resume live sync after inactivity',
+        isResume: true
       });
     }
   }, []);
@@ -1121,11 +1120,6 @@ export function AppProvider({ children }) {
         onRefreshSession={autoLogout.refreshSession}
         onLogoutNow={() => autoLogout.executeAutoLogout('USER_MANUAL_LOGOUT_FROM_WARNING')}
         onDismiss={autoLogout.dismissWarning}
-      />
-      <InactivityRefreshModal
-        isOpen={inactivityGuard.isDataSyncPaused}
-        onResumeSync={inactivityGuard.resumeDataSync}
-        inactiveDurationMs={inactivityGuard.inactiveDurationMs}
       />
     </AppContext.Provider>
   );

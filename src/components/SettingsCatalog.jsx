@@ -103,6 +103,7 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
     lastSyncedAt,
     realtimeConnected,
     isAutoRefreshing,
+    isDataSyncPaused,
     currentUser,
     showToast,
     supervisorSettings,
@@ -875,9 +876,9 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
           <span
             className="settings-nav-pill-badge"
             style={{
-              background: realtimeConnected ? '#ecfdf5' : '#fffbeb',
-              color: realtimeConnected ? '#047857' : '#b45309',
-              border: `1px solid ${realtimeConnected ? '#a7f3d0' : '#fde68a'}`
+              background: isDataSyncPaused ? '#f1f5f9' : realtimeConnected ? '#ecfdf5' : '#fffbeb',
+              color: isDataSyncPaused ? '#475569' : realtimeConnected ? '#047857' : '#b45309',
+              border: `1px solid ${isDataSyncPaused ? '#cbd5e1' : realtimeConnected ? '#a7f3d0' : '#fde68a'}`
             }}
           >
             <span
@@ -885,12 +886,12 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                 width: '6px',
                 height: '6px',
                 borderRadius: '50%',
-                background: realtimeConnected ? '#10b981' : '#f59e0b',
+                background: isDataSyncPaused ? '#94a3b8' : realtimeConnected ? '#10b981' : '#f59e0b',
                 display: 'inline-block',
-                boxShadow: realtimeConnected ? '0 0 6px #10b981' : 'none'
+                boxShadow: !isDataSyncPaused && realtimeConnected ? '0 0 6px #10b981' : 'none'
               }}
             />
-            <span>{realtimeConnected ? 'Live' : 'Standby'}</span>
+            <span>{isDataSyncPaused ? 'Inactive' : realtimeConnected ? 'Live' : 'Standby'}</span>
           </span>
         </button>
 
@@ -2962,9 +2963,9 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                     borderRadius: '20px',
                     fontSize: '11.5px',
                     fontWeight: 700,
-                    background: realtimeConnected ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                    color: realtimeConnected ? '#34d399' : '#fbbf24',
-                    border: `1px solid ${realtimeConnected ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.3)'}`
+                    background: isDataSyncPaused ? 'rgba(148, 163, 184, 0.15)' : realtimeConnected ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                    color: isDataSyncPaused ? '#cbd5e1' : realtimeConnected ? '#34d399' : '#fbbf24',
+                    border: `1px solid ${isDataSyncPaused ? 'rgba(148, 163, 184, 0.3)' : realtimeConnected ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.3)'}`
                   }}
                 >
                   <span
@@ -2972,11 +2973,11 @@ export default function SettingsCatalog({ defaultTab = 'parts' }) {
                       width: '8px',
                       height: '8px',
                       borderRadius: '50%',
-                      background: realtimeConnected ? '#10b981' : '#f59e0b',
-                      boxShadow: realtimeConnected ? '0 0 8px #10b981' : 'none'
+                      background: isDataSyncPaused ? '#94a3b8' : realtimeConnected ? '#10b981' : '#f59e0b',
+                      boxShadow: !isDataSyncPaused && realtimeConnected ? '0 0 8px #10b981' : 'none'
                     }}
                   />
-                  {realtimeConnected ? 'Realtime WebSocket Connected' : 'Connecting to Realtime Room...'}
+                  {isDataSyncPaused ? 'Sync Inactive (Paused While Idle)' : realtimeConnected ? 'Realtime WebSocket Connected' : 'Connecting to Realtime Room...'}
                 </span>
 
                 <span
