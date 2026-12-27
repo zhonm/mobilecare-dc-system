@@ -3563,6 +3563,19 @@ export default function Shipments() {
                           {sh?.vehicle_plate || '—'}
                         </div>
                       </div>
+                      <div style={{ gridColumn: '1 / -1', paddingTop: '10px', borderTop: '1px solid #f1f5f9' }}>
+                        <div className="pkg-kv-label">Packing List Remarks</div>
+                        <div
+                          className="pkg-kv-value"
+                          style={{
+                            color: String(sh?.remarks || '').trim() ? '#0f172a' : '#94a3b8',
+                            fontWeight: String(sh?.remarks || '').trim() ? 600 : 500,
+                            whiteSpace: 'pre-wrap'
+                          }}
+                        >
+                          {String(sh?.remarks || '').trim() || '—'}
+                        </div>
+                      </div>
                     </div>
                   </div>
 

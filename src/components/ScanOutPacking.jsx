@@ -36,7 +36,8 @@ import {
   Plane,
   Loader2,
   ArrowLeftRight,
-  Save
+  Save,
+  Layers
 } from 'lucide-react';
 import { parseScanOutPartsFile, downloadScanOutTemplate, exportPackingListXLSX } from '../utils/excelParser';
 import { generateNextInvoiceRef, generateNextShipmentNumber, filterAvailableDcInStockUnits, isDraftSupersededOrFulfilled } from '../utils/appContextHelpers';
@@ -162,6 +163,8 @@ export default function ScanOutPacking() {
   const [boxNumber, setBoxNumber] = useState(1);
   const [inspectShipmentModal, setInspectShipmentModal] = useState(null);
   const [isDetailsExpanded, setIsDetailsExpanded] = useState(false);
+  const [isFinalizeModalOpen, setIsFinalizeModalOpen] = useState(false);
+  const [isFinalizingShipment, setIsFinalizingShipment] = useState(false);
 
   // User-isolated draft storage key (prevents draft clashing between simultaneous users)
   const userDraftStorageKey = useMemo(() => {
@@ -1732,8 +1735,41 @@ export default function ScanOutPacking() {
     showToast(`Started fresh Pick List (${nextInvoiceRef}). Any saved drafts remain stored in the table below.`, 'info');
   };
 
-  // --- Combined Action: Save to Database & Finalize Packing List ---
-  const handleFinalizeShipment = async () => {
+  // --- Open Finalize & Save Options Modal (validates first, no auto-download) ---
+  const handleOpenFinalizeModal = () => {
+    if (!selectedSiteId || !selectedSite) {
+      showToast('Please select a destination site before finalizing the packing list.', 'error');
+      setIsSiteModalOpen(true);
+      return;
+    }
+
+    if (!currentShipment.items || currentShipment.items.length === 0) {
+      showToast('Cannot finalize an empty packing list. Please add parts first.', 'error');
+      return;
+    }
+
+    const enrichedFinalItems = hydrateCtsItems(currentShipment.items || []);
+    const hasCtsInFinal = enrichedFinalItems.some(it => it?.is_cts || isUnitCts(it));
+
+    // Require physical Opened / Sealed verification for every CTS item before finalizing
+    if (hasCtsInFinal) {
+      const uncheckedCts = enrichedFinalItems.filter(it => (it?.is_cts || isUnitCts(it)) && !it.cts_seal_status);
+      if (uncheckedCts.length > 0) {
+        showToast(
+          `Please select "Opened" or "Sealed (Unopened)" for all ${uncheckedCts.length} CTS item(s) in the Packing List preview before finalizing.`,
+          'warning'
+        );
+        return;
+      }
+    }
+
+    setIsFinalizeModalOpen(true);
+  };
+
+  // --- Combined Action: Save to Database & Finalize Packing List with chosen download option ---
+  const handleFinalizeShipment = async (downloadMode = 'save_only') => {
+    if (isFinalizingShipment) return;
+
     if (!selectedSiteId || !selectedSite) {
       showToast('Please select a destination site before finalizing the packing list.', 'error');
       setIsSiteModalOpen(true);
@@ -1746,6 +1782,7 @@ export default function ScanOutPacking() {
     }
 
     markLocalDraftEdit();
+    setIsFinalizingShipment(true);
 
     try {
       const cleanTracking = String(currentShipment.tracking_number || '').trim();
@@ -1807,25 +1844,40 @@ export default function ScanOutPacking() {
 
       // 1. Permanently save to Database History and Cloud DB (AWAITED)
       await saveShipment(finalized);
+      setIsFinalizeModalOpen(false);
 
-      // 2. Automatically generate and download formatted corporate PDF
+      // 2. Download PDF only if user explicitly selected a download option
       const resolvedFinalizedRider = getShipmentRiderName(finalized, shipments);
-      try {
-        generatePackingListPDF(finalized, finalized.items || [], selectedSite, {
-          supervisorName: supervisorSettings?.supervisor_name || 'Anjo Alcazar',
-          supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
-          guardOnDuty: finalized.guard_on_duty || '',
-          pickupDate: finalized.pickup_date || finalized.shipment_date,
-          pickupByName: resolvedFinalizedRider,
-          allShipments: shipments,
-          parts: parts,
-          usersList: usersList,
-          currentUser: currentUser
-        });
-        showToast(`Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) to Database with PDF downloaded!`, 'success');
-      } catch (pdfErr) {
-        console.warn('PDF generation note:', pdfErr);
-        showToast(`Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) to Database!`, 'success');
+      if (downloadMode === 'pl_only' || downloadMode === 'both') {
+        const includeDeclarationForm = downloadMode === 'both';
+        try {
+          generatePackingListPDF(finalized, finalized.items || [], selectedSite, {
+            supervisorName: supervisorSettings?.supervisor_name || 'Anjo Alcazar',
+            supervisorTitle: supervisorSettings?.supervisor_title || 'MDC Supervisor of DC',
+            guardOnDuty: finalized.guard_on_duty || '',
+            pickupDate: finalized.pickup_date || finalized.shipment_date,
+            pickupByName: resolvedFinalizedRider,
+            allShipments: shipments,
+            parts: parts,
+            usersList: usersList,
+            currentUser: currentUser,
+            includeDeclarationForm
+          });
+          showToast(
+            includeDeclarationForm
+              ? `Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) — Packing List & Declaration Form downloaded!`
+              : `Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) — Packing List PDF downloaded!`,
+            'success'
+          );
+        } catch (pdfErr) {
+          console.warn('PDF generation note:', pdfErr);
+          showToast(`Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) to Database!`, 'success');
+        }
+      } else {
+        showToast(
+          `Finalized & Saved Packing List ${finalized.invoice_ref} (${finalized.items.length} parts) to Database! You can download it anytime from Outbound Shipments.`,
+          'success'
+        );
       }
 
       // 3. Automatically archive Packing List PDF to Google Drive with date & time in filename
@@ -1891,6 +1943,8 @@ export default function ScanOutPacking() {
     } catch (err) {
       console.error('Finalize error:', err);
       showToast('Error saving packing list to database', 'error');
+    } finally {
+      setIsFinalizingShipment(false);
     }
   };
 
@@ -3390,7 +3444,8 @@ export default function ScanOutPacking() {
 
             <button
               className="btn btn-primary btn-sm"
-              onClick={handleFinalizeShipment}
+              onClick={handleOpenFinalizeModal}
+              disabled={isFinalizingShipment}
               style={{
                 height: '34px',
                 background: '#0284c7',
@@ -3399,9 +3454,9 @@ export default function ScanOutPacking() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
-                cursor: 'pointer'
+                cursor: isFinalizingShipment ? 'not-allowed' : 'pointer'
               }}
-              title="Save packing list permanently to database, download PDF, and ready station for next packing list"
+              title="Finalize and save packing list with download options (PL Only, PL + Declaration Form, or Save Only)"
             >
               <CheckCircle2 size={15} />
               <span>Finalize & Save Packing List</span>
@@ -4455,6 +4510,23 @@ export default function ScanOutPacking() {
             </div>
 
             <div className="modal-body" style={{ maxHeight: '420px', overflowY: 'auto' }}>
+              <div
+                style={{
+                  marginBottom: '12px',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0'
+                }}
+              >
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '3px' }}>
+                  Packing List Remarks
+                </div>
+                <div style={{ fontSize: '12.5px', fontWeight: 600, color: String(inspectShipmentModal.remarks || '').trim() ? '#0f172a' : '#94a3b8', fontStyle: String(inspectShipmentModal.remarks || '').trim() ? 'normal' : 'italic', whiteSpace: 'pre-wrap' }}>
+                  {String(inspectShipmentModal.remarks || '').trim() || 'No remarks specified'}
+                </div>
+              </div>
+
               <table className="data-table" style={{ fontSize: '12px' }}>
                 <thead>
                   <tr>
@@ -5665,6 +5737,380 @@ export default function ScanOutPacking() {
                   <span>Override &amp; Pack Unit</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Finalize & Save Packing List Options Modal */}
+      {isFinalizeModalOpen && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 9999 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isFinalizingShipment) setIsFinalizeModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-content"
+            style={{
+              maxWidth: '540px',
+              width: '94%',
+              padding: 0,
+              borderRadius: '14px',
+              overflow: 'hidden',
+              boxShadow: '0 24px 50px -12px rgba(15, 23, 42, 0.28)'
+            }}
+          >
+            {/* Modal Header */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'space-between',
+                padding: '18px 22px',
+                borderBottom: '1px solid #e2e8f0',
+                background: '#f8fafc'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '10px',
+                    background: '#e0f2fe',
+                    border: '1px solid #bae6fd',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#0284c7',
+                    flexShrink: 0
+                  }}
+                >
+                  <CheckCircle2 size={21} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
+                    Finalize &amp; Save Packing List
+                  </h3>
+                  <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px' }}>
+                    <span>Manifest: <strong style={{ color: '#0f172a' }}>{currentShipment.invoice_ref || currentShipment.shipment_number || 'Manifest'}</strong></span>
+                    <span style={{ margin: '0 6px' }}>•</span>
+                    <span>Destination: <strong style={{ color: '#0f172a' }}>{selectedSite?.name || selectedSite?.code || 'Service Hub'}</strong></span>
+                    <span style={{ margin: '0 6px' }}>•</span>
+                    <span><strong style={{ color: '#0f172a' }}>{currentShipment.items?.length || 0}</strong> {(currentShipment.items?.length || 0) === 1 ? 'part' : 'parts'}</span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isFinalizingShipment}
+                onClick={() => setIsFinalizeModalOpen(false)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#94a3b8',
+                  cursor: isFinalizingShipment ? 'not-allowed' : 'pointer',
+                  padding: '4px',
+                  borderRadius: '6px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+                title="Close dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <p style={{ margin: 0, fontSize: '13px', color: '#475569', lineHeight: 1.5 }}>
+                Choose how you would like to finalize and save this packing list:
+              </p>
+
+              {/* Option 1: Download Packing List Only */}
+              <button
+                type="button"
+                disabled={isFinalizingShipment}
+                onClick={() => handleFinalizeShipment('pl_only')}
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  border: '1.5px solid #e2e8f0',
+                  borderRadius: '10px',
+                  padding: '15px 16px',
+                  cursor: isFinalizingShipment ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.18s ease',
+                  background: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '14px',
+                  opacity: isFinalizingShipment ? 0.65 : 1
+                }}
+                onMouseEnter={(e) => {
+                  if (isFinalizingShipment) return;
+                  e.currentTarget.style.borderColor = '#3b82f6';
+                  e.currentTarget.style.background = '#f8faff';
+                  e.currentTarget.style.boxShadow = '0 4px 12px rgba(59, 130, 246, 0.08)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = '#e2e8f0';
+                  e.currentTarget.style.background = '#ffffff';
+                  e.currentTarget.style.boxShadow = 'none';
+                }}
+              >
+                <div
+                  style={{
+                    width: '38px',
+                    height: '38px',
+                    borderRadius: '8px',
+                    background: '#eff6ff',
+                    border: '1px solid #dbeafe',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#2563eb',
+                    flexShrink: 0,
+                    marginTop: '2px'
+                  }}
+                >
+                  <FileText size={20} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px', gap: '8px' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                      Download Packing List Only
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: '#2563eb',
+                        background: '#eff6ff',
+                        padding: '2px 8px',
+                        borderRadius: '12px',
+                        border: '1px solid #bfdbfe',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      PL Only
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', lineHeight: 1.45 }}>
+                    Save the packing list to the database and download only the Packing List manifest PDF (without the Declaration Form).
+                  </p>
+                  <div style={{ marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', fontWeight: 600, color: '#2563eb' }}>
+                    <Download size={13} />
+                    <span>Finalize &amp; Download PL Only →</span>
+                  </div>
+                </div>
+              </button>
+
+              {/* Option 2: Download Both Packing List & Declaration Form */}
+              <button
+                type="button"
+                disabled={isFinalizingShipment}
+                onClick={() => handleFinalizeShipment('both')}
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  border: '1.5px solid #bbf7d0',
+                  borderRadius: '10px',
+                  padding: '15px 16px',
+                  cursor: isFinalizingShipment ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.18s ease',
+                  background: '#fcfdfb',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '14px',
+                  opacity: isFinalizingShipment ? 0.65 : 1
+                }}
+                onMouseEnter={(e) => {
+                  if (isFinalizingShipment) return;
+                  e.currentTarget.style.borderColor = '#16a34a';
+                  e.currentTarget.style.background = '#f0fdf4';
+                  e.currentTarget.style.boxShadow = '0 4px 12px rgba(22, 163, 74, 0.1)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = '#bbf7d0';
+                  e.currentTarget.style.background = '#fcfdfb';
+                  e.currentTarget.style.boxShadow = 'none';
+                }}
+              >
+                <div
+                  style={{
+                    width: '38px',
+                    height: '38px',
+                    borderRadius: '8px',
+                    background: '#dcfce7',
+                    border: '1px solid #bbf7d0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#15803d',
+                    flexShrink: 0,
+                    marginTop: '2px'
+                  }}
+                >
+                  <Layers size={20} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px', gap: '8px' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                      Download Both (PL &amp; Declaration Form)
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: '#15803d',
+                        background: '#f0fdf4',
+                        padding: '2px 8px',
+                        borderRadius: '12px',
+                        border: '1px solid #bbf7d0',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      Complete Package
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', lineHeight: 1.45 }}>
+                    Save the packing list and download the complete 2-page package containing both the Packing List and the MDC Declaration Form.
+                  </p>
+                  <div style={{ marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', fontWeight: 600, color: '#15803d' }}>
+                    <Download size={13} />
+                    <span>Finalize &amp; Download Both →</span>
+                  </div>
+                </div>
+              </button>
+
+              {/* Option 3: Save & Download Later */}
+              <button
+                type="button"
+                disabled={isFinalizingShipment}
+                onClick={() => handleFinalizeShipment('save_only')}
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  border: '1.5px solid #e2e8f0',
+                  borderRadius: '10px',
+                  padding: '15px 16px',
+                  cursor: isFinalizingShipment ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.18s ease',
+                  background: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '14px',
+                  opacity: isFinalizingShipment ? 0.65 : 1
+                }}
+                onMouseEnter={(e) => {
+                  if (isFinalizingShipment) return;
+                  e.currentTarget.style.borderColor = '#64748b';
+                  e.currentTarget.style.background = '#f8fafc';
+                  e.currentTarget.style.boxShadow = '0 4px 12px rgba(100, 116, 139, 0.08)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = '#e2e8f0';
+                  e.currentTarget.style.background = '#ffffff';
+                  e.currentTarget.style.boxShadow = 'none';
+                }}
+              >
+                <div
+                  style={{
+                    width: '38px',
+                    height: '38px',
+                    borderRadius: '8px',
+                    background: '#f1f5f9',
+                    border: '1px solid #cbd5e1',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#475569',
+                    flexShrink: 0,
+                    marginTop: '2px'
+                  }}
+                >
+                  <Save size={20} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px', gap: '8px' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                      Save &amp; Download Later
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: '#475569',
+                        background: '#f1f5f9',
+                        padding: '2px 8px',
+                        borderRadius: '12px',
+                        border: '1px solid #cbd5e1',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      No Download
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', lineHeight: 1.45 }}>
+                    Save and finalize the packing list to the database without downloading any PDF right now. You can download it anytime from Outbound Shipments.
+                  </p>
+                  <div style={{ marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                    <CheckCircle2 size={13} />
+                    <span>Save Without Downloading →</span>
+                  </div>
+                </div>
+              </button>
+
+              {isFinalizingShipment && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    background: '#f0f9ff',
+                    border: '1px solid #bae6fd',
+                    color: '#0369a1',
+                    fontSize: '12.5px',
+                    fontWeight: 600
+                  }}
+                >
+                  <Loader2 size={15} className="spin" />
+                  <span>Finalizing and saving packing list to database...</span>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                padding: '12px 22px',
+                borderTop: '1px solid #e2e8f0',
+                background: '#f8fafc'
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isFinalizingShipment}
+                onClick={() => setIsFinalizeModalOpen(false)}
+                style={{
+                  fontSize: '13px',
+                  padding: '6px 14px',
+                  borderRadius: '6px',
+                  cursor: isFinalizingShipment ? 'not-allowed' : 'pointer'
+                }}
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>
