@@ -44,7 +44,7 @@ const EMPTY_SLOT = {
   rowCount: 0,
   valid: false,
   error: null,
-  content: null,
+  hasContent: false,
   validationDetails: null,
   updatedAt: null,
   pendingUpload: false
@@ -106,6 +106,22 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
     kgb_used: { ...EMPTY_SLOT },
     stock_transfer: { ...EMPTY_SLOT }
   });
+
+  // Keep raw multi-MB CSV text outside React state to avoid Safari RAM spikes & re-render diffing
+  const slotContentsRef = useRef({
+    site_stock: null,
+    kgb_used: null,
+    stock_transfer: null
+  });
+
+  const getSlotTextContent = useCallback(async (slotKey) => {
+    if (slotContentsRef.current[slotKey]) return slotContentsRef.current[slotKey];
+    try {
+      const saved = await dbStorage.getItem('mdc_uploaded_slot_' + slotKey);
+      if (saved?.content) return saved.content;
+    } catch (_) {}
+    return null;
+  }, []);
 
   // Hidden file inputs for each of the 3 slots + multi-file picker
   const siteStockInputRef = useRef(null);
@@ -187,24 +203,31 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
       console.warn('dbStorage.putSavedRecord master_fixably_inventory_snapshot note:', e);
     }
 
-    try {
-      const compact = compactFixablySnapshot(snapToPersist);
-      localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(compact));
-    } catch (_) {
+    const flushCompactToLocalStorage = () => {
       try {
         const compact = compactFixablySnapshot(snapToPersist);
-        const slimCompact = {
-          ...compact,
-          transfers: Array.isArray(compact.transfers)
-            ? compact.transfers.filter(t => t.transferType === 'SITE_TO_SITE' || t.isSiteToSite)
-            : []
-        };
-        localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(slimCompact));
-      } catch (__) {
+        localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(compact));
+      } catch (_) {
         try {
-          localStorage.removeItem('mdc_fixably_snapshot');
-        } catch (___) {}
+          const compact = compactFixablySnapshot(snapToPersist);
+          const slimCompact = {
+            ...compact,
+            transfers: Array.isArray(compact.transfers)
+              ? compact.transfers.filter(t => t.transferType === 'SITE_TO_SITE' || t.isSiteToSite)
+              : []
+          };
+          localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(slimCompact));
+        } catch (__) {
+          try {
+            localStorage.removeItem('mdc_fixably_snapshot');
+          } catch (___) {}
+        }
       }
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      window.requestIdleCallback(flushCompactToLocalStorage, { timeout: 1500 });
+    } else {
+      setTimeout(flushCompactToLocalStorage, 50);
     }
   }, []);
 
@@ -252,15 +275,8 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
           event: 'FIXABLY_SNAPSHOT_UPDATED',
           payload: { timestamp: effectiveTimestamp, totalUnits: snapToSync.items.length }
         });
+        try { supabase.removeChannel(roomChan); } catch (_) {}
       } catch (_) {}
-      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-        const bus = new BroadcastChannel('mdc_sync_bus');
-        bus.postMessage({
-          type: 'FIXABLY_SNAPSHOT_UPDATED',
-          payload: { snapshot: snapToSync, timestamp: effectiveTimestamp }
-        });
-        bus.close();
-      }
       return true;
     } catch (e) {
       console.warn('syncSnapshotToCloud exception:', e);
@@ -304,7 +320,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
           dbStorage.getItem('mdc_uploaded_slot_stock_transfer')
         ]);
 
-        if (savedSiteStock?.content) {
+        if (savedSiteStock?.content && (!savedSiteStock.rowCount || !savedSiteStock.validationDetails)) {
           try {
             const v = await validateFixablyFile(savedSiteStock.content, 'site_stock');
             if (v.valid && v.rowCount) {
@@ -314,7 +330,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
           } catch (_) {}
         }
 
-        if (savedTransfer?.content) {
+        if (savedTransfer?.content && (!savedTransfer.rowCount || !savedTransfer.validationDetails)) {
           try {
             const vt = await validateFixablyFile(savedTransfer.content, 'stock_transfer');
             if (vt.valid) {
@@ -324,11 +340,17 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
           } catch (_) {}
         }
 
+        const toLightweightSlot = (saved) => {
+          if (!saved) return { ...EMPTY_SLOT };
+          const { content, ...meta } = saved;
+          return { ...EMPTY_SLOT, ...meta, file: null, valid: true, hasContent: Boolean(content) };
+        };
+
         if (isMounted && (savedSiteStock || savedKgb || savedTransfer)) {
           setSlots({
-            site_stock: savedSiteStock ? { ...EMPTY_SLOT, ...savedSiteStock, file: null, valid: true } : { ...EMPTY_SLOT },
-            kgb_used: savedKgb ? { ...EMPTY_SLOT, ...savedKgb, file: null, valid: true } : { ...EMPTY_SLOT },
-            stock_transfer: savedTransfer ? { ...EMPTY_SLOT, ...savedTransfer, file: null, valid: true } : { ...EMPTY_SLOT }
+            site_stock: toLightweightSlot(savedSiteStock),
+            kgb_used: toLightweightSlot(savedKgb),
+            stock_transfer: toLightweightSlot(savedTransfer)
           });
         }
       } catch (err) {
@@ -344,7 +366,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
   // Report live slot status upward to parent (DataImport hub summary banner)
   const selectedFilesCount = useMemo(() => {
     return ['site_stock', 'kgb_used', 'stock_transfer'].filter(
-      k => slots[k]?.valid && (slots[k]?.content || slots[k]?.file)
+      k => slots[k]?.valid && (slots[k]?.hasContent || slots[k]?.file)
     ).length;
   }, [slots]);
 
@@ -661,24 +683,25 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
 
         const slotKey = validation.detectedType;
         const nowIso = new Date().toISOString();
-        const slotData = {
+        const slotMeta = {
           name: file.name,
           size: file.size,
           rowCount: validation.rowCount,
           valid: true,
           error: null,
           validationDetails: validation.validationDetails || null,
-          content: textContent,
+          hasContent: true,
           updatedAt: nowIso,
           pendingUpload: true
         };
 
+        slotContentsRef.current[slotKey] = textContent;
         assignedSlots[slotKey] = {
-          ...slotData,
+          ...slotMeta,
           file
         };
 
-        await dbStorage.setItem('mdc_uploaded_slot_' + slotKey, slotData);
+        await dbStorage.setItem('mdc_uploaded_slot_' + slotKey, { ...slotMeta, content: textContent }, { skipLocalStorage: true });
         try {
           localStorage.setItem('mdc_uploaded_slot_' + slotKey + '_ts', nowIso);
         } catch (_) {}
@@ -780,28 +803,29 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
           }
         : (duplicateUploadInfo ? { isDuplicateUpload: true, previousUpload: duplicateUploadInfo } : null);
 
-      const slotData = {
+      const slotMeta = {
         name: file.name,
         size: file.size,
         rowCount: validation.rowCount,
         valid: true,
         error: null,
         validationDetails: nextValidationDetails,
-        content: textContent,
+        hasContent: true,
         contentHash,
         updatedAt: nowIso,
         pendingUpload: true
       };
 
+      slotContentsRef.current[slotKey] = textContent;
       setSlots(prev => ({
         ...prev,
         [slotKey]: {
-          ...slotData,
+          ...slotMeta,
           file
         }
       }));
 
-      await dbStorage.setItem('mdc_uploaded_slot_' + slotKey, slotData);
+      await dbStorage.setItem('mdc_uploaded_slot_' + slotKey, { ...slotMeta, content: textContent }, { skipLocalStorage: true });
       try {
         localStorage.setItem('mdc_uploaded_slot_' + slotKey + '_ts', nowIso);
       } catch (_) {}
@@ -862,6 +886,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
 
   // Clear specific slot from state and IndexedDB
   const handleClearSlot = async (slotKey) => {
+    slotContentsRef.current[slotKey] = null;
     setSlots(prev => ({
       ...prev,
       [slotKey]: { ...EMPTY_SLOT }
@@ -891,6 +916,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
 
   // Clear all slots from state and IndexedDB
   const handleClearAllSlots = async () => {
+    slotContentsRef.current = { site_stock: null, kgb_used: null, stock_transfer: null };
     setSlots({
       site_stock: { ...EMPTY_SLOT },
       kgb_used: { ...EMPTY_SLOT },
@@ -928,7 +954,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
       showToast?.('Access restricted: Only Superadmin can sync KGB consumption reports.', 'error');
       return;
     }
-    const kgbSource = slots.kgb_used.file || slots.kgb_used.content;
+    const kgbSource = slots.kgb_used.file || (await getSlotTextContent('kgb_used'));
     if (!kgbSource) {
       showToast?.('Please select or upload a GSX KGB Used Report first.', 'error');
       return;
@@ -1031,9 +1057,20 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
       return;
     }
 
+    const [siteStockContent, kgbContent, transferContent] = await Promise.all([
+      slots.site_stock.valid ? getSlotTextContent('site_stock') : Promise.resolve(null),
+      slots.kgb_used.valid ? getSlotTextContent('kgb_used') : Promise.resolve(null),
+      slots.stock_transfer.valid ? getSlotTextContent('stock_transfer') : Promise.resolve(null)
+    ]);
+    const slotTextMap = {
+      site_stock: siteStockContent,
+      kgb_used: kgbContent,
+      stock_transfer: transferContent
+    };
+
     const effectiveSiteStock =
       slots.site_stock.file ||
-      slots.site_stock.content ||
+      siteStockContent ||
       (snapshot?.items?.length > 0 ? serializeSnapshotItemsToCsv(snapshot.items) : null);
 
     if (!effectiveSiteStock) {
@@ -1051,7 +1088,8 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
 
     for (const key of activeSlots) {
       const s = slots[key];
-      if (s?.valid && s?.content) {
+      const textBody = slotTextMap[key];
+      if (s?.valid && textBody) {
         uploadedNames.push(s.name);
         const slotData = {
           name: s.name,
@@ -1060,12 +1098,12 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
           valid: true,
           error: null,
           validationDetails: s.validationDetails || null,
-          content: s.content,
-          contentHash: s.contentHash || (key === 'kgb_used' ? computeKgbContentHash(s.content) : ''),
+          content: textBody,
+          contentHash: s.contentHash || (key === 'kgb_used' ? computeKgbContentHash(textBody) : ''),
           pendingUpload: false,
           updatedAt: nowIso
         };
-        await dbStorage.setItem('mdc_uploaded_slot_' + key, slotData);
+        await dbStorage.setItem('mdc_uploaded_slot_' + key, slotData, { skipLocalStorage: true });
         try {
           localStorage.setItem('mdc_uploaded_slot_' + key + '_ts', nowIso);
         } catch (_) {}
@@ -1116,31 +1154,35 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
     try {
       await executeReconciliationAndSync({
         siteStockText: effectiveSiteStock,
-        kgbText: slots.kgb_used.file || slots.kgb_used.content || null,
-        transferText: slots.stock_transfer.file || slots.stock_transfer.content || null,
+        kgbText: slots.kgb_used.file || kgbContent || null,
+        transferText: slots.stock_transfer.file || transferContent || null,
         sourceLabel: `Admin Multi-File Upload & Reconciliation (${uploadedNames.length} file${uploadedNames.length === 1 ? '' : 's'})`,
         uploadedFileName
       });
     } finally {
+      // Release large in-memory CSV buffers now that IndexedDB holds the finalized copies
+      slotContentsRef.current = { site_stock: null, kgb_used: null, stock_transfer: null };
       setSlots(prev => ({
-        site_stock: { ...prev.site_stock, pendingUpload: false, updatedAt: prev.site_stock.valid ? nowIso : prev.site_stock.updatedAt },
-        kgb_used: { ...prev.kgb_used, pendingUpload: false, updatedAt: prev.kgb_used.valid ? nowIso : prev.kgb_used.updatedAt },
-        stock_transfer: { ...prev.stock_transfer, pendingUpload: false, updatedAt: prev.stock_transfer.valid ? nowIso : prev.stock_transfer.updatedAt }
+        site_stock: { ...prev.site_stock, file: null, pendingUpload: false, updatedAt: prev.site_stock.valid ? nowIso : prev.site_stock.updatedAt },
+        kgb_used: { ...prev.kgb_used, file: null, pendingUpload: false, updatedAt: prev.kgb_used.valid ? nowIso : prev.kgb_used.updatedAt },
+        stock_transfer: { ...prev.stock_transfer, file: null, pendingUpload: false, updatedAt: prev.stock_transfer.valid ? nowIso : prev.stock_transfer.updatedAt }
       }));
     }
 
-    const syncedSlotKeys = activeSlots.filter(k => slots[k]?.valid && slots[k]?.content);
+    const syncedSlotKeys = activeSlots.filter(k => slots[k]?.valid && Boolean(slotTextMap[k]));
     if (syncedSlotKeys.length > 0) {
-      syncAllStocksSlotsToDcMonitoring({
-        slotIds: syncedSlotKeys,
-        userName: currentUser?.fullName || currentUser?.email || 'Admin',
-        skipCloud: !(currentUser?.role === 'superadmin' || currentUser?.role === 'admin'),
-        broadcastCloudEvent,
-        senderId: String(currentUser?.id || currentUser?.email || 'anon'),
-        force: true
-      }).catch((syncErr) => {
-        console.warn('[UnifiedFixablyIngestionCenter] DC Monitoring auto-sync notice:', syncErr?.message || syncErr);
-      });
+      setTimeout(() => {
+        syncAllStocksSlotsToDcMonitoring({
+          slotIds: syncedSlotKeys,
+          userName: currentUser?.fullName || currentUser?.email || 'Admin',
+          skipCloud: !(currentUser?.role === 'superadmin' || currentUser?.role === 'admin'),
+          broadcastCloudEvent,
+          senderId: String(currentUser?.id || currentUser?.email || 'anon'),
+          force: true
+        }).catch((syncErr) => {
+          console.warn('[UnifiedFixablyIngestionCenter] DC Monitoring auto-sync notice:', syncErr?.message || syncErr);
+        });
+      }, 1500);
     }
   };
 
@@ -2100,7 +2142,7 @@ export default function UnifiedFixablyIngestionCenter({ onStatusChange = null })
             type="button"
             className="btn btn-primary"
             onClick={handleProcessMultiFile}
-            disabled={!isSuperadmin || isParsing || (!slots.site_stock.valid && !slots.site_stock.content && !snapshot?.items?.length) || Boolean(slots.site_stock.error)}
+            disabled={!isSuperadmin || isParsing || (!slots.site_stock.valid && !slots.site_stock.hasContent && !snapshot?.items?.length) || Boolean(slots.site_stock.error)}
             style={{
               padding: '9px 22px',
               fontSize: '13px',

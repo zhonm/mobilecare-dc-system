@@ -216,7 +216,7 @@ export default function Header() {
     const startedAt = Date.now();
     const interval = setInterval(() => {
       setSyncElapsedSec((Date.now() - startedAt) / 1000);
-    }, 200);
+    }, 500);
     return () => clearInterval(interval);
   }, [isSyncActive]);
 

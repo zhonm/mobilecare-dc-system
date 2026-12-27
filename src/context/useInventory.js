@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, startTransition } from 'react';
 import { supabase } from '../supabase/client';
 import dbStorage from '../utils/dbStorage';
 import { barcodeAudio } from '../utils/barcodeAudio';
@@ -292,103 +292,146 @@ export function useInventory({
     }
   });
 
-  // Automatically hydrate full repairUsageRecords and KGB consumed units from IndexedDB / GSX KGB Used Report slot
+  // Keep latest refs so startup KGB hydration runs once without re-parsing 20k+ rows on every sites/parts/user update
+  const kgbHydrationRefs = useRef({ sites, parts, currentUser });
   useEffect(() => {
-    let isMounted = true;
-    if (isExplicitlyCleared()) return () => { isMounted = false; };
+    kgbHydrationRefs.current = { sites, parts, currentUser };
+  }, [sites, parts, currentUser]);
 
-    (async () => {
+  // Automatically hydrate full repairUsageRecords from IndexedDB once on startup
+  // Avoids loading 3 duplicate 15MB copies or re-parsing a 3MB+ KGB CSV on every page refresh
+  const hasHydratedKgbRef = useRef(false);
+  useEffect(() => {
+    if (hasHydratedKgbRef.current) return;
+    if (isExplicitlyCleared()) return;
+    hasHydratedKgbRef.current = true;
+    let isMounted = true;
+
+    const timer = setTimeout(async () => {
       try {
-        const [slotKgb, idbRepairUsage, idbMdcUsedReg, idbUsedReg] = await Promise.all([
-          dbStorage.getItem('mdc_uploaded_slot_kgb_used').catch(() => null),
-          dbStorage.getItem('mdc_repair_usage').catch(() => null),
-          dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null),
-          dbStorage.getItem(MASTER_USED_PARTS_REGISTRY_DOC_ID).catch(() => null)
-        ]);
+        if (!isMounted || isExplicitlyCleared()) return;
+
+        // 1. Read single authoritative IndexedDB registry sequentially (fallback only if empty)
+        let bestRegistry = await dbStorage.getItem('mdc_repair_usage').catch(() => null);
+        if (!Array.isArray(bestRegistry) || bestRegistry.length === 0) {
+          bestRegistry = await dbStorage.getItem('mdc_master_used_parts_registry').catch(() => null);
+        }
+        if (!Array.isArray(bestRegistry) || bestRegistry.length === 0) {
+          bestRegistry = await dbStorage.getItem(MASTER_USED_PARTS_REGISTRY_DOC_ID).catch(() => null);
+        }
+        if (!Array.isArray(bestRegistry)) bestRegistry = [];
 
         if (!isMounted || isExplicitlyCleared()) return;
 
-        // Combine any existing cached registry records from IndexedDB
-        const combinedMap = new Map();
-        [idbRepairUsage, idbMdcUsedReg, idbUsedReg].forEach(list => {
-          if (Array.isArray(list)) {
-            list.forEach(r => {
-              const s = String(r?.serial_number || '').trim().toUpperCase();
-              if (s) combinedMap.set(s, r);
-            });
-          }
-        });
-        let bestRegistry = Array.from(combinedMap.values());
+        // 2. Only read and parse the multi-MB Slot 2 KGB CSV if our cached registry is empty
+        //    or strictly older than the last uploaded Slot 2 KGB file timestamp.
+        let slotKgbTs = '';
+        let hydratedTs = '';
+        let hydratedHash = '';
+        try {
+          slotKgbTs = localStorage.getItem('mdc_uploaded_slot_kgb_used_ts') || '';
+          hydratedTs = localStorage.getItem('mdc_kgb_hydrated_ts') || '';
+          hydratedHash = localStorage.getItem('mdc_kgb_hydrated_hash') || '';
+        } catch (_) {}
 
-        // Check if uploaded Slot 2 (GSX KGB Used Report) has more rows than what is currently in bestRegistry
-        let kgbContentToParse = slotKgb?.content || null;
-        if (!kgbContentToParse && bestRegistry.length < 100 && typeof fetch === 'function') {
-          try {
-            const resp = await fetch('/kgb_used.csv');
-            if (resp.ok) {
-              const text = await resp.text();
-              if (text && (text.includes('Product KGB') || text.includes('Order id'))) {
-                kgbContentToParse = text;
+        const slotMs = slotKgbTs ? Date.parse(slotKgbTs) || 0 : 0;
+        const hydratedMs = hydratedTs ? Date.parse(hydratedTs) || 0 : 0;
+        const needsKgbReparse = bestRegistry.length === 0 || (slotMs > 0 && slotMs > hydratedMs);
+
+        if (needsKgbReparse) {
+          const slotKgb = await dbStorage.getItem('mdc_uploaded_slot_kgb_used').catch(() => null);
+          if (!isMounted || isExplicitlyCleared()) return;
+
+          const sameHashAlreadyHydrated = Boolean(
+            bestRegistry.length > 0 &&
+            slotKgb?.contentHash &&
+            hydratedHash &&
+            slotKgb.contentHash === hydratedHash
+          );
+
+          let kgbContentToParse = !sameHashAlreadyHydrated ? (slotKgb?.content || null) : null;
+          if (!kgbContentToParse && !sameHashAlreadyHydrated && bestRegistry.length < 100 && typeof fetch === 'function') {
+            try {
+              const resp = await fetch('/kgb_used.csv');
+              if (resp.ok) {
+                const text = await resp.text();
+                if (text && (text.includes('Product KGB') || text.includes('Order id'))) {
+                  kgbContentToParse = text;
+                }
+              }
+            } catch (e) {}
+          }
+
+          if (kgbContentToParse) {
+            const parsedKgb = await parseKgbUsedFile(kgbContentToParse);
+            if (!isMounted || isExplicitlyCleared()) return;
+            if (parsedKgb.success && Array.isArray(parsedKgb.records) && parsedKgb.records.length > bestRegistry.length) {
+              const { sites: curSites, parts: curParts, currentUser: curUser } = kgbHydrationRefs.current;
+              const reconciled = matchAndReconcileKgbConsumption({
+                kgbRecords: parsedKgb.records,
+                inventoryUnits: [],
+                repairUsageRecords: [],
+                sites: curSites,
+                parts: curParts,
+                currentUser: curUser
+              });
+              if (Array.isArray(reconciled.newUsageEntries) && reconciled.newUsageEntries.length > 0) {
+                const mergedMap = new Map();
+                bestRegistry.forEach(r => {
+                  const s = String(r?.serial_number || '').trim().toUpperCase();
+                  if (s) mergedMap.set(s, r);
+                });
+                reconciled.newUsageEntries.forEach(r => {
+                  const s = String(r?.serial_number || '').trim().toUpperCase();
+                  if (s) mergedMap.set(s, r);
+                });
+                bestRegistry = Array.from(mergedMap.values());
+                await Promise.all([
+                  dbStorage.setItem('mdc_master_used_parts_registry', bestRegistry, { skipLocalStorage: true }).catch(() => {}),
+                  dbStorage.setItem(MASTER_USED_PARTS_REGISTRY_DOC_ID, bestRegistry, { skipLocalStorage: true }).catch(() => {}),
+                  dbStorage.setItem('mdc_repair_usage', bestRegistry, { skipLocalStorage: true }).catch(() => {})
+                ]);
               }
             }
-          } catch (e) {}
-        }
-
-        if (kgbContentToParse) {
-          const parsedKgb = await parseKgbUsedFile(kgbContentToParse);
-          if (parsedKgb.success && Array.isArray(parsedKgb.records) && parsedKgb.records.length > bestRegistry.length) {
-            const reconciled = matchAndReconcileKgbConsumption({
-              kgbRecords: parsedKgb.records,
-              inventoryUnits: [],
-              repairUsageRecords: [],
-              sites,
-              parts,
-              currentUser
-            });
-            if (Array.isArray(reconciled.newUsageEntries) && reconciled.newUsageEntries.length > 0) {
-              const mergedMap = new Map();
-              bestRegistry.forEach(r => {
-                const s = String(r?.serial_number || '').trim().toUpperCase();
-                if (s) mergedMap.set(s, r);
-              });
-              reconciled.newUsageEntries.forEach(r => {
-                const s = String(r?.serial_number || '').trim().toUpperCase();
-                if (s) mergedMap.set(s, r);
-              });
-              bestRegistry = Array.from(mergedMap.values());
-              await Promise.all([
-                dbStorage.setItem('mdc_master_used_parts_registry', bestRegistry).catch(() => {}),
-                dbStorage.setItem(MASTER_USED_PARTS_REGISTRY_DOC_ID, bestRegistry).catch(() => {}),
-                dbStorage.setItem('mdc_repair_usage', bestRegistry).catch(() => {})
-              ]);
-            }
+            try {
+              const markTs = slotKgb?.updatedAt || slotKgbTs || new Date().toISOString();
+              localStorage.setItem('mdc_kgb_hydrated_ts', markTs);
+              if (slotKgb?.contentHash || parsedKgb?.contentHash) {
+                localStorage.setItem('mdc_kgb_hydrated_hash', slotKgb?.contentHash || parsedKgb?.contentHash);
+              }
+            } catch (_) {}
           }
         }
 
         if (!isMounted || isExplicitlyCleared()) return;
 
         if (bestRegistry.length > 0) {
-          setRepairUsageRecords(prev => {
-            if (Array.isArray(prev) && prev.length >= bestRegistry.length) return prev;
-            const map = new Map();
-            bestRegistry.forEach(r => {
-              const s = String(r?.serial_number || '').trim().toUpperCase();
-              if (s) map.set(s, r);
+          startTransition(() => {
+            setRepairUsageRecords(prev => {
+              if (Array.isArray(prev) && prev.length >= bestRegistry.length) return prev;
+              const map = new Map();
+              bestRegistry.forEach(r => {
+                const s = String(r?.serial_number || '').trim().toUpperCase();
+                if (s) map.set(s, r);
+              });
+              (Array.isArray(prev) ? prev : []).forEach(r => {
+                const s = String(r?.serial_number || '').trim().toUpperCase();
+                if (s) map.set(s, r);
+              });
+              return Array.from(map.values());
             });
-            (Array.isArray(prev) ? prev : []).forEach(r => {
-              const s = String(r?.serial_number || '').trim().toUpperCase();
-              if (s) map.set(s, r);
-            });
-            return Array.from(map.values());
           });
         }
       } catch (err) {
         console.debug('[useInventory] KGB / repair usage hydration note:', err);
       }
-    })();
+    }, 120);
 
-    return () => { isMounted = false; };
-  }, [sites, parts, currentUser]);
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   const [masterlistData, setMasterlistData] = useState(() => {
     try {
@@ -3521,24 +3564,25 @@ export function useInventory({
     setInventoryUnits(prev => {
       const updated = buildReconciledPool(prev);
       reconciledPoolSnapshot = updated;
-      try {
-        localStorage.removeItem('mdc_is_cleared');
-        saveInventoryToLocalStorage(updated);
-        localStorage.setItem('mdc_parts', JSON.stringify(currentParts));
-        localStorage.removeItem('mdc_recent_scans');
-      } catch (e) {
-        console.warn('LocalStorage batch save error:', e);
-      }
       const nowIso = new Date().toISOString();
-      dbStorage.setItem('mdc_inventory', updated);
+      dbStorage.setItem('mdc_inventory', updated, { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_dc_inventory_units', updated, { skipLocalStorage: true });
       dbStorage.setItem('mdc_live_inventory_updated_at', nowIso);
       const branchOnly = updated.filter(item => !isDcUnitMatch(item));
       if (branchOnly.length > 0) {
-        dbStorage.setItem('mdc_branch_inventory_units', branchOnly);
+        dbStorage.setItem('mdc_branch_inventory_units', branchOnly, { skipLocalStorage: true });
         try { localStorage.setItem('mdc_branch_inventory_updated_at', nowIso); } catch (e) {}
         dbStorage.setItem('mdc_branch_inventory_updated_at', nowIso);
       }
+      setTimeout(() => {
+        try {
+          localStorage.removeItem('mdc_is_cleared');
+          saveInventoryToLocalStorage(updated);
+          localStorage.removeItem('mdc_recent_scans');
+        } catch (e) {
+          console.warn('LocalStorage batch save error:', e);
+        }
+      }, 0);
       return updated;
     });
 
@@ -3669,7 +3713,7 @@ export function useInventory({
     await runWithTimeout(
       saveUnitsToSupabase(newUnits, {
         immediate: true,
-        skipBroadcast: false,
+        skipBroadcast: true,
         isFixablySync: Boolean(options?.isFixablySync),
         replaceExistingBranchStock: shouldReplaceBranch,
         replaceExistingDcStock: shouldReplaceDc,
@@ -3683,7 +3727,7 @@ export function useInventory({
       setCloudSyncStatus(prev => ({ ...prev, isSaving: false, lastSaved: new Date() }));
     }
 
-    // Immediately notify all clients (PMG branch portals and admin tabs) to invalidate cache and refresh
+    // Immediately notify peer clients (PMG branch portals and other admin tabs) once with a single coalesced event
     if (broadcastCloudEvent) {
       broadcastCloudEvent('INVENTORY_CACHE_INVALIDATED', {
         scope: isMultiSite ? 'ALL' : resolvedSiteCode,
@@ -3692,8 +3736,10 @@ export function useInventory({
         count: newUnits.length,
         timestamp: Date.now()
       });
-      broadcastCloudEvent('STOCK_UPDATED', { count: newUnits.length, timestamp: Date.now() });
-      broadcastCloudEvent('UNITS_IMPORTED', { count: newUnits.length, timestamp: Date.now() });
+      if (!options?.isFixablySync) {
+        broadcastCloudEvent('STOCK_UPDATED', { count: newUnits.length, timestamp: Date.now() });
+        broadcastCloudEvent('UNITS_IMPORTED', { count: newUnits.length, timestamp: Date.now() });
+      }
     }
 
     if (poMap.size > 0) {

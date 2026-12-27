@@ -12,10 +12,44 @@ const IDB_PRIMARY_KEYS = new Set([
   'mdc_fixably_snapshot',
   'mdc_masterlist_data',
   'mdc_repair_usage',
+  'mdc_master_used_parts_registry',
+  'master_used_parts_registry',
+  'mdc_inventory',
+  'mdc_raw_db_inventory_units',
+  'mdc_live_dc_inventory_units',
   'mdc_branch_inventory_units',
   'mdc_system_audit_logs',
-  'mdc_stock_transfer_reports'
+  'mdc_upload_audit_logs',
+  'mdc_stock_transfer_reports',
+  'mdc_kgb_masterlist_cache',
+  'mdc_cloud_kgb_masterlist',
+  'mdc_kgb_upload_history',
+  'inventory_sync_batches',
+  'mdc_parts',
+  'mdc_dc_intake_records',
+  'mdc_shipments',
+  'mdc_dc_monitoring_datasets_v1',
+  'mdc_dc_monitoring_ledger_v1',
+  'mdc_saved_records_intakes_cache',
+  'mdc_uploaded_slot_site_stock',
+  'mdc_uploaded_slot_kgb_used',
+  'mdc_uploaded_slot_stock_transfer'
 ]);
+
+const IDB_PRIMARY_PREFIXES = [
+  'mdc_uploaded_slot_',
+  'mdc_dc_monitoring_',
+  'mdc_saved_records_'
+];
+
+function isIdbPrimaryKey(key) {
+  if (!key) return false;
+  if (IDB_PRIMARY_KEYS.has(key)) return true;
+  for (let i = 0; i < IDB_PRIMARY_PREFIXES.length; i++) {
+    if (String(key).startsWith(IDB_PRIMARY_PREFIXES[i])) return true;
+  }
+  return false;
+}
 
 class DbStorage {
   constructor() {
@@ -95,7 +129,7 @@ class DbStorage {
 
   async setItem(key, value, options = {}) {
     const db = await this.getDb();
-    const skipLocal = Boolean(options?.skipLocalStorage) || (Boolean(db) && IDB_PRIMARY_KEYS.has(key));
+    const skipLocal = Boolean(options?.skipLocalStorage) || (Boolean(db) && isIdbPrimaryKey(key));
 
     // 1. Sync to localStorage only when needed (skip for large IDB-primary keys when IndexedDB is active)
     if (!skipLocal) {

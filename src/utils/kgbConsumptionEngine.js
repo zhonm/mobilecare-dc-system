@@ -788,31 +788,29 @@ export async function executeKgbConsumptionSync({
   const uploaderName = currentUser?.fullName || currentUser?.name || 'Super Admin';
   const uploaderEmail = currentUser?.email || 'admin@mobilecare.ph';
 
-  // 3. Local Synchronous Persistence (Zero data loss guarantee)
+  // 3. Local Persistence (IndexedDB authoritative; avoid blocking main thread with multi-MB localStorage serialization)
   // A. Inventory Units
   try {
     saveInventoryToLocalStorage(updatedInventoryUnits);
-    const branchOnly = updatedInventoryUnits.filter(u => u.current_site_id && u.current_site_id !== 'site-dc' && u.site_code !== 'DC');
-    try {
-      localStorage.setItem('mdc_branch_inventory_units', JSON.stringify(branchOnly.slice(0, 500)));
-    } catch (e) {}
   } catch (e) {}
-  await dbStorage.setItem('mdc_inventory', updatedInventoryUnits);
-  await dbStorage.setItem('mdc_live_dc_inventory_units', updatedInventoryUnits, { skipLocalStorage: true });
+  await Promise.all([
+    dbStorage.setItem('mdc_inventory', updatedInventoryUnits, { skipLocalStorage: true }),
+    dbStorage.setItem('mdc_live_dc_inventory_units', updatedInventoryUnits, { skipLocalStorage: true })
+  ]);
 
-  // B. Master Used Parts Registry (persist under both canonical keys for full cross-module parity)
+  // B. Master Used Parts Registry (persist under canonical keys in parallel without multi-MB localStorage thrash)
   let existingUsedReg = [];
   try {
-    const raw = localStorage.getItem('mdc_master_used_parts_registry') || localStorage.getItem(MASTER_USED_PARTS_REGISTRY_DOC_ID);
-    if (raw) existingUsedReg = JSON.parse(raw);
+    const idbReg =
+      (await dbStorage.getItem('mdc_master_used_parts_registry')) ||
+      (await dbStorage.getItem(MASTER_USED_PARTS_REGISTRY_DOC_ID)) ||
+      (await dbStorage.getItem('mdc_repair_usage'));
+    if (Array.isArray(idbReg)) existingUsedReg = idbReg;
   } catch (e) {}
   if (!Array.isArray(existingUsedReg) || existingUsedReg.length === 0) {
     try {
-      const idbReg =
-        (await dbStorage.getItem('mdc_master_used_parts_registry')) ||
-        (await dbStorage.getItem(MASTER_USED_PARTS_REGISTRY_DOC_ID)) ||
-        (await dbStorage.getItem('mdc_repair_usage'));
-      if (Array.isArray(idbReg)) existingUsedReg = idbReg;
+      const raw = localStorage.getItem('mdc_master_used_parts_registry') || localStorage.getItem(MASTER_USED_PARTS_REGISTRY_DOC_ID);
+      if (raw) existingUsedReg = JSON.parse(raw);
     } catch (e) {}
   }
 
@@ -832,25 +830,26 @@ export async function executeKgbConsumptionSync({
   const mergedUsedRegistry = Array.from(mergedUsedMap.values());
 
   try {
-    localStorage.setItem('mdc_master_used_parts_registry', JSON.stringify(mergedUsedRegistry.slice(0, 500)));
+    const previewSliceJson = JSON.stringify(mergedUsedRegistry.slice(0, 200));
+    localStorage.setItem('mdc_master_used_parts_registry', previewSliceJson);
+    localStorage.setItem('mdc_kgb_hydrated_ts', nowIso);
+    if (parseResult.contentHash) {
+      localStorage.setItem('mdc_kgb_hydrated_hash', parseResult.contentHash);
+    }
+    localStorage.setItem('mdc_kgb_hydrated_count', String(mergedUsedRegistry.length));
   } catch (e) {}
-  try {
-    localStorage.setItem(MASTER_USED_PARTS_REGISTRY_DOC_ID, JSON.stringify(mergedUsedRegistry.slice(0, 500)));
-  } catch (e) {}
-  try {
-    localStorage.setItem('mdc_repair_usage', JSON.stringify(mergedUsedRegistry.slice(0, 500)));
-  } catch (e) {}
-  await dbStorage.setItem('mdc_master_used_parts_registry', mergedUsedRegistry);
-  await dbStorage.setItem(MASTER_USED_PARTS_REGISTRY_DOC_ID, mergedUsedRegistry);
-  await dbStorage.setItem('mdc_repair_usage', mergedUsedRegistry);
+  await Promise.all([
+    dbStorage.setItem('mdc_master_used_parts_registry', mergedUsedRegistry, { skipLocalStorage: true }),
+    dbStorage.setItem(MASTER_USED_PARTS_REGISTRY_DOC_ID, mergedUsedRegistry, { skipLocalStorage: true }),
+    dbStorage.setItem('mdc_repair_usage', mergedUsedRegistry, { skipLocalStorage: true })
+  ]);
 
   // C. Fixably Snapshot (if updated)
   if (updatedFixablySnapshot) {
     try {
-      localStorage.setItem('mdc_fixably_snapshot', JSON.stringify(updatedFixablySnapshot));
       localStorage.setItem('mdc_fixably_snapshot_timestamp', updatedFixablySnapshot.timestamp);
     } catch (e) {}
-    await dbStorage.setItem('mdc_fixably_snapshot', updatedFixablySnapshot);
+    await dbStorage.setItem('mdc_fixably_snapshot', updatedFixablySnapshot, { skipLocalStorage: true });
   }
 
   // C2. Canonical Dashboard KGB Intelligence Snapshot (ensures 100% parity across all admin users)
@@ -1056,7 +1055,7 @@ export async function executeKgbConsumptionSync({
     }
   }
 
-  // 6. Realtime Cross-Tab and Cross-User Broadcast
+  // 6. Realtime Cross-Tab and Cross-User Broadcast (single coalesced event; broadcastCloudEvent handles both WebSocket + BroadcastChannel)
   if (typeof broadcastCloudEvent === 'function') {
     broadcastCloudEvent('KGB_USED_REPORT_SYNCED', {
       uploadId: uploadHistoryEntry.id,
@@ -1066,17 +1065,12 @@ export async function executeKgbConsumptionSync({
       newConsumedCount: newConsumedUnits.length,
       timestamp: nowIso
     });
-    broadcastCloudEvent('PART_MARKED_AS_USED', {
-      count: summary.totalAddedToConsumptionLog,
-      source: 'GSX_KGB_USED_REPORT'
-    });
-  }
-
-  if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+  } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
     try {
       const bus = new BroadcastChannel('mdc_sync_bus');
       bus.postMessage({
         type: 'KGB_USED_REPORT_SYNCED',
+        senderTabId: window.__MDC_TAB_INSTANCE_ID__ || null,
         payload: {
           timestamp: nowIso,
           uploadEntry: uploadHistoryEntry,

@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, startTransition } from 'react';
 import { ALL_PAGES, PAGE_TITLES } from '../constants/navigation';
 import {
   ROLE_PRESETS,
@@ -349,15 +349,17 @@ export function AppProvider({ children }) {
           } catch (e) {}
         }
         if (isMounted && (idb?.items?.length || idb?.transfers?.length)) {
-          setFixablySnapshot(prev => {
-            const prevMs = prev?.timestamp ? new Date(prev.timestamp).getTime() : 0;
-            const idbMs = idb?.timestamp ? new Date(idb.timestamp).getTime() : 0;
-            if (prevMs > idbMs && (prev?.transfers?.length || 0) >= (idb?.transfers?.length || 0)) return prev;
-            return (
-              prev?.timestamp === idb.timestamp &&
-              prev?.items?.length === idb.items?.length &&
-              (prev?.transfers?.length || 0) >= (idb?.transfers?.length || 0)
-            ) ? prev : idb;
+          startTransition(() => {
+            setFixablySnapshot(prev => {
+              const prevMs = prev?.timestamp ? new Date(prev.timestamp).getTime() : 0;
+              const idbMs = idb?.timestamp ? new Date(idb.timestamp).getTime() : 0;
+              if (prevMs > idbMs && (prev?.transfers?.length || 0) >= (idb?.transfers?.length || 0)) return prev;
+              return (
+                prev?.timestamp === idb.timestamp &&
+                prev?.items?.length === idb.items?.length &&
+                (prev?.transfers?.length || 0) >= (idb?.transfers?.length || 0)
+              ) ? prev : idb;
+            });
           });
         }
       } catch (e) {}
@@ -372,6 +374,15 @@ export function AppProvider({ children }) {
   useEffect(() => {
     const applyIfNewerAndComplete = (prev, incoming) => {
       if (!incoming?.items?.length) return prev;
+      if (
+        prev?.timestamp &&
+        incoming?.timestamp &&
+        prev.timestamp === incoming.timestamp &&
+        (prev?.items?.length || 0) === (incoming?.items?.length || 0) &&
+        (prev?.transfers?.length || 0) >= (incoming?.transfers?.length || 0)
+      ) {
+        return prev;
+      }
       const prevHasTr = Array.isArray(prev?.transfers) && prev.transfers.length > 0;
       const incHasTr = Array.isArray(incoming?.transfers) && incoming.transfers.length > 0;
       if (prevHasTr && !incHasTr) return prev;
@@ -385,7 +396,7 @@ export function AppProvider({ children }) {
       if (e.key === 'mdc_fixably_snapshot' && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue);
-          setFixablySnapshot(prev => applyIfNewerAndComplete(prev, parsed));
+          startTransition(() => setFixablySnapshot(prev => applyIfNewerAndComplete(prev, parsed)));
         } catch (err) {}
       }
     };
@@ -394,14 +405,17 @@ export function AppProvider({ children }) {
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
       bc = new BroadcastChannel('mdc_sync_bus');
       bc.onmessage = async (msg) => {
+        if (msg.data?.senderTabId && msg.data.senderTabId === window.__MDC_TAB_INSTANCE_ID__) {
+          return;
+        }
         if (msg.data?.type === 'FIXABLY_SNAPSHOT_UPDATED') {
           if (msg.data?.payload?.snapshot) {
-            setFixablySnapshot(prev => applyIfNewerAndComplete(prev, msg.data.payload.snapshot));
+            startTransition(() => setFixablySnapshot(prev => applyIfNewerAndComplete(prev, msg.data.payload.snapshot)));
           } else {
             try {
               const idb = await dbStorage.getItem('mdc_fixably_snapshot');
               if (idb?.items?.length) {
-                setFixablySnapshot(prev => applyIfNewerAndComplete(prev, idb));
+                startTransition(() => setFixablySnapshot(prev => applyIfNewerAndComplete(prev, idb)));
               }
             } catch (e) {}
           }

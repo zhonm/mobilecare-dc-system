@@ -233,12 +233,21 @@ export function useCloudSync({
     }
   }, []);
 
+  // Per-tab instance identifier so BroadcastChannel messages never loop back into the originating tab
+  const getTabInstanceId = () => {
+    if (typeof window === 'undefined') return 'tab-ssr';
+    if (!window.__MDC_TAB_INSTANCE_ID__) {
+      window.__MDC_TAB_INSTANCE_ID__ = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return window.__MDC_TAB_INSTANCE_ID__;
+  };
+
   // Broadcast event across peers and browser tabs (Site-Isolated with Global Alert Routing)
   const broadcastCloudEvent = useCallback((eventType, payload = {}) => {
     try {
       if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
         const bus = new BroadcastChannel('mdc_sync_bus');
-        bus.postMessage({ type: eventType, payload, timestamp: Date.now() });
+        bus.postMessage({ type: eventType, payload, senderTabId: getTabInstanceId(), timestamp: Date.now() });
         bus.close();
       }
     } catch (e) {}
@@ -4877,7 +4886,7 @@ export function useCloudSync({
 
               if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
                 const bus = new BroadcastChannel('mdc_sync_bus');
-                bus.postMessage({ type: 'FIXABLY_SNAPSHOT_UPDATED', payload: { snapshot: cloudSnap, timestamp: cloudTimestamp } });
+                bus.postMessage({ type: 'FIXABLY_SNAPSHOT_UPDATED', senderTabId: getTabInstanceId(), payload: { timestamp: cloudTimestamp, totalUnits: cloudSnap?.items?.length || 0 } });
                 bus.close();
               }
               if (setFixablySnapshot) {
@@ -5584,6 +5593,11 @@ export function useCloudSync({
         broadcastBus = new BroadcastChannel('mdc_sync_bus');
         broadcastBus.onmessage = async (ev) => {
           if (ev.data && ev.data.type) {
+            // Ignore self-originated broadcasts so the tab that just uploaded/mutated data
+            // never wipes its own cache or triggers a redundant full cloud re-hydration storm.
+            if (ev.data.senderTabId && ev.data.senderTabId === getTabInstanceId()) {
+              return;
+            }
             handleRealtimeInventoryEvent(ev.data.type, ev.data.payload);
 
             if (ev.data.type === 'CALCULATION_MODEL_CHANGED') {
@@ -5607,7 +5621,7 @@ export function useCloudSync({
                   };
                 });
               }
-            } else if (['GLOBAL_FORCE_CACHE_REFRESH', 'INVENTORY_CACHE_INVALIDATED', 'DATASET_UPLOADED', 'FILE_IMPORT_APPLIED', 'MASTER_DATA_CLEARED', 'SHIPMENT_SAVED', 'SHIPMENTS_IMPORTED', 'SHIPMENTS_CLEARED', 'SHIPMENT_DELETED', 'SHIPMENT_RECEIVED', 'STOCK_UPDATED', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED', 'KGB_USED_REPORT_SYNCED', 'PART_MARKED_AS_USED'].includes(ev.data.type)) {
+            } else if (['GLOBAL_FORCE_CACHE_REFRESH', 'INVENTORY_CACHE_INVALIDATED', 'DATASET_UPLOADED', 'FILE_IMPORT_APPLIED', 'MASTER_DATA_CLEARED', 'SHIPMENT_SAVED', 'SHIPMENTS_IMPORTED', 'SHIPMENTS_CLEARED', 'SHIPMENT_DELETED', 'SHIPMENT_RECEIVED', 'STOCK_UPDATED', 'UNITS_IMPORTED', 'INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(ev.data.type)) {
               if (ev.data.type === 'GLOBAL_FORCE_CACHE_REFRESH') {
                 await clearOperationalLocalStorage({ keepSession: true });
                 try { localStorage.removeItem('mdc_last_override_time'); } catch (e) {}
