@@ -1205,16 +1205,37 @@ export default function FixablyInventoryDashboard({
     return branchSites.find(s => isSiteMatchingUser(s)) || null;
   }, [branchSites, userSiteCodeClean, isSiteMatchingUser]);
 
+  // Scoped items for All Stocks & Inventory when a specific site is selected in the Branch Location filter
+  const isAllStocksSiteFiltered = isSuperadmin && viewMode === 'all_stocks' && siteFilter !== 'ALL';
+
+  const scopedBranchItems = useMemo(() => {
+    if (!isAllStocksSiteFiltered) return branchItems;
+    const targetSite = String(siteFilter || '').toUpperCase().replace(/^(ASP|APP)\s+/, '').trim();
+    return branchItems.filter(it => {
+      const itemSite = String(it.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '').trim();
+      return itemSite === targetSite;
+    });
+  }, [isAllStocksSiteFiltered, branchItems, siteFilter]);
+
+  const scopedInvestigationItems = useMemo(
+    () => (isAllStocksSiteFiltered ? scopedBranchItems.filter(it => it.isInvestigation) : branchInvestigationItems),
+    [isAllStocksSiteFiltered, scopedBranchItems, branchInvestigationItems]
+  );
+
   // Metrics to display on the top summary cards:
-  // Superadmin sees system-wide network metrics across all service sites.
+  // Superadmin sees combined all-sites metrics when All Branches is selected, or dynamically scoped metrics when a specific site is selected.
   // PMG users strictly see ONLY metrics for their designated assigned site!
   const displayMetrics = useMemo(() => {
     if (!isSuperadmin && isPmgUser) {
       if (userSiteData) {
         const m = userSiteData.metrics?.total || {};
-        const siteVal = userSiteData.totalValue || userSiteData.items?.reduce((sum, it) => sum + (Number(it.partValue) || 99), 0) || 0;
+        const siteVal = userSiteData.totalValue || userSiteData.items?.reduce((sum, it) => sum + (Number(it.totalValue ?? it.partValue) || 0), 0) || 0;
+        const userAnomalySummary = summarizeSerialAnomalies(
+          (userSiteData.items || []).filter(it => !it.synthesizedFromTransfer && !it.wasSynthesizedFromTransfer)
+        );
         return {
           isScopedToBranch: true,
+          isFilteredToSite: false,
           branchName: userSiteData.siteName || (userSiteCodeClean ? `ASP ${userSiteCodeClean}` : 'Assigned Branch'),
           branchCode: userSiteData.siteCode || userSiteCodeClean || 'BRANCH',
           totalUnits: userSiteData.totalUnits || 0,
@@ -1222,9 +1243,10 @@ export default function FixablyInventoryDashboard({
           uniqueParts: userSiteData.uniquePartsCount || userSiteData.metrics?.partAggregations?.length || 0,
           sitesCount: 1,
           investigationCount: userSiteData.investigationCount || 0,
-          serialAnomalyCount: summarizeSerialAnomalies(
-            (userSiteData.items || []).filter(it => !it.synthesizedFromTransfer && !it.wasSynthesizedFromTransfer)
-          ).totalFlagged,
+          serialAnomalyCount: userAnomalySummary.totalFlagged,
+          affectedSitesCount: userAnomalySummary.affectedSitesCount,
+          siteToSiteCount: 0,
+          totalTransfersCount: 0,
           agingCounts: {
             [AGING_BRACKETS.DEAD_STOCK]: m.dead || 0,
             [AGING_BRACKETS.NON_MOVING]: m.nonMoving || 0,
@@ -1239,6 +1261,7 @@ export default function FixablyInventoryDashboard({
       }
       return {
         isScopedToBranch: true,
+        isFilteredToSite: false,
         branchName: userSiteCodeClean ? `ASP ${userSiteCodeClean}` : 'Assigned Branch',
         branchCode: userSiteCodeClean || 'BRANCH',
         totalUnits: 0,
@@ -1247,6 +1270,9 @@ export default function FixablyInventoryDashboard({
         sitesCount: 1,
         investigationCount: 0,
         serialAnomalyCount: 0,
+        affectedSitesCount: 0,
+        siteToSiteCount: 0,
+        totalTransfersCount: 0,
         agingCounts: {
           [AGING_BRACKETS.DEAD_STOCK]: 0,
           [AGING_BRACKETS.NON_MOVING]: 0,
@@ -1260,24 +1286,62 @@ export default function FixablyInventoryDashboard({
       };
     }
 
-    // Default: branch network analytics for Superadmins (strictly excluding Central DC Warehouse stock)
-    const totalUnits = branchItems.length;
-    const totalValue = branchItems.reduce((sum, it) => sum + (Number(it.totalValue ?? it.partValue) || 0), 0);
-    const uniquePartsSet = new Set(branchItems.map(it => String(it.partNumber || '').trim().toUpperCase()).filter(Boolean));
-    const deadCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.DEAD_STOCK).length;
-    const nonMovingCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.NON_MOVING).length;
-    const slowMovingCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.SLOW_MOVING).length;
-    const inStockCount = branchItems.filter(it => it.agingBracket === AGING_BRACKETS.IN_STOCK).length;
+    // Superadmin: dynamically scope to selected site on All Stocks & Inventory, or aggregate across all branch sites
+    const activeItems = scopedBranchItems;
+    const totalUnits = activeItems.length;
+    const totalValue = activeItems.reduce((sum, it) => sum + (Number(it.totalValue ?? it.partValue) || 0), 0);
+    const uniquePartsSet = new Set(activeItems.map(it => String(it.partNumber || '').trim().toUpperCase()).filter(Boolean));
+    const deadCount = activeItems.filter(it => it.agingBracket === AGING_BRACKETS.DEAD_STOCK).length;
+    const nonMovingCount = activeItems.filter(it => it.agingBracket === AGING_BRACKETS.NON_MOVING).length;
+    const slowMovingCount = activeItems.filter(it => it.agingBracket === AGING_BRACKETS.SLOW_MOVING).length;
+    const inStockCount = activeItems.filter(it => it.agingBracket === AGING_BRACKETS.IN_STOCK).length;
     const pct = (n) => (totalUnits > 0 ? ((n / totalUnits) * 100).toFixed(1) : '0.0');
+
+    const activeAnomalySummary = isAllStocksSiteFiltered
+      ? summarizeSerialAnomalies(activeItems.filter(it => !it.synthesizedFromTransfer && !it.wasSynthesizedFromTransfer))
+      : serialAnomalySummary;
+
+    const allTransfersList = Array.isArray(snapshot?.transfers) ? snapshot.transfers : [];
+    const allSiteToSiteList = Array.isArray(snapshot?.siteToSiteTransfers)
+      ? snapshot.siteToSiteTransfers
+      : allTransfersList.filter(t => t.isSiteToSite);
+
+    let siteToSiteCount = snapshot?.siteToSiteTransfers?.length || snapshot?.transferStats?.siteToSiteCount || 0;
+    let totalTransfersCount = snapshot?.transfers?.length || snapshot?.transferStats?.totalTransfers || 0;
+    let filteredBranchName = '';
+    let filteredBranchCode = '';
+
+    if (isAllStocksSiteFiltered) {
+      const targetSite = String(siteFilter || '').toUpperCase().replace(/^(ASP|APP)\s+/, '').trim();
+      const matchedSiteObj = branchSites.find(
+        s => String(s.siteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '').trim() === targetSite
+      );
+      filteredBranchCode = matchedSiteObj?.siteCode || siteFilter;
+      filteredBranchName = matchedSiteObj?.siteName || filteredBranchCode;
+
+      const matchesSelectedSite = (tr) => {
+        const fromCode = String(tr.fromSiteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '').trim();
+        const toCode = String(tr.toSiteCode || '').toUpperCase().replace(/^(ASP|APP)\s+/, '').trim();
+        return fromCode === targetSite || toCode === targetSite;
+      };
+      siteToSiteCount = allSiteToSiteList.filter(matchesSelectedSite).length;
+      totalTransfersCount = allTransfersList.filter(matchesSelectedSite).length;
+    }
 
     return {
       isScopedToBranch: false,
+      isFilteredToSite: isAllStocksSiteFiltered,
+      branchName: filteredBranchName,
+      branchCode: filteredBranchCode,
       totalUnits,
       totalValue,
       uniqueParts: uniquePartsSet.size,
-      sitesCount: branchSites.length,
-      investigationCount: branchInvestigationItems.length,
-      serialAnomalyCount: serialAnomalySummary.totalFlagged,
+      sitesCount: isAllStocksSiteFiltered ? 1 : branchSites.length,
+      investigationCount: scopedInvestigationItems.length,
+      serialAnomalyCount: activeAnomalySummary.totalFlagged,
+      affectedSitesCount: activeAnomalySummary.affectedSitesCount,
+      siteToSiteCount,
+      totalTransfersCount,
       agingCounts: {
         [AGING_BRACKETS.DEAD_STOCK]: deadCount,
         [AGING_BRACKETS.NON_MOVING]: nonMovingCount,
@@ -1289,7 +1353,7 @@ export default function FixablyInventoryDashboard({
       slowMovingPercent: pct(slowMovingCount),
       inStockPercent: pct(inStockCount)
     };
-  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, branchItems, branchSites, branchInvestigationItems, serialAnomalySummary]);
+  }, [isSuperadmin, isPmgUser, userSiteData, userSiteCodeClean, isAllStocksSiteFiltered, siteFilter, scopedBranchItems, scopedInvestigationItems, branchSites, serialAnomalySummary, snapshot]);
 
   // Auto-switch to part aggregations or all stock if a PMG user views another site
   useEffect(() => {
@@ -1795,7 +1859,9 @@ export default function FixablyInventoryDashboard({
                       <span style={{ color: '#0f172a', fontWeight: 600 }}>
                         {(!isSuperadmin && isPmgUser)
                           ? `${displayMetrics.totalUnits.toLocaleString()} Branch Units (${branchItems.length.toLocaleString()} Network)`
-                          : `${branchItems.length.toLocaleString()} Units across ${branchSites.length} Service Points`}
+                          : displayMetrics.isFilteredToSite
+                            ? `${displayMetrics.totalUnits.toLocaleString()} Units at ${displayMetrics.branchCode} (${branchItems.length.toLocaleString()} Network)`
+                            : `${branchItems.length.toLocaleString()} Units across ${branchSites.length} Service Points`}
                       </span>
                     </>
                   ) : (
@@ -1821,7 +1887,7 @@ export default function FixablyInventoryDashboard({
                 {snapshot && (
                   <button
                     type="button"
-                    onClick={() => exportDeadStockToExcel(branchItems, 'NETWORK')}
+                    onClick={() => exportDeadStockToExcel(scopedBranchItems, displayMetrics.isFilteredToSite ? displayMetrics.branchCode : 'NETWORK')}
                     style={{
                       height: '36px',
                       padding: '0 14px',
@@ -1838,17 +1904,17 @@ export default function FixablyInventoryDashboard({
                       boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
                       transition: 'all 0.15s ease'
                     }}
-                    title="Export network dead stock (≥ 180 days) to Excel"
+                    title={displayMetrics.isFilteredToSite ? `Export ${displayMetrics.branchCode} dead stock (≥ 180 days) to Excel` : 'Export network dead stock (≥ 180 days) to Excel'}
                   >
                     <Download size={14} color="#64748b" />
                     <span>Export Dead Stock</span>
                   </button>
                 )}
 
-                {snapshot && branchInvestigationItems.length > 0 && (
+                {snapshot && scopedInvestigationItems.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => exportInvestigationToExcel(branchInvestigationItems, 'NETWORK')}
+                    onClick={() => exportInvestigationToExcel(scopedInvestigationItems, displayMetrics.isFilteredToSite ? displayMetrics.branchCode : 'NETWORK')}
                     style={{
                       height: '36px',
                       padding: '0 14px',
@@ -1864,10 +1930,10 @@ export default function FixablyInventoryDashboard({
                       cursor: 'pointer',
                       transition: 'all 0.15s ease'
                     }}
-                    title="Export flagged investigation items (closed GSX repairs) to Excel"
+                    title={displayMetrics.isFilteredToSite ? `Export ${displayMetrics.branchCode} flagged investigation items (closed GSX repairs) to Excel` : 'Export flagged investigation items (closed GSX repairs) to Excel'}
                   >
                     <ShieldAlert size={14} color="#e11d48" />
-                    <span>Export Flagged ({branchInvestigationItems.length})</span>
+                    <span>Export Flagged ({scopedInvestigationItems.length})</span>
                   </button>
                 )}
               </div>
@@ -1951,7 +2017,11 @@ export default function FixablyInventoryDashboard({
               ${Number(displayMetrics.totalValue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <div style={{ fontSize: '11.5px', color: '#64748b', fontWeight: 600 }}>
-              {displayMetrics.isScopedToBranch ? `Assigned Branch (${displayMetrics.branchCode})` : `Across ${displayMetrics.sitesCount} service points`}
+              {displayMetrics.isScopedToBranch
+                ? `Assigned Branch (${displayMetrics.branchCode})`
+                : displayMetrics.isFilteredToSite
+                  ? `Selected Site (${displayMetrics.branchCode})`
+                  : `Across ${displayMetrics.sitesCount} service points`}
             </div>
           </div>
 
@@ -2003,7 +2073,11 @@ export default function FixablyInventoryDashboard({
               </span>
             </div>
             <div style={{ fontSize: '11.5px', color: '#64748b', fontWeight: 600 }}>
-              {displayMetrics.isScopedToBranch ? 'Active branch catalog' : 'Click to view all on-hand stock'}
+              {displayMetrics.isScopedToBranch
+                ? 'Active branch catalog'
+                : displayMetrics.isFilteredToSite
+                  ? `On-hand stock at ${displayMetrics.branchCode}`
+                  : 'Click to view all on-hand stock'}
             </div>
           </div>
 
@@ -2286,14 +2360,14 @@ export default function FixablyInventoryDashboard({
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
                 <div style={{ fontSize: '23px', fontWeight: 800, color: '#5b21b6', letterSpacing: '-0.02em', lineHeight: 1.15 }}>
-                  {(snapshot?.siteToSiteTransfers?.length || snapshot?.transferStats?.siteToSiteCount || 0).toLocaleString()}
+                  {(displayMetrics.siteToSiteCount || 0).toLocaleString()}
                 </div>
                 <span style={{ fontSize: '11px', fontWeight: 700, color: '#6d28d9', background: '#ede9fe', padding: '2px 7px', borderRadius: '999px' }}>
                   SITE-TO-SITE
                 </span>
               </div>
               <div style={{ fontSize: '11.5px', fontWeight: 600, color: viewMode === 'site_transfers' ? '#6d28d9' : '#64748b' }}>
-                {(snapshot?.transfers?.length || snapshot?.transferStats?.totalTransfers || 0).toLocaleString()} total movements • {viewMode === 'site_transfers' ? 'Viewing Ledger' : 'View Ledger'}
+                {(displayMetrics.totalTransfersCount || 0).toLocaleString()} {displayMetrics.isFilteredToSite ? 'site' : 'total'} movements • {viewMode === 'site_transfers' ? 'Viewing Ledger' : 'View Ledger'}
               </div>
             </div>
           )}
@@ -2360,9 +2434,9 @@ export default function FixablyInventoryDashboard({
               {serialAnomalyFilter === 'ANOMALY_ONLY'
                 ? 'Filter active • Click to reset'
                 : displayMetrics.serialAnomalyCount > 0
-                  ? (displayMetrics.isScopedToBranch
+                  ? ((displayMetrics.isScopedToBranch || displayMetrics.isFilteredToSite)
                       ? `Unusual serials at ${displayMetrics.branchCode} • Click to review`
-                      : `${serialAnomalySummary.affectedSitesCount} site${serialAnomalySummary.affectedSitesCount === 1 ? '' : 's'} flagged • Click to review`)
+                      : `${displayMetrics.affectedSitesCount} site${displayMetrics.affectedSitesCount === 1 ? '' : 's'} flagged • Click to review`)
                   : 'All serial formats valid'}
             </div>
           </div>
@@ -2421,7 +2495,7 @@ export default function FixablyInventoryDashboard({
                 <Package size={16} />
                 <span>On-Hand Stock Directory</span>
                 <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 800, background: '#e0f2fe', color: '#0369a1' }}>
-                  {(snapshot?.items?.length || 0).toLocaleString()}
+                  {displayMetrics.totalUnits.toLocaleString()}
                 </span>
               </button>
 
@@ -2450,7 +2524,7 @@ export default function FixablyInventoryDashboard({
                 <ArrowRightLeft size={16} />
                 <span>Site Transfers &amp; Movement Ledger</span>
                 <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, background: '#f5f3ff', color: '#6d28d9' }}>
-                  {(snapshot?.siteToSiteTransfers?.length || snapshot?.transferStats?.siteToSiteCount || 0).toLocaleString()} Site-to-Site
+                  {(displayMetrics.siteToSiteCount || 0).toLocaleString()} Site-to-Site
                 </span>
               </button>
 
@@ -2551,7 +2625,7 @@ export default function FixablyInventoryDashboard({
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                 <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                  Showing <strong style={{ color: '#0f172a', fontWeight: 800 }}>{filteredMasterItems.length.toLocaleString()}</strong> of {branchItems.length.toLocaleString()} units
+                  Showing <strong style={{ color: '#0f172a', fontWeight: 800 }}>{filteredMasterItems.length.toLocaleString()}</strong> of {displayMetrics.totalUnits.toLocaleString()} units
                 </div>
 
                 {(masterSearch || siteFilter !== 'ALL' || agingFilter !== 'ALL' || classificationFilter !== 'ALL' || investigationFilter !== 'ALL' || serialAnomalyFilter !== 'ALL' || transferFilter !== 'ALL') && (
@@ -2736,7 +2810,7 @@ export default function FixablyInventoryDashboard({
                   onChange={(e) => setSerialAnomalyFilter(e.target.value)}
                 >
                   <option value="ALL">All Serials</option>
-                  <option value="ANOMALY_ONLY">Unusual Serials ({serialAnomalySummary.totalFlagged})</option>
+                  <option value="ANOMALY_ONLY">Unusual Serials ({displayMetrics?.serialAnomalyCount ?? 0})</option>
                   <option value="VALID_ONLY">Valid Serials Only</option>
                 </select>
               </div>

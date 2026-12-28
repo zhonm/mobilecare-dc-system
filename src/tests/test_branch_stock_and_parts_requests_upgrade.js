@@ -121,8 +121,8 @@ it('RequestParts.jsx integrates SerialDossierModal, MovementHistoryModal, and Re
 it('RequestParts.jsx renders rich telemetry KPI cards, Excel exports, and dead stock pull-out', () => {
   assert.ok(reqPartsCode.includes("branchStockAgingMetrics"), 'Must compute branchStockAgingMetrics');
   assert.ok(reqPartsCode.includes("Branch Inventory Value"), 'Must have Branch Inventory Value KPI');
-  assert.ok(reqPartsCode.includes("Dead Stock (> 150D)"), 'Must have Dead Stock (> 150D) KPI');
-  assert.ok(reqPartsCode.includes("Non-Moving (90-149D)"), 'Must have Non-Moving KPI');
+  assert.ok(reqPartsCode.includes("Dead Stock (≥ 180D)"), 'Must have Dead Stock (≥ 180D) KPI');
+  assert.ok(reqPartsCode.includes("Non-Moving (90-179D)"), 'Must have Non-Moving (90-179D) KPI');
   assert.ok(reqPartsCode.includes("Slow-Moving (60-89D)"), 'Must have Slow-Moving KPI');
   assert.ok(reqPartsCode.includes("Active Stock (< 60D)"), 'Must have Active Stock KPI');
   assert.ok(reqPartsCode.includes("handleExportSerializedStockToXlsx"), 'Must implement handleExportSerializedStockToXlsx');

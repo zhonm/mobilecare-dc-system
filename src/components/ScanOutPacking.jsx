@@ -53,6 +53,8 @@ import {
   getShipmentCourierDisplay,
   getShipmentRiderName,
   resolveSiteBranchCode,
+  resolvePackingListSiteCode,
+  applySiteCodeToInvoiceRef,
   DECLARED_VALUE_EXCHANGE_RATE,
   calculateDeclaredValuePHP
 } from '../utils/shipmentHelpers';
@@ -85,6 +87,25 @@ function isUnitCrbr(u) {
 
 function isUnitForecasting(u) {
   return !isUnitCts(u) && !isUnitSvnr(u) && !isUnitCrbr(u) && !isUnitTransferParts(u);
+}
+
+function buildCtsTransferRemarks(destSite, existingRemarks = '') {
+  const destCode = resolvePackingListSiteCode(destSite);
+  if (!destCode) return '';
+  const trimmed = String(existingRemarks || '').trim();
+  const match = trimmed.match(/^This is a CTS Site-to-Site Transfer from (.*?) to [A-Z0-9\s\-&'().]+\.?$/i);
+  const manualSource = match ? match[1].trim() : '';
+  return manualSource
+    ? `This is a CTS Site-to-Site Transfer from ${manualSource} to ${destCode}.`
+    : `This is a CTS Site-to-Site Transfer from  to ${destCode}.`;
+}
+
+function isAutoManagedRemarks(val) {
+  const trimmed = String(val || '').trim();
+  if (!trimmed) return true;
+  if (trimmed === 'KGB PARTS' || trimmed === 'CTS - CONVERT TO STOCK') return true;
+  if (/^This is a CTS Site-to-Site Transfer from .*? to .+\.?$/i.test(trimmed)) return true;
+  return false;
 }
 
 export default function ScanOutPacking() {
@@ -200,7 +221,7 @@ export default function ScanOutPacking() {
             pickup_by_name: parsed.pickup_by_name || parsed.courier_name || (parsed.carrier === 'Utility' ? 'Utility' : ''),
             courier_name: parsed.courier_name || parsed.pickup_by_name || '',
             tracking_number: cleanTrk,
-            prepared_by_name: parsed.prepared_by_name?.trim() && parsed.prepared_by_name !== 'Warehouse Staff' ? parsed.prepared_by_name : (currentUser?.fullName || 'Zhon Manaois')
+            prepared_by_name: parsed.prepared_by_name && parsed.prepared_by_name !== 'Warehouse Staff' ? parsed.prepared_by_name : ''
           };
         }
       }
@@ -222,7 +243,7 @@ export default function ScanOutPacking() {
       transfer_slip_number: '',
       total_boxes: 1,
       status: 'draft',
-      prepared_by_name: currentUser?.fullName || 'Zhon Manaois',
+      prepared_by_name: '',
       verified_by_name: 'Anjo Alcazar',
       pickup_by_name: '',
       receiving_signature: '',
@@ -299,19 +320,7 @@ export default function ScanOutPacking() {
     }
   };
 
-  // Automatically synchronize Prepared By with currently logged-in user's full name
-  useEffect(() => {
-    const activeUserName = currentUser?.fullName || currentUser?.name || 'Zhon Manaois';
-    setCurrentShipment(prev => {
-      if (!prev.prepared_by_name || prev.prepared_by_name === 'Warehouse Staff' || prev.prepared_by_name === 'Joshua Juvida') {
-        return {
-          ...prev,
-          prepared_by_name: activeUserName
-        };
-      }
-      return prev;
-    });
-  }, [currentUser?.fullName, currentUser?.name, currentUser?.id]);
+  // Prepared By is intentionally left blank for manual user input on each new packing list.
 
   // Ref to track timestamp of local workstation edits
   const lastLocalEditTimeRef = useRef(0);
@@ -368,7 +377,7 @@ export default function ScanOutPacking() {
         transfer_slip_number: '',
         total_boxes: 1,
         status: 'draft',
-        prepared_by_name: currentUser?.fullName || 'Zhon Manaois',
+        prepared_by_name: '',
         verified_by_name: 'Anjo Alcazar',
         pickup_by_name: '',
         receiving_signature: '',
@@ -597,7 +606,8 @@ export default function ScanOutPacking() {
 
     setCurrentShipment(prev => {
       const isUtility = prev.carrier === 'Utility';
-      const baseCourier = isUtility ? 'Utility' : autoCourier;
+      const isWarehouse = prev.carrier === 'Warehouse';
+      const baseCourier = isUtility ? 'Utility' : (isWarehouse ? 'Warehouse' : autoCourier);
       const isLite = baseCourier.toLowerCase().includes('lite express');
       const resolvedMode = isLite ? (prev.shipping_mode || detectRecommendedShippingMode(prev.items)) : '';
       const finalCourier = isLite ? formatCourierWithMode('Lite Express', resolvedMode) : baseCourier;
@@ -1338,6 +1348,41 @@ export default function ScanOutPacking() {
     });
   }, [inventoryBySerialMap]);
 
+  // Automatically sync CTS Site-to-Site Transfer remarks whenever packed items or destination site changes
+  useEffect(() => {
+    const hydrated = hydrateCtsItems(currentShipment.items || []);
+    const ctsItems = hydrated.filter(it => Boolean(it?.is_cts || isUnitCts(it)));
+
+    if (ctsItems.length > 0 && selectedSite) {
+      setCurrentShipment(prev => {
+        if (!isAutoManagedRemarks(prev.remarks)) return prev;
+        const nextRemarks = buildCtsTransferRemarks(selectedSite, prev.remarks);
+        if (!nextRemarks || prev.remarks === nextRemarks) return prev;
+        return { ...prev, remarks: nextRemarks };
+      });
+    } else if (ctsItems.length === 0) {
+      setCurrentShipment(prev => {
+        if (/^This is a CTS Site-to-Site Transfer from .*? to .+\.?$/i.test(String(prev.remarks || '').trim())) {
+          return { ...prev, remarks: 'KGB PARTS' };
+        }
+        return prev;
+      });
+    }
+  }, [currentShipment.items, selectedSite, hydrateCtsItems]);
+
+  // Automatically append/update destination site code on standard DCOWNED# invoice references (e.g. DCOWNED#122726A_BHS)
+  useEffect(() => {
+    setCurrentShipment(prev => {
+      if (!prev?.invoice_ref) return prev;
+      const updatedRef = applySiteCodeToInvoiceRef(prev.invoice_ref, selectedSite, prev);
+      if (updatedRef === prev.invoice_ref) return prev;
+      return {
+        ...prev,
+        invoice_ref: updatedRef
+      };
+    });
+  }, [selectedSite]);
+
   // Filtered Stock Units based on Assignment, Category & Search
   const filteredStockUnits = useMemo(() => {
     return enrichedStockUnits.filter(u => {
@@ -1602,7 +1647,7 @@ export default function ScanOutPacking() {
       transfer_slip_number: '',
       total_boxes: 1,
       status: 'draft',
-      prepared_by_name: currentUser?.fullName || '',
+      prepared_by_name: '',
       verified_by_name: 'Anjo Alcazar',
       pickup_by_name: '',
       receiving_signature: '',
@@ -1645,12 +1690,13 @@ export default function ScanOutPacking() {
         ? formatCourierWithMode('Lite Express', resolvedMode)
         : (currentShipment.carrier || (isMM ? 'Lalamove' : (selectedSite ? 'Lite Express' : 'Lalamove')));
 
-      const activeUserName = currentShipment.prepared_by_name?.trim() && currentShipment.prepared_by_name !== 'Warehouse Staff'
-        ? currentShipment.prepared_by_name.trim()
-        : (currentUser?.fullName || currentUser?.name || 'Zhon Manaois');
+      const manualPreparedBy = (currentShipment.prepared_by_name || '').trim();
+      const savedByName = currentUser?.fullName || currentUser?.name || manualPreparedBy || '';
+      const resolvedDraftInvoiceRef = applySiteCodeToInvoiceRef(currentShipment.invoice_ref, selectedSite, currentShipment);
 
       const draftShipment = {
         ...currentShipment,
+        invoice_ref: resolvedDraftInvoiceRef,
         id: currentShipment.id || `ship-${Date.now()}`,
         carrier: autoCourier,
         courier: autoCourier,
@@ -1661,8 +1707,8 @@ export default function ScanOutPacking() {
         tracking_number: cleanTracking,
         declared_value: totalDeclaredValuePHP,
         status: 'draft', // Strictly keep status as 'draft'
-        prepared_by_name: activeUserName,
-        saved_by_name: activeUserName,
+        prepared_by_name: manualPreparedBy,
+        saved_by_name: savedByName,
         shipment_date: currentShipment.shipment_date || '',
         created_at: currentShipment.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString()
@@ -1705,7 +1751,6 @@ export default function ScanOutPacking() {
     const newDraftId = `ship-${Date.now()}`;
     const nextInvoiceRef = generateNextInvoiceRef(shipments);
     const nextShipmentNumber = generateNextShipmentNumber(shipments);
-    const activeUserName = currentUser?.fullName || currentUser?.name || 'Zhon Manaois';
 
     setSelectedSiteId('');
     setCurrentShipment({
@@ -1721,7 +1766,7 @@ export default function ScanOutPacking() {
       total_boxes: 1,
       tracking_number: '',
       status: 'draft',
-      prepared_by_name: activeUserName,
+      prepared_by_name: '',
       verified_by_name: 'Anjo Alcazar',
       pickup_by_name: '',
       receiving_signature: '',
@@ -1793,9 +1838,8 @@ export default function ScanOutPacking() {
         ? formatCourierWithMode('Lite Express', resolvedMode)
         : (currentShipment.carrier || (isMM ? 'Lalamove' : (selectedSite ? 'Lite Express' : 'Lalamove')));
 
-      const activeUserName = currentShipment.prepared_by_name?.trim() && currentShipment.prepared_by_name !== 'Warehouse Staff'
-        ? currentShipment.prepared_by_name.trim()
-        : (currentUser?.fullName || currentUser?.name || 'Zhon Manaois');
+      const manualPreparedBy = (currentShipment.prepared_by_name || '').trim();
+      const savedByName = currentUser?.fullName || currentUser?.name || manualPreparedBy || '';
 
       const enrichedFinalItems = hydrateCtsItems(currentShipment.items || []);
       const hasCtsInFinal = enrichedFinalItems.some(it => it?.is_cts || isUnitCts(it));
@@ -1813,13 +1857,16 @@ export default function ScanOutPacking() {
       }
 
       const baseRemarks = currentShipment.remarks || 'KGB PARTS';
+      const autoCtsRemarks = hasCtsInFinal ? buildCtsTransferRemarks(selectedSite, baseRemarks) : '';
       const finalRemarks = hasCtsInFinal
-        ? (baseRemarks === 'KGB PARTS'
-            ? 'CTS - CONVERT TO STOCK'
-            : (baseRemarks.toUpperCase().includes('CTS') ? baseRemarks : `${baseRemarks} • CTS - CONVERT TO STOCK`))
+        ? (isAutoManagedRemarks(baseRemarks) && autoCtsRemarks
+            ? autoCtsRemarks
+            : (baseRemarks.toUpperCase().includes('CTS') ? baseRemarks : `${baseRemarks} • ${autoCtsRemarks || 'CTS - CONVERT TO STOCK'}`))
         : baseRemarks;
+      const resolvedFinalInvoiceRef = applySiteCodeToInvoiceRef(currentShipment.invoice_ref, selectedSite, currentShipment);
       const finalized = {
         ...currentShipment,
+        invoice_ref: resolvedFinalInvoiceRef,
         items: enrichedFinalItems,
         remarks: finalRemarks,
         id: currentShipment.id || `ship-${Date.now()}`,
@@ -1834,9 +1881,9 @@ export default function ScanOutPacking() {
         manual_declared_value: undefined,
         is_manual_declared_value: false,
         status: 'pending_pickup',
-        prepared_by_name: activeUserName,
+        prepared_by_name: manualPreparedBy,
         prepared_by_role_position: currentUser?.rolePosition || (currentUser?.role ? getDefaultRolePosition(currentUser.role) : ''),
-        saved_by_name: activeUserName,
+        saved_by_name: savedByName,
         shipment_date: currentShipment.shipment_date || '',
         created_at: currentShipment.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString()
@@ -1931,7 +1978,7 @@ export default function ScanOutPacking() {
         total_boxes: 1,
         tracking_number: '',
         status: 'draft',
-        prepared_by_name: activeUserName,
+        prepared_by_name: '',
         verified_by_name: 'Anjo Alcazar',
         pickup_by_name: '',
         receiving_signature: '',
@@ -2425,13 +2472,18 @@ export default function ScanOutPacking() {
                 value={
                   String(currentShipment.carrier || '').toLowerCase().includes('lite express')
                     ? 'Lite Express'
-                    : (String(currentShipment.carrier || '').toLowerCase().includes('utility') ? 'Utility' : 'Lalamove')
+                    : String(currentShipment.carrier || '').toLowerCase().includes('utility')
+                      ? 'Utility'
+                      : String(currentShipment.carrier || '').toLowerCase().includes('warehouse')
+                        ? 'Warehouse'
+                        : 'Lalamove'
                 }
                 onChange={(e) => handleCourierChange(e.target.value)}
               >
                 <option value="Lalamove">Lalamove (MM)</option>
                 <option value="Lite Express">Lite Express (Prov)</option>
                 <option value="Utility">Utility Pickup</option>
+                <option value="Warehouse">Warehouse</option>
               </select>
               <input
                 type="text"
@@ -2809,7 +2861,8 @@ export default function ScanOutPacking() {
                   type="text"
                   className="form-input"
                   style={{ width: '100%', background: '#1e293b', color: '#fff', borderColor: '#334155', fontSize: '11.5px', height: '32px' }}
-                  value={currentShipment.prepared_by_name ?? (currentUser?.fullName || '')}
+                  value={currentShipment.prepared_by_name || ''}
+                  placeholder="Enter name..."
                   onChange={(e) => setCurrentShipment(prev => ({ ...prev, prepared_by_name: e.target.value }))}
                 />
               </div>
@@ -3870,12 +3923,12 @@ export default function ScanOutPacking() {
 
           {/* Remarks & Totals Block */}
           <div className="packing-summary-bar">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flex: 1, minWidth: '240px', marginRight: '16px' }}>
               <span style={{ fontWeight: 700, fontSize: '11px', color: '#0f172a' }}>Remarks</span>
               <input
                 type="text"
                 className="packing-inline-input packing-inline-input-left"
-                style={{ width: '220px', fontWeight: 400, fontSize: '11px', color: '#0f172a' }}
+                style={{ width: '100%', fontWeight: 400, fontSize: '11px', color: '#0f172a' }}
                 value={currentShipment.remarks ?? 'KGB PARTS'}
                 placeholder="KGB PARTS"
                 title="Click to edit Remarks"
@@ -3909,9 +3962,9 @@ export default function ScanOutPacking() {
                 <input
                   type="text"
                   className="packing-inline-input packing-inline-input-left packing-sig-val"
-                  value={currentShipment.prepared_by_name ?? (currentUser?.fullName || currentUser?.name || 'Zhon Manaois')}
-                  placeholder={currentUser?.fullName || currentUser?.name || 'Zhon Manaois'}
-                  title="Click to edit Prepared By"
+                  value={currentShipment.prepared_by_name || ''}
+                  placeholder="Enter name..."
+                  title="Click to enter Prepared By name"
                   onChange={(e) => setCurrentShipment(prev => ({ ...prev, prepared_by_name: e.target.value }))}
                 />
               </div>

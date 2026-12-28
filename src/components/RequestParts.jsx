@@ -993,23 +993,32 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
     units.forEach(u => {
       if (u.status !== 'in_stock') return;
       const days = typeof u.aging_days === 'number' ? u.aging_days : 0;
-      const val = u.unit_value || u.unitValue || u.partValue || 99;
+      const val = Number(u.totalValue ?? u.unit_value ?? u.unitValue ?? u.partValue ?? u.stocking_price ?? 0) || 0;
       totalVal += val;
 
       const cl = String(u.stockType || u.classification || '').toUpperCase();
       if (cl.includes('DC')) {
         dcStockCount++;
-      } else if (cl.includes('RELOCAT')) {
-        relocatedCount++;
       } else {
         mspiOwnedCount++;
       }
 
-      if (days >= 150 || u.aging_bracket === 'Dead Stock') {
+      const isRelocated = Boolean(
+        u.siteToSiteCount > 0 ||
+        u.relocatedByTransfer ||
+        u.synthesizedFromTransfer ||
+        cl.includes('RELOCAT')
+      );
+      if (isRelocated) {
+        relocatedCount++;
+      }
+
+      const bracket = String(u.aging_bracket || '').toUpperCase();
+      if (bracket === 'DEAD_STOCK' || bracket === 'DEAD STOCK' || days >= 180) {
         deadCount++;
-      } else if (days >= 90) {
+      } else if (bracket === 'NON_MOVING' || bracket === 'NON-MOVING' || days >= 90) {
         nonMovingCount++;
-      } else if (days >= 60) {
+      } else if (bracket === 'SLOW_MOVING' || bracket === 'SLOW-MOVING' || days >= 60) {
         slowMovingCount++;
       } else {
         activeStockCount++;
@@ -1097,18 +1106,28 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       // 2. Aging Filter
       if (serializedAgingFilter !== 'ALL') {
         const days = typeof u.aging_days === 'number' ? u.aging_days : 0;
-        if (serializedAgingFilter === 'ACTIVE' && days >= 60) return false;
-        if (serializedAgingFilter === 'SLOW' && (days < 60 || days >= 90)) return false;
-        if (serializedAgingFilter === 'NON_MOVING' && (days < 90 || days >= 150)) return false;
-        if (serializedAgingFilter === 'DEAD' && days < 150 && u.aging_bracket !== 'Dead Stock') return false;
+        const bracket = String(u.aging_bracket || '').toUpperCase();
+        const isDead = bracket === 'DEAD_STOCK' || bracket === 'DEAD STOCK' || days >= 180;
+        const isNonMoving = !isDead && (bracket === 'NON_MOVING' || bracket === 'NON-MOVING' || days >= 90);
+        const isSlow = !isDead && !isNonMoving && (bracket === 'SLOW_MOVING' || bracket === 'SLOW-MOVING' || days >= 60);
+        if (serializedAgingFilter === 'ACTIVE' && (isDead || isNonMoving || isSlow)) return false;
+        if (serializedAgingFilter === 'SLOW' && !isSlow) return false;
+        if (serializedAgingFilter === 'NON_MOVING' && !isNonMoving) return false;
+        if (serializedAgingFilter === 'DEAD' && !isDead) return false;
       }
 
       // 3. Classification Filter
       if (serializedClassificationFilter !== 'ALL') {
         const cl = String(u.stockType || u.classification || '').toUpperCase();
+        const isRelocated = Boolean(
+          u.siteToSiteCount > 0 ||
+          u.relocatedByTransfer ||
+          u.synthesizedFromTransfer ||
+          cl.includes('RELOCAT')
+        );
         if (serializedClassificationFilter === 'DC_STOCK' && !cl.includes('DC')) return false;
         if (serializedClassificationFilter === 'MSPI_OWNED' && (!cl.includes('MSPI') && !cl.includes('C/I'))) return false;
-        if (serializedClassificationFilter === 'RELOCATED' && !cl.includes('RELOCAT')) return false;
+        if (serializedClassificationFilter === 'RELOCATED' && !isRelocated) return false;
       }
 
       // 4. Transfer Movement Filter
@@ -1466,7 +1485,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       'Last Received': u.lastReceivedDate || u.received_at || '—',
       'Current Owner': u.currentOwner || '—',
       'Movement Trail': u.movementTrail || '—',
-      'Unit Value': u.unit_value || u.unitValue || 99
+      'Unit Value': Number(u.totalValue ?? u.unit_value ?? u.unitValue ?? u.partValue ?? u.stocking_price ?? 0) || 0
     }));
 
     const ws = XLSX.utils.json_to_sheet(rows);
@@ -1494,11 +1513,12 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
   const handleExportDeadStockForBranch = () => {
     const deadUnits = (siteStockData.units || []).filter(u => {
       const days = typeof u.aging_days === 'number' ? u.aging_days : 0;
-      return days >= 150 || u.aging_bracket === 'Dead Stock';
+      const bracket = String(u.aging_bracket || '').toUpperCase();
+      return bracket === 'DEAD_STOCK' || bracket === 'DEAD STOCK' || days >= 180;
     });
 
     if (deadUnits.length === 0) {
-      showToast?.(`No dead stock (>150 days) found for ${activeSiteObj.name}`, 'info');
+      showToast?.(`No dead stock (≥ 180 days) found for ${activeSiteObj.name}`, 'info');
       return;
     }
 
@@ -1510,11 +1530,11 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
       'Serial Number': u.serial_number || u.serialNumber,
       'Classification': u.stockType || u.classification || 'DC Stock',
       'Aging Days': u.aging_days ?? u.agingDays ?? 0,
-      'Aging Status': 'Dead Stock (>150D)',
+      'Aging Status': 'Dead Stock (≥ 180D)',
       'Last Received': u.lastReceivedDate || u.received_at || '—',
       'Current Owner': u.currentOwner || `${u.site_code || activeSiteObj.code}_MSPI-OWNED`,
       'Movement Trail': u.movementTrail || '—',
-      'Unit Value': u.unit_value || u.unitValue || 99
+      'Unit Value': Number(u.totalValue ?? u.unit_value ?? u.unitValue ?? u.partValue ?? u.stocking_price ?? 0) || 0
     }));
 
     const ws = XLSX.utils.json_to_sheet(rows);
@@ -2669,7 +2689,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
           },
           {
             id: 'stock-dead',
-            label: 'Dead Stock (> 150D)',
+            label: 'Dead Stock (≥ 180D)',
             value: (branchStockAgingMetrics.deadCount || 0).toLocaleString(),
             unit: '',
             badge: `${branchStockAgingMetrics.deadPercent}%`,
@@ -2687,7 +2707,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
           },
           {
             id: 'stock-non-moving',
-            label: 'Non-Moving (90-149D)',
+            label: 'Non-Moving (90-179D)',
             value: (branchStockAgingMetrics.nonMovingCount || 0).toLocaleString(),
             unit: '',
             badge: `${branchStockAgingMetrics.nonMovingPercent}%`,
@@ -6027,8 +6047,8 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                       <option value="ALL">All Aging Brackets</option>
                       <option value="ACTIVE">Active Stock (&lt; 60D)</option>
                       <option value="SLOW">Slow-Moving (60-89D)</option>
-                      <option value="NON_MOVING">Non-Moving (90-149D)</option>
-                      <option value="DEAD">Dead Stock (&gt; 150D)</option>
+                      <option value="NON_MOVING">Non-Moving (90-179D)</option>
+                      <option value="DEAD">Dead Stock (≥ 180D)</option>
                     </select>
                   </div>
 
@@ -6225,7 +6245,12 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
                       const days = typeof u.aging_days === 'number' ? u.aging_days : 0;
                       const cl = String(u.stockType || u.classification || '').toUpperCase();
                       const isDcStock = cl.includes('DC');
-                      const isRelocated = cl.includes('RELOCAT');
+                      const isRelocated = Boolean(
+                        u.siteToSiteCount > 0 ||
+                        u.relocatedByTransfer ||
+                        u.synthesizedFromTransfer ||
+                        cl.includes('RELOCAT')
+                      );
                       const cleanSnUpper = String(serialNumber || '').trim().toUpperCase();
                       const serialAnomaly = cleanSnUpper ? (branchAnomalySerialMap.get(cleanSnUpper) || null) : null;
                       const hasSerialAnomaly = Boolean(serialAnomaly?.isAnomaly);
@@ -6498,7 +6523,7 @@ export default function RequestParts({ defaultTab = 'requests_table', initialVie
 
                           {/* Aging & Status */}
                           <td style={{ padding: '12px 14px', textAlign: 'center' }}>
-                            {days >= 150 || u.aging_bracket === 'Dead Stock' ? (
+                            {days >= 180 || String(u.aging_bracket || '').toUpperCase() === 'DEAD_STOCK' || u.aging_bracket === 'Dead Stock' ? (
                               <span
                                 style={{
                                   display: 'inline-flex',

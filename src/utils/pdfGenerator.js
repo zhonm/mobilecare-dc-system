@@ -777,7 +777,14 @@ export function generatePackingListPDF(shipment, items = [], site = {}, options 
       doc.text('Prepared and Counted by:', margin, sigRow1Y);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(51, 65, 85);
-      doc.text(shipment.prepared_by_name || 'Zhon Manaois', margin + 44, sigRow1Y);
+      const preparedByDisplay = String(shipment.prepared_by_name || '').trim();
+      if (preparedByDisplay) {
+        doc.text(preparedByDisplay, margin + 44, sigRow1Y);
+      } else {
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.25);
+        doc.line(margin + 44, sigRow1Y + 1, margin + 90, sigRow1Y + 1);
+      }
 
       // Row 1 - Right: Verified by (aligned with Totals Box & visually centered in right half)
       doc.setFont('helvetica', 'bold');

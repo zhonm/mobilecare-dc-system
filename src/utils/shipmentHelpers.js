@@ -1330,6 +1330,24 @@ export const resolvePackingListSiteCode = (site, shipment = null) => {
 };
 
 /**
+ * Appends (or updates) the destination site short code suffix on standard DC
+ * Packing List invoice references (e.g. "DCOWNED#122726A" -> "DCOWNED#122726A_BHS").
+ * Non-DCOWNED custom invoice references are returned unchanged.
+ */
+export const applySiteCodeToInvoiceRef = (invoiceRef, site = null, shipment = null) => {
+  if (!invoiceRef || typeof invoiceRef !== 'string') return invoiceRef || '';
+  const trimmed = invoiceRef.trim();
+  const match = trimmed.match(/^(DCOWNED#\d{6}[A-Z]+)(?:_[A-Z0-9]{2,6})?$/i);
+  if (!match) return trimmed;
+
+  const baseRef = match[1].toUpperCase();
+  const siteCode = resolvePackingListSiteCode(site, shipment);
+  if (!siteCode) return baseRef;
+
+  return `${baseRef}_${siteCode.toUpperCase()}`;
+};
+
+/**
  * Builds the standard packing list filename including the destination site code
  * (e.g. "DCOWNED#083126A_NES.pdf" or "DCOWNED#083126A_NES.xlsx").
  */

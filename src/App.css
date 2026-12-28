@@ -4986,6 +4986,69 @@ input[type="password"]::-ms-clear {
   transform: translateX(2px);
 }
 
+/* PMG Sidebar Expandable Dropdown Submenu */
+.pmg-nav-submenu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: -2px 0 8px 18px;
+  padding: 6px 0 6px 12px;
+  border-left: 1.5px solid rgba(56, 189, 248, 0.28);
+}
+
+.pmg-nav-subitem {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #94a3b8;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.pmg-nav-subitem:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f5f9;
+}
+
+.pmg-nav-subitem.active {
+  background: rgba(2, 132, 199, 0.22);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+  font-weight: 700;
+}
+
+.pmg-nav-subitem-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pmg-nav-subitem-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1.5px 7px;
+  border-radius: 9999px;
+  background: rgba(2, 132, 199, 0.28);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.pmg-nav-subitem.active .pmg-nav-subitem-badge {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #7dd3fc;
+}
+
 /* Enhanced Branch Station & Operational Telemetry Card */
 .pmg-station-card {
   margin: 10px 12px 6px;

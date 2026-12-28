@@ -145,21 +145,29 @@ export default function SupervisorDashboard() {
 
     units.forEach(u => {
       const days = typeof u.aging_days === 'number' ? u.aging_days : 0;
-      const val = Number(u.unit_value || u.unitValue || u.partValue || 99);
+      const val = Number(u.totalValue ?? u.unit_value ?? u.unitValue ?? u.partValue ?? u.stocking_price ?? 0) || 0;
       totalValue += val;
 
       const cl = String(u.stockType || u.classification || '').toUpperCase();
       if (cl.includes('DC')) dcOwned++;
-      else if (cl.includes('RELOCAT')) relocated++;
       else mspiOwned++;
 
-      if (days >= 150 || u.aging_bracket === 'Dead Stock') {
+      const isRelocated = Boolean(
+        u.siteToSiteCount > 0 ||
+        u.relocatedByTransfer ||
+        u.synthesizedFromTransfer ||
+        cl.includes('RELOCAT')
+      );
+      if (isRelocated) relocated++;
+
+      const bracket = String(u.aging_bracket || '').toUpperCase();
+      if (bracket === 'DEAD_STOCK' || bracket === 'DEAD STOCK' || days >= 180) {
         tiers.dead.count++;
         tiers.dead.value += val;
-      } else if (days >= 90) {
+      } else if (bracket === 'NON_MOVING' || bracket === 'NON-MOVING' || days >= 90) {
         tiers.nonMoving.count++;
         tiers.nonMoving.value += val;
-      } else if (days >= 60) {
+      } else if (bracket === 'SLOW_MOVING' || bracket === 'SLOW-MOVING' || days >= 60) {
         tiers.slow.count++;
         tiers.slow.value += val;
       } else {
@@ -586,7 +594,7 @@ export default function SupervisorDashboard() {
 
         <div className="sup-kpi-card" onClick={() => goTo('scan-in', 'stock_on_hand')} role="button" tabIndex={0}>
           <div className="sup-kpi-head">
-            <span>Dead Stock Risk (&gt;150D)</span>
+            <span>Dead Stock Risk (≥ 180D)</span>
             <div className="sup-kpi-icon" style={{ background: '#fef2f2', color: '#dc2626' }}>
               <AlertOctagon size={16} />
             </div>
@@ -697,10 +705,10 @@ export default function SupervisorDashboard() {
               <div style={{ width: `${agingAnalytics.slow.pct}%`, background: '#f59e0b' }} title={`Slow-Moving (60-89D): ${agingAnalytics.slow.pct}%`} />
             )}
             {Number(agingAnalytics.nonMoving.pct) > 0 && (
-              <div style={{ width: `${agingAnalytics.nonMoving.pct}%`, background: '#f97316' }} title={`Non-Moving (90-149D): ${agingAnalytics.nonMoving.pct}%`} />
+              <div style={{ width: `${agingAnalytics.nonMoving.pct}%`, background: '#f97316' }} title={`Non-Moving (90-179D): ${agingAnalytics.nonMoving.pct}%`} />
             )}
             {Number(agingAnalytics.dead.pct) > 0 && (
-              <div style={{ width: `${agingAnalytics.dead.pct}%`, background: '#ef4444' }} title={`Dead Stock (>150D): ${agingAnalytics.dead.pct}%`} />
+              <div style={{ width: `${agingAnalytics.dead.pct}%`, background: '#ef4444' }} title={`Dead Stock (≥ 180D): ${agingAnalytics.dead.pct}%`} />
             )}
           </div>
 
@@ -708,8 +716,8 @@ export default function SupervisorDashboard() {
             {[
               { label: 'Active Stock (< 60 Days)', color: '#10b981', data: agingAnalytics.active },
               { label: 'Slow-Moving (60–89 Days)', color: '#f59e0b', data: agingAnalytics.slow },
-              { label: 'Non-Moving (90–149 Days)', color: '#f97316', data: agingAnalytics.nonMoving },
-              { label: 'Dead Stock (> 150 Days)', color: '#ef4444', data: agingAnalytics.dead }
+              { label: 'Non-Moving (90–179 Days)', color: '#f97316', data: agingAnalytics.nonMoving },
+              { label: 'Dead Stock (≥ 180 Days)', color: '#ef4444', data: agingAnalytics.dead }
             ].map(tier => (
               <div key={tier.label} className="sup-aging-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

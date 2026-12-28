@@ -237,20 +237,6 @@ export default function Dashboard() {
     }, 0);
   }, [availableInStockUnits, parts]);
 
-  const { agingUnits, freshUnits } = useMemo(() => {
-    const aging = [];
-    const fresh = [];
-    availableInStockUnits.forEach(u => {
-      const days = calculateDaysInDc(u.received_at || u.created_at || u.intake_date || u.date);
-      if (days >= 4) {
-        aging.push({ ...u, daysInDc: days });
-      } else {
-        fresh.push({ ...u, daysInDc: days });
-      }
-    });
-    return { agingUnits: aging, freshUnits: fresh };
-  }, [availableInStockUnits]);
-
   // ─────────────────────────────────────────────────────────────────────────
   // DISTRIBUTION INTELLIGENCE: UNIFIED FIXABLY MULTI-FILE INGESTION CENTER
   // (Sourced from Slot 2: GSX KGB Used Report — Daily Operational Data)
@@ -817,7 +803,6 @@ export default function Dashboard() {
         totalValPHP: totalValUSD * USD_TO_PHP_RATE
       };
     }).sort((a, b) => {
-      if (b.agingCount !== a.agingCount) return b.agingCount - a.agingCount;
       return b.units.length - a.units.length;
     });
 
@@ -827,7 +812,6 @@ export default function Dashboard() {
         if (activeSnapshotFilter === 'DISPLAY') return desc.includes('DISPLAY') || desc.includes('SCREEN') || item.category_code === 'DISPLAY';
         if (activeSnapshotFilter === 'BATTERY') return desc.includes('BATTERY') || item.category_code === 'BATTERY';
         if (activeSnapshotFilter === 'CAMERA') return desc.includes('CAMERA') || item.category_code === 'CAMERA';
-        if (activeSnapshotFilter === 'AGING') return item.agingCount > 0;
         return true;
       });
     } else if (Array.isArray(selectedCategories) && selectedCategories.length > 0 && selectedCategories.length < 5) {
@@ -858,17 +842,6 @@ export default function Dashboard() {
 
   const filteredSnapshotValuationUSD = useMemo(() => {
     return (groupedInventory || []).reduce((sum, item) => sum + (item.totalValUSD || 0), 0);
-  }, [groupedInventory]);
-
-  const { filteredSnapshotAgingCount, filteredSnapshotFreshCount } = useMemo(() => {
-    return (groupedInventory || []).reduce(
-      (acc, item) => {
-        acc.filteredSnapshotAgingCount += item.agingCount || 0;
-        acc.filteredSnapshotFreshCount += item.freshCount || 0;
-        return acc;
-      },
-      { filteredSnapshotAgingCount: 0, filteredSnapshotFreshCount: 0 }
-    );
   }, [groupedInventory]);
 
   const recentShipments = (activeShipments || []).slice(0, 6);
@@ -1272,55 +1245,6 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* 4-Day Aging Alert Banner if units exist */}
-      {agingUnits.length > 0 && (
-        <div
-          style={{
-            background: 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)',
-            border: '1px solid #fde68a',
-            borderRadius: '10px',
-            padding: '14px 18px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '12px',
-            boxShadow: '0 2px 8px rgba(245, 158, 11, 0.08)'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ background: '#f59e0b', color: '#fff', padding: '8px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <AlertTriangle size={20} />
-            </div>
-            <div>
-              <div style={{ fontWeight: 800, fontSize: '13.5px', color: '#92400e', display: 'flex', alignItems: 'center' }}>
-                <span>DC Aging Alert: {agingUnits.length} Part{agingUnits.length > 1 ? 's' : ''} in DC Warehouse for ≥ 4 Days</span>
-              </div>
-              <div style={{ fontSize: '12px', color: '#b45309', marginTop: '3px' }}>
-                <strong>Operational Visibility Notice:</strong> These parts have been on-hand in DC for 4 or more days. All inventory records remain 100% permanent, safe, and intact (no parts are ever deleted by the system). Please pack and dispatch them for site delivery as needed.
-              </div>
-            </div>
-          </div>
-
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={() => setActiveTab('scan-out')}
-            style={{
-              background: '#d97706',
-              borderColor: '#b45309',
-              fontWeight: 700,
-              fontSize: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <PackageCheck size={14} />
-            <span>Pack Outbound Shipments</span>
-          </button>
-        </div>
-      )}
-
       {/* ───────────────────────────────────────────────────────────────── */}
       {/* 2. EXECUTIVE 4-CARD SUMMARY METRICS ROW                           */}
       {/* ───────────────────────────────────────────────────────────────── */}
@@ -1335,7 +1259,7 @@ export default function Dashboard() {
         <div
           className="kpi-card"
           style={{
-            borderLeft: `4px solid ${agingUnits.length > 0 ? '#f59e0b' : '#0284c7'}`,
+            borderLeft: '4px solid #0284c7',
             cursor: 'pointer'
           }}
           onClick={() => setActiveTab('scan-in')}
@@ -1343,7 +1267,7 @@ export default function Dashboard() {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
             <span className="kpi-title">DC In-Stock Inventory</span>
-            <div style={{ padding: '8px', background: agingUnits.length > 0 ? '#fef3c7' : '#e0f2fe', borderRadius: '8px', color: agingUnits.length > 0 ? '#f59e0b' : '#0284c7' }}>
+            <div style={{ padding: '8px', background: '#e0f2fe', borderRadius: '8px', color: '#0284c7' }}>
               <Boxes size={20} />
             </div>
           </div>
@@ -1383,23 +1307,14 @@ export default function Dashboard() {
                   ₱{(totalDcStockValuationUSD * USD_TO_PHP_RATE).toLocaleString(undefined, { maximumFractionDigits: 0 })} PHP
                 </span>
                 {' '}•{' '}
-                {agingUnits.length > 0 ? (
-                  <span
-                    style={{ color: '#b45309', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                    title="Operational awareness alert only: All parts records remain 100% permanent and intact."
-                  >
-                    <Clock size={12} /> {agingUnits.length} Aging (≥4d in DC) • {freshUnits.length} Fresh
-                  </span>
-                ) : (
-                  <span style={{ color: '#047857', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                    <CheckCircle2 size={12} /> All {availableInStockUnits.length} Units Fresh (&lt;4d in DC)
-                  </span>
-                )}
+                <span style={{ color: '#64748b', fontWeight: 500 }}>
+                  {groupedInventory.length} {groupedInventory.length === 1 ? 'SKU' : 'SKUs'} in DC
+                </span>
               </>
             )}
           </div>
           <div style={{ height: '4px', width: '100%', background: '#e2e8f0', borderRadius: '4px', marginTop: '6px', overflow: 'hidden' }}>
-            <div style={{ height: '100%', width: `${Math.min(availableInStockUnits.length * 5, 100)}%`, background: agingUnits.length > 0 ? '#f59e0b' : '#0284c7' }} />
+            <div style={{ height: '100%', width: `${Math.min(availableInStockUnits.length * 5, 100)}%`, background: '#0284c7' }} />
           </div>
         </div>
 
@@ -3560,19 +3475,19 @@ export default function Dashboard() {
               </span>
             </div>
             <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
-              Aggregated stock counts and USD valuations by part SKU currently available in Distribution Center with aging visibility tracking (all inventory records remain 100% permanent and intact)
+              Aggregated stock counts and USD valuations by part SKU currently available in Distribution Center
             </p>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', background: '#f1f5f9', padding: '3px', borderRadius: '6px' }}>
-              {['ALL', 'DISPLAY', 'BATTERY', 'CAMERA', 'AGING'].map(f => (
+              {['ALL', 'DISPLAY', 'BATTERY', 'CAMERA'].map(f => (
                 <button
                   key={f}
                   onClick={() => setActiveSnapshotFilter(f)}
                   style={{
                     border: 'none',
-                    background: activeSnapshotFilter === f ? (f === 'AGING' ? '#f59e0b' : '#0284c7') : 'transparent',
+                    background: activeSnapshotFilter === f ? '#0284c7' : 'transparent',
                     color: activeSnapshotFilter === f ? '#fff' : '#64748b',
                     padding: '4px 10px',
                     borderRadius: '4px',
@@ -3582,7 +3497,7 @@ export default function Dashboard() {
                     whiteSpace: 'nowrap'
                   }}
                 >
-                  {f === 'AGING' ? `Aging (${agingUnits.length})` : f}
+                  {f}
                 </button>
               ))}
             </div>
@@ -3677,7 +3592,6 @@ export default function Dashboard() {
                   <th style={{ width: '125px', textAlign: 'right', padding: '10px 12px', whiteSpace: 'nowrap' }}>STOCK PRICE</th>
                   <th style={{ width: '110px', textAlign: 'center', padding: '10px 12px', whiteSpace: 'nowrap' }}>IN-STOCK</th>
                   <th style={{ width: '140px', textAlign: 'right', padding: '10px 12px', whiteSpace: 'nowrap' }}>TOTAL VALUE</th>
-                  <th style={{ width: '160px', textAlign: 'center', padding: '10px 12px', whiteSpace: 'nowrap' }}>DC AGING STATUS</th>
                   <th style={{ width: '160px', textAlign: 'center', padding: '10px 12px', whiteSpace: 'nowrap' }}>RECENT SERIAL</th>
                 </tr>
               </thead>
@@ -3732,43 +3646,6 @@ export default function Dashboard() {
                           ₱{(item.totalValUSD * USD_TO_PHP_RATE).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                         </div>
                       </td>
-                      <td style={{ textAlign: 'center', padding: '10px 12px', whiteSpace: 'nowrap' }}>
-                        {item.maxDaysInDc >= 4 ? (
-                          <span
-                            className="badge"
-                            style={{
-                              background: '#fffbeb',
-                              color: '#b45309',
-                              border: '1px solid #fde68a',
-                              fontWeight: 700,
-                              fontSize: '11px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '3px',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            <AlertTriangle size={11} /> {item.maxDaysInDc}d in DC (Aging Notice)
-                          </span>
-                        ) : (
-                          <span
-                            className="badge"
-                            style={{
-                              background: '#ecfdf5',
-                              color: '#047857',
-                              border: '1px solid #a7f3d0',
-                              fontWeight: 600,
-                              fontSize: '11px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '3px',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            <CheckCircle2 size={11} /> {item.maxDaysInDc}d in DC (Fresh)
-                          </span>
-                        )}
-                      </td>
                       <td style={{ textAlign: 'center', fontFamily: 'var(--font-sans)', fontSize: '11.5px', color: '#475569', padding: '10px 12px', whiteSpace: 'nowrap' }}>
                         {item.latest_serial || '—'}
                       </td>
@@ -3792,8 +3669,8 @@ export default function Dashboard() {
                   <td style={{ textAlign: 'right', padding: '12px 14px', color: '#059669', fontFamily: 'var(--font-sans)', fontSize: '13px', whiteSpace: 'nowrap' }}>
                     ${filteredSnapshotValuationUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
-                  <td colSpan={2} style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '11px' }}>
-                    {filteredSnapshotAgingCount > 0 ? `${filteredSnapshotAgingCount} Aging • ${filteredSnapshotFreshCount} Fresh` : `All Units Fresh`}
+                  <td style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '11px' }}>
+                    {groupedInventory.length} {groupedInventory.length === 1 ? 'SKU' : 'SKUs'}
                   </td>
                 </tr>
               </tfoot>

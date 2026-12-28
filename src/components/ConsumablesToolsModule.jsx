@@ -3449,7 +3449,11 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                     value={
                       String(shipCarrier || '').toLowerCase().includes('lite express')
                         ? 'Lite Express'
-                        : (String(shipCarrier || '').toLowerCase().includes('utility') ? 'Utility' : 'Lalamove')
+                        : String(shipCarrier || '').toLowerCase().includes('utility')
+                          ? 'Utility'
+                          : String(shipCarrier || '').toLowerCase().includes('warehouse')
+                            ? 'Warehouse'
+                            : 'Lalamove'
                     }
                     onChange={(e) => {
                       const val = e.target.value;
@@ -3459,6 +3463,7 @@ export default function ConsumablesToolsModule({ initialSection = 'assets' }) {
                     <option value="Lalamove">Lalamove (MM)</option>
                     <option value="Lite Express">Lite Express (Prov)</option>
                     <option value="Utility">Utility Pickup</option>
+                    <option value="Warehouse">Warehouse</option>
                   </select>
                   {String(shipCarrier || '').toLowerCase().includes('lite express') && (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginTop: '5px', background: '#f8fafc', padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>

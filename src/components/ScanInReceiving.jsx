@@ -29,7 +29,6 @@ import {
   User,
   Lock,
   Shield,
-  Package,
   History,
   Edit3
 } from 'lucide-react';
@@ -116,7 +115,6 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     shipments,
     currentUser,
     sites = [],
-    getStockOnHandForSite,
   } = useApp();
 
   const onNavigateTab = propNavigateTab || setActiveTab;
@@ -327,25 +325,6 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
     });
   }, [shipments, isPmgUser, userSiteObj, sites, currentUser?.siteId, currentUser?.siteCode]);
 
-  // Verified in-stock parts count for this branch to display on the tab badge
-  const branchStockUnitsCount = useMemo(() => {
-    if (!activeReceivingSite?.id && !activeReceivingSite?.code) return 0;
-    if (typeof getStockOnHandForSite === 'function') {
-      const siteStock = getStockOnHandForSite(activeReceivingSite.id || activeReceivingSite.code);
-      if (siteStock && typeof siteStock.totalInStock === 'number') {
-        return siteStock.totalInStock;
-      }
-    }
-    const siteId = activeReceivingSite.id;
-    const siteCode = activeReceivingSite.code;
-    return (inventoryUnits || []).filter(u => {
-      const uSiteId = u.current_site_id || u.siteId;
-      const uSiteCode = u.site_code || u.siteCode;
-      const matchesSite = (siteId && uSiteId === siteId) || (siteCode && uSiteCode === siteCode);
-      return matchesSite && String(u.status || '').toLowerCase() === 'in_stock';
-    }).length;
-  }, [inventoryUnits, activeReceivingSite, getStockOnHandForSite]);
-  
   const [selectedPoId, setSelectedPoId] = useState(() => {
     return globalSelectedPoId || '';
   });
@@ -2406,101 +2385,9 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
 
   return (
     <div className="scanner-container">
-      {/* Top Dual-Card Navigation: Workstation vs Stock Records / Stock On Hand */}
+      {/* Top Dual-Card Navigation: Shown for Superadmin DC Receive Scan-In; PMG/Supervisor navigate via Sidebar dropdown */}
+      {!isPmgUser && (
       <div className="scanin-top-tabs-bar" role="tablist" aria-label="Receive Scan-In Navigation">
-        {isPmgUser ? (
-          <>
-            {/* PMG Card 1: Branch Stock On Hand */}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeReceiveTab === 'stock'}
-              className={`scanin-tab-card scanin-tab-btn ${activeReceiveTab === 'stock' ? 'active' : ''}`}
-              onClick={() => {
-                setActiveReceiveTab('stock');
-                try {
-                  localStorage.setItem('mdc_pmg_receive_tab', 'stock');
-                } catch (e) {}
-              }}
-            >
-              <div className="scanin-tab-card-icon">
-                <Package size={22} />
-              </div>
-              <div className="scanin-tab-card-content">
-                <div className="scanin-tab-card-header">
-                  <span className="scanin-tab-card-title">Branch Stock On Hand</span>
-                  <span className="scanin-tab-badge">
-                    <span className="scanin-tab-dot live" />
-                    {branchStockUnitsCount} in stock
-                  </span>
-                </div>
-                <div className="scanin-tab-card-subtitle">
-                  Local inventory, verified physical stock & device catalog
-                </div>
-              </div>
-            </button>
-
-            {/* PMG Card 2: Branch Receive Scan-In Station */}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeReceiveTab === 'station'}
-              className={`scanin-tab-card scanin-tab-btn ${activeReceiveTab === 'station' ? 'active' : ''}`}
-              onClick={() => {
-                setActiveReceiveTab('station');
-                try {
-                  localStorage.setItem('mdc_pmg_receive_tab', 'station');
-                } catch (e) {}
-              }}
-            >
-              <div className="scanin-tab-card-icon">
-                <Barcode size={22} />
-              </div>
-              <div className="scanin-tab-card-content">
-                <div className="scanin-tab-card-header">
-                  <span className="scanin-tab-card-title">Branch Receive Scan-In Station</span>
-                  <span className="scanin-tab-badge">
-                    <span className="scanin-tab-dot records" />
-                    {availableInStockUnits.length} in stock
-                  </span>
-                </div>
-                <div className="scanin-tab-card-subtitle">
-                  Branch inbound barcode scanning & inventory intake
-                </div>
-              </div>
-            </button>
-
-            {/* PMG Card 3: Permanent Scan-In Audit Trail */}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeReceiveTab === 'audit'}
-              className={`scanin-tab-card scanin-tab-btn ${activeReceiveTab === 'audit' ? 'active' : ''}`}
-              onClick={() => {
-                setActiveReceiveTab('audit');
-                try {
-                  localStorage.setItem('mdc_pmg_receive_tab', 'audit');
-                } catch (e) {}
-              }}
-            >
-              <div className="scanin-tab-card-icon">
-                <ShieldCheck size={22} />
-              </div>
-              <div className="scanin-tab-card-content">
-                <div className="scanin-tab-card-header">
-                  <span className="scanin-tab-card-title">Scan-In Audit Trail</span>
-                  <span className="scanin-tab-badge">
-                    <Lock size={11} />
-                    {auditRecordCount.toLocaleString()} locked
-                  </span>
-                </div>
-                <div className="scanin-tab-card-subtitle">
-                  Permanent read-only receipt proof &amp; compliance log
-                </div>
-              </div>
-            </button>
-          </>
-        ) : (
           <>
             {/* Superadmin Card 1: DC Receive Scan-In Station */}
             <button
@@ -2577,8 +2464,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
               </div>
             </button>
           </>
-        )}
       </div>
+      )}
 
       {activeReceiveTab === 'audit' ? (
         <ScanInAuditTrailPanel
@@ -2595,6 +2482,7 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
           embeddedMode={true}
           onNavigateToStation={() => {
             setActiveReceiveTab('station');
+            if (setPmgSubTab) setPmgSubTab('station');
             try {
               localStorage.setItem('mdc_pmg_receive_tab', 'station');
             } catch (e) {}

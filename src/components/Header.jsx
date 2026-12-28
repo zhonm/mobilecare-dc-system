@@ -48,7 +48,13 @@ export default function Header() {
     forecast: { title: 'Demand Forecasting & POs', section: 'Planning', showCategories: true },
     orders: { title: 'Purchase Orders', section: 'Planning', showCategories: false },
     'scan-in': { 
-      title: 'Receive Scan-In', 
+      title: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor')
+        ? (pmgSubTab === 'stock_on_hand'
+            ? 'Branch Stock On Hand'
+            : pmgSubTab === 'audit'
+              ? 'Scan-In Audit Trail'
+              : 'Receive Scan-In Station')
+        : 'Receive Scan-In',
       section: (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor') ? 'Branch Operations' : 'Warehouse Operations', 
       showCategories: false 
     },

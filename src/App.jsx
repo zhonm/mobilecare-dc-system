@@ -181,7 +181,13 @@ function MainApp() {
           <ScanInReceiving
             initialTab={
               (currentUser?.role === 'parts_management' || currentUser?.role === 'site_supervisor')
-                ? (pmgSubTab === 'station' ? 'station' : (pmgSubTab === 'stock_on_hand' ? 'stock' : null))
+                ? (pmgSubTab === 'station'
+                    ? 'station'
+                    : pmgSubTab === 'audit'
+                      ? 'audit'
+                      : pmgSubTab === 'stock_on_hand'
+                        ? 'stock'
+                        : null)
                 : 'station'
             }
           />

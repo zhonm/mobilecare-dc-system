@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { resolveSite } from '../utils/appContextHelpers';
 import { isShipmentActive } from '../utils/shipmentHelpers';
@@ -14,8 +14,11 @@ import {
   X,
   MessageSquare,
   ChevronRight,
+  ChevronDown,
   Building2,
   PackageCheck,
+  Package,
+  ScanBarcode,
   RefreshCw,
   Users,
   ArrowLeftRight,
@@ -126,6 +129,29 @@ export default function PmgSidebar() {
     }).length;
   }, [siteToSiteTransfers, userSite]);
 
+  const isStockReceiveActive =
+    activeTab === 'scan-in' || (activeTab === 'request-parts' && pmgSubTab === 'stock_on_hand');
+
+  const [isStockReceiveOpen, setIsStockReceiveOpen] = useState(isStockReceiveActive);
+
+  useEffect(() => {
+    if (isStockReceiveActive) {
+      setIsStockReceiveOpen(true);
+    }
+  }, [isStockReceiveActive]);
+
+  const activeStockReceiveKey = useMemo(() => {
+    if (!isStockReceiveActive) return '';
+    if (pmgSubTab === 'station') return 'station';
+    if (pmgSubTab === 'audit') return 'audit';
+    if (pmgSubTab === 'stock_on_hand') return 'stock';
+    try {
+      return localStorage.getItem('mdc_pmg_receive_tab') || 'stock';
+    } catch {
+      return 'stock';
+    }
+  }, [isStockReceiveActive, pmgSubTab]);
+
   // PMG Navigation Items with rich subtitles and enlarged layout
   const pmgNavItems = [
     {
@@ -165,11 +191,54 @@ export default function PmgSidebar() {
       icon: PackageCheck,
       badge: branchStock.totalInStock,
       badgeColor: '#0284c7',
+      isDropdown: true,
+      isOpen: isStockReceiveOpen,
       onClick: () => {
-        setActiveTab('scan-in');
-        if (setPmgSubTab) setPmgSubTab('stock_on_hand');
+        setIsStockReceiveOpen(prev => !prev);
       },
-      isActive: activeTab === 'scan-in' || (activeTab === 'request-parts' && pmgSubTab === 'stock_on_hand')
+      isActive: isStockReceiveActive,
+      children: [
+        {
+          id: 'branch-stock-on-hand',
+          label: 'Branch Stock On Hand',
+          icon: Package,
+          badge: branchStock.totalInStock,
+          isActive: isStockReceiveActive && activeStockReceiveKey === 'stock',
+          onClick: () => {
+            setActiveTab('scan-in');
+            if (setPmgSubTab) setPmgSubTab('stock_on_hand');
+            try {
+              localStorage.setItem('mdc_pmg_receive_tab', 'stock');
+            } catch {}
+          }
+        },
+        {
+          id: 'branch-receive-station',
+          label: 'Receive Scan-In Station',
+          icon: ScanBarcode,
+          isActive: isStockReceiveActive && activeStockReceiveKey === 'station',
+          onClick: () => {
+            setActiveTab('scan-in');
+            if (setPmgSubTab) setPmgSubTab('station');
+            try {
+              localStorage.setItem('mdc_pmg_receive_tab', 'station');
+            } catch {}
+          }
+        },
+        {
+          id: 'branch-scanin-audit',
+          label: 'Scan-In Audit Trail',
+          icon: ShieldCheck,
+          isActive: isStockReceiveActive && activeStockReceiveKey === 'audit',
+          onClick: () => {
+            setActiveTab('scan-in');
+            if (setPmgSubTab) setPmgSubTab('audit');
+            try {
+              localStorage.setItem('mdc_pmg_receive_tab', 'audit');
+            } catch {}
+          }
+        }
+      ]
     },
     {
       id: 'used-parts',
@@ -328,44 +397,80 @@ export default function PmgSidebar() {
                   const Icon = item.icon;
                   const isActive = item.isActive;
                   return (
-                    <div
-                      key={item.id}
-                      className={`pmg-nav-card ${isActive ? 'active' : ''}`}
-                      onClick={() => {
-                        if (typeof item.onClick === 'function') item.onClick();
-                        setIsMobileNavOpen(false);
-                      }}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
+                    <div key={item.id}>
+                      <div
+                        className={`pmg-nav-card ${isActive ? 'active' : ''}`}
+                        onClick={() => {
                           if (typeof item.onClick === 'function') item.onClick();
-                          setIsMobileNavOpen(false);
-                        }
-                      }}
-                      title={`${item.label} — ${item.description}`}
-                    >
-                      <div className="pmg-nav-card-left">
-                        <div className="pmg-nav-icon-tile">
-                          <Icon size={19} />
+                          if (!item.isDropdown) setIsMobileNavOpen(false);
+                        }}
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={item.isDropdown ? Boolean(item.isOpen) : undefined}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (typeof item.onClick === 'function') item.onClick();
+                            if (!item.isDropdown) setIsMobileNavOpen(false);
+                          }
+                        }}
+                        title={`${item.label} — ${item.description}`}
+                      >
+                        <div className="pmg-nav-card-left">
+                          <div className="pmg-nav-icon-tile">
+                            <Icon size={19} />
+                          </div>
+                          <div className="pmg-nav-text-col">
+                            <span className="pmg-nav-card-title">{item.label}</span>
+                            <span className="pmg-nav-card-desc">{item.description}</span>
+                          </div>
                         </div>
-                        <div className="pmg-nav-text-col">
-                          <span className="pmg-nav-card-title">{item.label}</span>
-                          <span className="pmg-nav-card-desc">{item.description}</span>
+                        <div className="pmg-nav-card-right">
+                          {typeof item.badge === 'number' && item.badge > 0 && (
+                            <span
+                              className="pmg-nav-pill-badge"
+                              style={item.badgeColor ? { background: `${item.badgeColor}25`, borderColor: `${item.badgeColor}66`, color: item.badgeColor } : undefined}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                          {item.isDropdown && (
+                            item.isOpen ? (
+                              <ChevronDown size={15} className="pmg-nav-chevron" />
+                            ) : (
+                              <ChevronRight size={15} className="pmg-nav-chevron" />
+                            )
+                          )}
                         </div>
                       </div>
-                      <div className="pmg-nav-card-right">
-                        {typeof item.badge === 'number' && item.badge > 0 && (
-                          <span
-                            className="pmg-nav-pill-badge"
-                            style={item.badgeColor ? { background: `${item.badgeColor}25`, borderColor: `${item.badgeColor}66`, color: item.badgeColor } : undefined}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
-                        <ChevronRight size={14} className="pmg-nav-chevron" />
-                      </div>
+
+                      {item.isDropdown && item.isOpen && Array.isArray(item.children) && (
+                        <div className="pmg-nav-submenu" role="menu">
+                          {item.children.map(child => {
+                            const ChildIcon = child.icon;
+                            return (
+                              <button
+                                key={child.id}
+                                type="button"
+                                role="menuitem"
+                                className={`pmg-nav-subitem ${child.isActive ? 'active' : ''}`}
+                                onClick={() => {
+                                  if (typeof child.onClick === 'function') child.onClick();
+                                  setIsMobileNavOpen(false);
+                                }}
+                              >
+                                <span className="pmg-nav-subitem-left">
+                                  <ChildIcon size={14} />
+                                  <span>{child.label}</span>
+                                </span>
+                                {typeof child.badge === 'number' && child.badge > 0 && (
+                                  <span className="pmg-nav-subitem-badge">{child.badge}</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
