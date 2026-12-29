@@ -6601,7 +6601,8 @@ export default function ScanInReceiving({ initialTab = 'station', onNavigateTab:
             const res = await updateExistingCtsShipment(validRows, targetShipment.units, {
               targetSiteId: activeReceivingSite?.id || 'site-dc',
               targetSiteCode: activeReceivingSite?.code || 'DC-MDC',
-              targetSiteName: activeReceivingSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center'
+              targetSiteName: activeReceivingSite?.name || 'MOBILE CARE SERVICES PHILS. INC. - Distribution Center',
+              manifestRef: targetShipment.manifestRef || null
             });
             const removedUpper = new Set((res?.removedSerials || []).map(s => String(s || '').trim().toUpperCase()));
             const updatedBySerial = new Map(

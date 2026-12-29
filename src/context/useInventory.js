@@ -2146,6 +2146,18 @@ export function useInventory({
     const originalImportedAt =
       targetUnits.map(u => u?.cts_imported_at || u?.created_at).filter(Boolean).sort()[0] || nowIso;
 
+    // Resolve ONE canonical cts_manifest_ref for the entire updated shipment so existing and newly added
+    // units always stay unified under the same Packing List card and PDF reference number.
+    const normalizeOriginKey = (val) => String(val || '').trim().split(/\s*[—–|]\s*/)[0].replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const targetOriginRaw = targetUnits.find(u => u?.cts_origin_site)?.cts_origin_site || rows.find(r => r?.cts_origin_site)?.cts_origin_site || '';
+    const targetOriginKey = normalizeOriginKey(targetOriginRaw);
+    const existingTargetRef = targetUnits
+      .map(u => String(u?.cts_manifest_ref || u?.cts_batch_ref || '').trim())
+      .find(Boolean) || '';
+    const shipmentManifestRef =
+      String(options.manifestRef || existingTargetRef || '').trim() ||
+      buildCtsManifestRef(targetOriginRaw, originalImportedAt || nowIso);
+
     const targetMap = new Map();
     targetUnits.forEach(u => {
       const s = String(u?.serial_number || '').trim().toUpperCase();
@@ -2157,13 +2169,25 @@ export function useInventory({
       }
     });
 
+    // Track same-origin On Hold CTS units from any split batch so re-uploading a combined XLSX
+    // consolidates them into this shipment's unified manifestRef instead of skipping them.
+    const sameOriginOnHoldMap = new Map();
     // Serials belonging to OTHER active shipments/inventory that must NEVER be overwritten
     const otherActiveSerials = new Set();
     (inventoryUnits || []).forEach(u => {
       if (!u || u.is_deleted || u.status === 'deleted') return;
       if (u.status !== 'in_stock' && u.status !== 'on_hold' && u.status) return;
       const s = String(u.serial_number || '').trim().toUpperCase();
-      if (s && s !== 'N/A' && !targetMap.has(s)) otherActiveSerials.add(s);
+      if (!s || s === 'N/A' || targetMap.has(s)) return;
+      const isSameOriginOnHoldCts =
+        u.status === 'on_hold' &&
+        Boolean(u.is_cts || u.source === 'cts_stock' || String(u.intake_assignment || '').toUpperCase().includes('CTS')) &&
+        Boolean(targetOriginKey && normalizeOriginKey(u.cts_origin_site) === targetOriginKey);
+      if (isSameOriginOnHoldCts) {
+        sameOriginOnHoldMap.set(s, u);
+      } else {
+        otherActiveSerials.add(s);
+      }
     });
 
     const newPartsToAdd = [];
@@ -2203,7 +2227,7 @@ export function useInventory({
       const lookupKey = isUnserializedNa
         ? `NA::${String(row.cts_repair_id || '').trim().toUpperCase()}::${rawPN.toUpperCase()}`
         : cleanSerial;
-      const existing = targetMap.get(lookupKey) || null;
+      const existing = targetMap.get(lookupKey) || (!isUnserializedNa ? sameOriginOnHoldMap.get(cleanSerial) : null) || null;
       const cleanCtsModel = String(row.cts_model || '').trim() || part.iphone_model || part.model || null;
       const cleanCtsRepairId = String(row.cts_repair_id || '').trim() || null;
       const cleanCtsCoNumber = String(row.cts_co_number || '').trim() || null;
@@ -2263,7 +2287,8 @@ export function useInventory({
         cts_ar_number: cleanCtsArNumber,
         cts_stock_type: cleanCtsStockType,
         cts_origin_site: cleanCtsOriginSite,
-        cts_manifest_ref: String(row.cts_manifest_ref || row.cts_batch_ref || existing?.cts_manifest_ref || existing?.cts_batch_ref || options.manifestRef || '').trim() || buildCtsManifestRef(cleanCtsOriginSite, existing?.cts_imported_at || originalImportedAt || nowIso),
+        cts_manifest_ref: shipmentManifestRef,
+        ...(existing?.cts_batch_ref ? { cts_batch_ref: shipmentManifestRef } : {}),
         cts_received_date: cleanCtsReceivedDate,
         cts_imported_at: nowIso,
         cts_remarks: cleanCtsRemarks,
@@ -2438,6 +2463,7 @@ export function useInventory({
       removedCount: removedSerials.length,
       removedSerials,
       resultingUnits: upsertedUnits,
+      manifestRef: shipmentManifestRef,
       updatedImportedAt: nowIso,
       originalImportedAt
     };

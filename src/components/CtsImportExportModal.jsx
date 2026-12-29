@@ -151,25 +151,28 @@ export default function CtsImportExportModal({
     }
   };
 
-  const handleGenerateSitePdf = (group, overrideCreatedAt = null) => {
+  const handleGenerateSitePdf = (group, overrideCreatedAt = null, overrideManifestRef = null) => {
     if (!group || !group.items || group.items.length === 0) return;
     const effectiveCreatedAt =
       overrideCreatedAt || (importMode === 'update' ? new Date().toISOString() : selectedTargetShipment?.importedAt || null);
+    const effectiveManifestRef =
+      overrideManifestRef || (importMode === 'update' ? selectedTargetShipment?.manifestRef || null : null);
     const { fileName } = generateCtsSiteToDcPackingListPDF(group.items, {
       originSiteName: group.siteName || group.originSiteLabel,
       originSiteCode: group.siteCode,
       originSiteAddress: group.siteAddress,
       courier: 'Warehouse Team',
       createdAt: effectiveCreatedAt,
+      ...(effectiveManifestRef ? { manifestRef: effectiveManifestRef } : {}),
       parts
     });
     showToast?.(`Generated Site-to-DC CTS Packing List PDF: ${fileName}`, 'success');
   };
 
-  const handleGenerateAllSitePdfs = (overrideCreatedAt = null) => {
+  const handleGenerateAllSitePdfs = (overrideCreatedAt = null, overrideManifestRef = null) => {
     if (!parsedResult?.siteGroups?.length) return;
     parsedResult.siteGroups.forEach(group => {
-      handleGenerateSitePdf(group, overrideCreatedAt);
+      handleGenerateSitePdf(group, overrideCreatedAt, overrideManifestRef);
     });
   };
 
@@ -179,7 +182,8 @@ export default function CtsImportExportModal({
     try {
       if (importMode === 'update' && selectedTargetShipment && onUpdateCtsShipment) {
         const outcome = await onUpdateCtsShipment(parsedResult.validRows, selectedTargetShipment);
-        handleGenerateAllSitePdfs(outcome?.updatedImportedAt || new Date().toISOString());
+        const unifiedManifestRef = outcome?.manifestRef || selectedTargetShipment.manifestRef || null;
+        handleGenerateAllSitePdfs(outcome?.updatedImportedAt || new Date().toISOString(), unifiedManifestRef);
         showToast?.(
           `Updated ${selectedTargetShipment.origin} (${selectedTargetShipment.dateLabel}): ` +
             `${outcome?.updatedCount || 0} updated` +
