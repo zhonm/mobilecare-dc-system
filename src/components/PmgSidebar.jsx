@@ -135,10 +135,8 @@ export default function PmgSidebar() {
   const [isStockReceiveOpen, setIsStockReceiveOpen] = useState(isStockReceiveActive);
 
   useEffect(() => {
-    if (isStockReceiveActive) {
-      setIsStockReceiveOpen(true);
-    }
-  }, [isStockReceiveActive]);
+    setIsStockReceiveOpen(isStockReceiveActive);
+  }, [isStockReceiveActive, activeTab, pmgSubTab]);
 
   const activeStockReceiveKey = useMemo(() => {
     if (!isStockReceiveActive) return '';
@@ -402,7 +400,10 @@ export default function PmgSidebar() {
                         className={`pmg-nav-card ${isActive ? 'active' : ''}`}
                         onClick={() => {
                           if (typeof item.onClick === 'function') item.onClick();
-                          if (!item.isDropdown) setIsMobileNavOpen(false);
+                          if (!item.isDropdown) {
+                            setIsStockReceiveOpen(false);
+                            setIsMobileNavOpen(false);
+                          }
                         }}
                         role="button"
                         tabIndex={0}
@@ -411,7 +412,10 @@ export default function PmgSidebar() {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
                             if (typeof item.onClick === 'function') item.onClick();
-                            if (!item.isDropdown) setIsMobileNavOpen(false);
+                            if (!item.isDropdown) {
+                              setIsStockReceiveOpen(false);
+                              setIsMobileNavOpen(false);
+                            }
                           }
                         }}
                         title={`${item.label} — ${item.description}`}

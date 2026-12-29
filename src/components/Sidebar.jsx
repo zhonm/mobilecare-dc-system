@@ -88,19 +88,7 @@ export default function Sidebar() {
   }, [isPartsActive, isCtActive]);
 
   const handleDropdownParentClick = (item) => {
-    const groupActive = item.id === 'consumables-group' ? isCtActive : isPartsActive;
-    if (!groupActive) {
-      setOpenDropdowns(prev => ({ ...prev, [item.id]: true }));
-      if (item.id === 'consumables-group') {
-        setActiveTab('consumables-tools');
-      } else {
-        setActiveTab('request-parts');
-        if (setPmgSubTab) setPmgSubTab(pmgSubTab || 'requests_table');
-      }
-      setIsMobileNavOpen(false);
-    } else {
-      setOpenDropdowns(prev => ({ ...prev, [item.id]: !prev[item.id] }));
-    }
+    setOpenDropdowns(prev => ({ ...prev, [item.id]: !prev[item.id] }));
   };
 
   const handleChevronToggle = (e, groupId) => {
