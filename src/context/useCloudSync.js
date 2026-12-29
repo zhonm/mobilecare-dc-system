@@ -539,7 +539,36 @@ export function useCloudSync({
               }
             }
           } else if (item.actionType === 'SHIPMENT_DELETE') {
-            await supabase.from('saved_records').delete().eq('id', item.payload.shipmentId);
+            const delId = item.payload?.shipmentId;
+            const delRef = item.payload?.invoiceRef;
+            const delNum = item.payload?.shipmentNumber;
+            if (delId) {
+              await supabase.from('saved_records').delete().eq('id', delId);
+            }
+            if (delRef) {
+              await supabase.from('saved_records').delete().eq('record_type', 'shipment').eq('period_label', delRef);
+            }
+            if (delNum && delNum !== delRef) {
+              await supabase.from('saved_records').delete().eq('record_type', 'shipment').eq('period_label', delNum);
+            }
+            const dbIdsToDel = new Set();
+            if (isUUID(delId)) dbIdsToDel.add(delId);
+            if (delRef) {
+              const { data: refRows } = await supabase.from('shipments').select('id').eq('invoice_ref', delRef);
+              (refRows || []).forEach(r => { if (r?.id) dbIdsToDel.add(r.id); });
+            }
+            if (delNum) {
+              const { data: numRows } = await supabase.from('shipments').select('id').eq('shipment_number', delNum);
+              (numRows || []).forEach(r => { if (r?.id) dbIdsToDel.add(r.id); });
+            }
+            for (const dbId of dbIdsToDel) {
+              if (isUUID(dbId)) {
+                await supabase.from('shipment_items').delete().eq('shipment_id', dbId);
+                await supabase.from('shipments').delete().eq('id', dbId);
+              }
+            }
+            if (delRef) await supabase.from('shipments').delete().eq('invoice_ref', delRef);
+            if (delNum) await supabase.from('shipments').delete().eq('shipment_number', delNum);
           } else if (item.actionType === 'PARTS_REQUEST_CREATE') {
             await supabase.from('parts_requests').upsert(item.payload, { onConflict: 'id' });
           } else if (item.actionType === 'PARTS_REQUEST_UPDATE') {
@@ -1024,7 +1053,7 @@ export function useCloudSync({
                 rows: Array.from(shipCache.rowsById.values())
               }, { skipLocalStorage: true }).catch(() => {});
             };
-            if (shipCache.maxUpdatedAt && shipCache.rowsById.size > 0) {
+            if (!isForce && shipCache.maxUpdatedAt && shipCache.rowsById.size > 0) {
               const deltaRes = await supabase
                 .from('saved_records')
                 .select('*')
@@ -1035,7 +1064,13 @@ export function useCloudSync({
               if (!deltaRes.error && Array.isArray(deltaRes.data)) {
                 if (deltaRes.data.length > 0) {
                   for (const row of deltaRes.data) {
-                    if (row?.id) shipCache.rowsById.set(row.id, row);
+                    if (row?.id) {
+                      if (row.notes === '__DELETED__' || row.snapshot_data?.isDeleted === true) {
+                        shipCache.rowsById.delete(row.id);
+                      } else {
+                        shipCache.rowsById.set(row.id, row);
+                      }
+                    }
                     if (row?.updated_at && row.updated_at > shipCache.maxUpdatedAt) {
                       shipCache.maxUpdatedAt = row.updated_at;
                     }
@@ -1151,7 +1186,7 @@ export function useCloudSync({
               'master_auto_logout_settings_registry',
               'master_users_registry',
               'master_shipments_registry',
-              'master_deleted_shipments_registry',
+              'deleted_shipment_ids_registry',
               'master_branch_inventory_registry',
               'master_used_parts_registry',
               'master_kgb_upload_history_registry',
@@ -1285,7 +1320,7 @@ export function useCloudSync({
             'master_upload_audit_logs_registry',
             'master_users_registry',
             'master_deletion_audit_logs_registry',
-            'master_deleted_shipments_registry',
+            'deleted_shipment_ids_registry',
             'master_deleted_intakes_registry',
             'master_shipments_registry',
             'live_master_dc_inventory',
@@ -2846,23 +2881,44 @@ export function useCloudSync({
         const cloudDeletedShipments = Array.isArray(cloudDeletedShipmentsDoc?.snapshot_data?.deletedIds)
           ? cloudDeletedShipmentsDoc.snapshot_data.deletedIds
           : [];
+        const cloudShipmentsRegistryDocPre = dbSavedRecords.find(r => r.id === 'master_shipments_registry');
+        const registryDeletedShipments = Array.isArray(cloudShipmentsRegistryDocPre?.snapshot_data?.deletedIds)
+          ? cloudShipmentsRegistryDocPre.snapshot_data.deletedIds
+          : [];
 
         let deletedShipmentIds = [];
         try {
           const localDeletedShipments = JSON.parse(localStorage.getItem('mdc_deleted_shipment_ids') || '[]');
           deletedShipmentIds = Array.from(new Set([
             ...localDeletedShipments,
-            ...cloudDeletedShipments
-          ]));
+            ...cloudDeletedShipments,
+            ...registryDeletedShipments
+          ].filter(Boolean)));
           localStorage.setItem('mdc_deleted_shipment_ids', JSON.stringify(deletedShipmentIds));
         } catch (e) {
-          deletedShipmentIds = cloudDeletedShipments;
+          deletedShipmentIds = Array.from(new Set([...cloudDeletedShipments, ...registryDeletedShipments].filter(Boolean)));
         }
+
+        const deletedShipmentTokenSet = new Set();
+        deletedShipmentIds.forEach(d => {
+          if (!d) return;
+          const raw = String(d).trim().toUpperCase();
+          if (raw) {
+            deletedShipmentTokenSet.add(raw);
+            const norm = raw.replace(/[^A-Z0-9]/g, '');
+            if (norm) deletedShipmentTokenSet.add(norm);
+          }
+        });
 
         const isDeletedOrCorruptedShipment = (s) => {
           if (!s) return true;
+          if (s.notes === '__DELETED__' || s.isDeleted === true || s.snapshot_data?.isDeleted === true) return true;
           const sId = String(s.id || '').trim().toUpperCase();
-          const cleanRef = String(s.invoice_ref || s.invoiceRef || '').replace(/[^A-Z0-9]/g, '');
+          const sRef = String(s.invoice_ref || s.invoiceRef || '').trim().toUpperCase();
+          const cleanRef = sRef.replace(/[^A-Z0-9]/g, '');
+          const sNum = String(s.shipment_number || '').trim().toUpperCase();
+          const sPeriodLabel = String(s.period_label || '').trim().toUpperCase();
+          const cleanPeriodLabel = sPeriodLabel.replace(/[^A-Z0-9]/g, '');
           const transferSlip = String(s.transfer_slip_number || s.transfer_slip || '').trim();
 
           // Explicitly block accidental test phantom shipments
@@ -2870,11 +2926,31 @@ export function useCloudSync({
           // Permanent tombstone for the duplicate Cebu manifest removed from the database.
           if (cleanRef === 'DCOWNED091226G' || transferSlip === '20227498') return true;
 
-          return deletedShipmentIds.some(d => {
-            if (!d) return false;
-            return String(d).trim().toUpperCase() === sId;
-          });
+          if (sId && deletedShipmentTokenSet.has(sId)) return true;
+          if (sRef && deletedShipmentTokenSet.has(sRef)) return true;
+          if (cleanRef && deletedShipmentTokenSet.has(cleanRef)) return true;
+          if (sNum && deletedShipmentTokenSet.has(sNum)) return true;
+          if (sPeriodLabel && deletedShipmentTokenSet.has(sPeriodLabel)) return true;
+          if (cleanPeriodLabel && deletedShipmentTokenSet.has(cleanPeriodLabel)) return true;
+          return false;
         };
+
+        // Prune any deleted shipments from the in-memory & IndexedDB incremental saved_records cache
+        if (shipmentRecordsCacheRef.current?.rowsById?.size > 0) {
+          let prunedCache = false;
+          for (const [rowId, row] of shipmentRecordsCacheRef.current.rowsById.entries()) {
+            if (isDeletedOrCorruptedShipment(row) || (row?.snapshot_data && isDeletedOrCorruptedShipment(row.snapshot_data))) {
+              shipmentRecordsCacheRef.current.rowsById.delete(rowId);
+              prunedCache = true;
+            }
+          }
+          if (prunedCache && shipmentRecordsCacheRef.current.maxUpdatedAt) {
+            dbStorage.setItem('mdc_saved_records_shipments_cache', {
+              maxUpdatedAt: shipmentRecordsCacheRef.current.maxUpdatedAt,
+              rows: Array.from(shipmentRecordsCacheRef.current.rowsById.values())
+            }, { skipLocalStorage: true }).catch(() => {});
+          }
+        }
 
         // Build authoritative serial dictionary across all available intakes, units, parts, masterlist, and shipments
         const parsedDbIntakes = Array.isArray(dbIntakes)
@@ -5697,6 +5773,21 @@ export function useCloudSync({
                 autoRefreshData({ force: true, silent: true, isManual: false, tables: ['inventory_units', 'saved_records'], reason: `Local Broadcast [${ev.data.type}]` });
               } else if (['INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'UNIT_DELETED', 'STOCK_UNITS_CLEARED'].includes(ev.data.type)) {
                 triggerDebouncedRealtimeSync(`Local Broadcast [${ev.data.type}]`, 'inventory_units');
+              } else if (ev.data.type === 'SHIPMENT_DELETED') {
+                const delTokens = Array.isArray(ev.data.payload?.deletedTokens)
+                  ? ev.data.payload.deletedTokens
+                  : [ev.data.payload?.shipmentId, ev.data.payload?.invoiceRef, ev.data.payload?.shipmentNumber].filter(Boolean);
+                if (delTokens.length > 0) {
+                  try {
+                    const prevDel = JSON.parse(localStorage.getItem('mdc_deleted_shipment_ids') || '[]');
+                    localStorage.setItem('mdc_deleted_shipment_ids', JSON.stringify(Array.from(new Set([...prevDel, ...delTokens]))));
+                  } catch (e) {}
+                }
+                if (shipmentRecordsCacheRef.current) {
+                  shipmentRecordsCacheRef.current.rowsById.clear();
+                  shipmentRecordsCacheRef.current.maxUpdatedAt = null;
+                }
+                autoRefreshData({ force: true, silent: true, isManual: false, reason: `Local Broadcast [${ev.data.type}]`, tables: ['shipments', 'saved_records'] });
               } else {
                 if (ev.data.payload?.period && setActivePeriod) {
                   setActivePeriod(ev.data.payload.period);
@@ -5902,6 +5993,21 @@ export function useCloudSync({
                 autoRefreshData({ force: true, silent: true, isManual: false, reason: `WebSocket Broadcast [${bType}]`, tables: ['inventory_units', 'saved_records'] });
               } else if (['INTAKE_SAVED', 'INTAKE_DELETED', 'PURCHASE_ORDERS_UPDATED', 'STOCK_UNITS_CLEARED'].includes(bType)) {
                 triggerDebouncedRealtimeSync(`WebSocket Broadcast [${bType}]`, 'inventory_units');
+              } else if (bType === 'SHIPMENT_DELETED') {
+                const delTokens = Array.isArray(bPayload?.deletedTokens)
+                  ? bPayload.deletedTokens
+                  : [bPayload?.shipmentId, bPayload?.invoiceRef, bPayload?.shipmentNumber].filter(Boolean);
+                if (delTokens.length > 0) {
+                  try {
+                    const prevDel = JSON.parse(localStorage.getItem('mdc_deleted_shipment_ids') || '[]');
+                    localStorage.setItem('mdc_deleted_shipment_ids', JSON.stringify(Array.from(new Set([...prevDel, ...delTokens]))));
+                  } catch (e) {}
+                }
+                if (shipmentRecordsCacheRef.current) {
+                  shipmentRecordsCacheRef.current.rowsById.clear();
+                  shipmentRecordsCacheRef.current.maxUpdatedAt = null;
+                }
+                autoRefreshData({ force: true, silent: true, isManual: false, reason: 'WebSocket Broadcast [SHIPMENT_DELETED]', tables: ['shipments', 'saved_records'] });
               } else {
                 autoRefreshData({ force: false, silent: true, isManual: false, reason: `WebSocket Broadcast [${bType}]`, tables: ['shipments', 'saved_records'] });
               }

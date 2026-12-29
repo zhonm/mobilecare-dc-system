@@ -232,20 +232,27 @@ export default function Shipments() {
   const [shipmentToDelete, setShipmentToDelete] = useState(null);
   const [deletionReason, setDeletionReason] = useState('Manifest Canceled / Not Dispatched');
   const [customDeletionReason, setCustomDeletionReason] = useState('');
+  const [isDeletingShipment, setIsDeletingShipment] = useState(false);
 
   const handleConfirmDeleteShipment = async () => {
-    if (!shipmentToDelete) return;
+    if (!shipmentToDelete || isDeletingShipment) return;
     const finalReason = deletionReason === 'OTHER'
       ? (customDeletionReason.trim() || 'Shipment manifest deleted by user')
       : (deletionReason || 'Manifest Canceled / Not Dispatched');
+    setIsDeletingShipment(true);
     try {
-      await deleteShipment(shipmentToDelete.id, finalReason);
+      const result = await deleteShipment(shipmentToDelete.id, finalReason);
+      if (result && result.success === false) {
+        return;
+      }
       setShipmentToDelete(null);
       setDeletionReason('Manifest Canceled / Not Dispatched');
       setCustomDeletionReason('');
     } catch (err) {
       console.error('Failed to delete shipment:', err);
       showToast('Failed to delete shipment: ' + (err.message || err), 'error');
+    } finally {
+      setIsDeletingShipment(false);
     }
   };
 
@@ -4397,10 +4404,10 @@ export default function Shipments() {
               </div>
             </div>
             <div className="modal-footer" style={{ padding: '12px 20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button className="btn btn-secondary btn-sm" onClick={() => setShipmentToDelete(null)}>Cancel</button>
-              <button className="btn btn-danger btn-sm" onClick={handleConfirmDeleteShipment} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <button className="btn btn-secondary btn-sm" disabled={isDeletingShipment} onClick={() => setShipmentToDelete(null)}>Cancel</button>
+              <button className="btn btn-danger btn-sm" disabled={isDeletingShipment} onClick={handleConfirmDeleteShipment} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', opacity: isDeletingShipment ? 0.7 : 1 }}>
                 <Trash2 size={13} />
-                <span>Yes, Delete Shipment</span>
+                <span>{isDeletingShipment ? 'Deleting...' : 'Yes, Delete Shipment'}</span>
               </button>
             </div>
           </div>

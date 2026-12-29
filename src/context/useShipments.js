@@ -47,6 +47,7 @@ export function useShipments({
               if (!s) return false;
               const sId = String(s.id || '').trim().toUpperCase();
               const sRef = String(s.invoice_ref || s.invoiceRef || '').trim().toUpperCase();
+              const sNum = String(s.shipment_number || '').trim().toUpperCase();
               const sNorm = sRef.replace(/[^A-Z0-9]/g, '');
               const transferSlip = String(s.transfer_slip_number || s.transfer_slip || '').trim();
 
@@ -55,7 +56,12 @@ export function useShipments({
               if (sRef.includes('082726A') || sRef.includes('082726B')) return false;
               if (sNorm === 'DCOWNED091226G' || transferSlip === '20227498') return false;
 
-              if (deletedTokensSet.has(sId)) {
+              if (
+                (sId && deletedTokensSet.has(sId)) ||
+                (sRef && deletedTokensSet.has(sRef)) ||
+                (sNorm && deletedTokensSet.has(sNorm)) ||
+                (sNum && deletedTokensSet.has(sNum))
+              ) {
                 return false;
               }
               return true;
@@ -294,7 +300,14 @@ export function useShipments({
   };
 
   const deleteShipment = async (shipmentId, reason = 'Deleted by warehouse dispatcher / admin (parts purged)') => {
-    const target = shipments.find(s => s.id === shipmentId);
+    const cleanLookup = String(shipmentId || '').trim();
+    const target = shipments.find(s =>
+      s && (
+        s.id === cleanLookup ||
+        (s.invoice_ref && String(s.invoice_ref).trim() === cleanLookup) ||
+        (s.shipment_number && String(s.shipment_number).trim() === cleanLookup)
+      )
+    );
     if (!target) return { success: false, error: 'Shipment not found' };
 
     // Immutability Rule: Shipped / in-transit / received confirmed shipments cannot be deleted from system UI
@@ -330,35 +343,77 @@ export function useShipments({
       } catch (e) {}
     }
 
-    const targetId = target?.id || shipmentId;
+    const targetId = String(target?.id || shipmentId || '').trim();
     const targetRef = target?.invoice_ref ? String(target.invoice_ref).trim() : '';
     const targetNum = target?.shipment_number ? String(target.shipment_number).trim() : '';
     const cleanRef = targetRef.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-    const nextList = shipments.filter(s => {
+    const matchesDeletedTarget = (s) => {
       if (!s) return false;
       const sId = String(s.id || '').trim();
-      const sRef = String(s.invoice_ref || s.invoiceRef || '').trim();
+      const sRef = String(s.invoice_ref || s.invoiceRef || s.period_label || '').trim();
       const sNum = String(s.shipment_number || '').trim();
       const sNorm = sRef.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-      if (sId === targetId || sId === shipmentId) return false;
-      if (targetRef && sRef.toUpperCase() === targetRef.toUpperCase()) return false;
-      if (targetNum && sNum.toUpperCase() === targetNum.toUpperCase()) return false;
-      if (cleanRef && sNorm === cleanRef) return false;
-      return true;
-    });
+      if (sId && (sId === targetId || sId === cleanLookup)) return true;
+      if (targetRef && sRef && sRef.toUpperCase() === targetRef.toUpperCase()) return true;
+      if (targetNum && sNum && sNum.toUpperCase() === targetNum.toUpperCase()) return true;
+      if (cleanRef && sNorm && sNorm === cleanRef) return true;
+      return false;
+    };
+
+    const nextList = shipments.filter(s => s && !matchesDeletedTarget(s));
 
     setShipments(nextList);
     dbStorage.setItem('mdc_shipments', nextList);
 
-    let updatedDeletedList = [];
+    const baseTokensToAdd = Array.from(new Set([
+      targetId,
+      cleanLookup,
+      targetRef,
+      cleanRef,
+      targetNum
+    ].filter(Boolean)));
+
+    let updatedDeletedList = [...baseTokensToAdd];
     try {
       localStorage.setItem('mdc_shipments', JSON.stringify(nextList));
       const deletedList = JSON.parse(localStorage.getItem('mdc_deleted_shipment_ids') || '[]');
-      const tokensToAdd = [targetId, shipmentId, targetNum].filter(Boolean);
-      updatedDeletedList = Array.from(new Set([...deletedList, ...tokensToAdd]));
+      updatedDeletedList = Array.from(new Set([...deletedList, ...baseTokensToAdd]));
       localStorage.setItem('mdc_deleted_shipment_ids', JSON.stringify(updatedDeletedList));
+    } catch (e) {}
+
+    // Purge any pending offline SHIPMENT_UPSERT for this shipment so it cannot resurrect on reconnect
+    try {
+      const offlineQueue = JSON.parse(localStorage.getItem('mdc_offline_sync_queue') || '[]');
+      if (Array.isArray(offlineQueue) && offlineQueue.length > 0) {
+        const filteredQueue = offlineQueue.filter(item => {
+          if (item?.actionType !== 'SHIPMENT_UPSERT') return true;
+          const snap = item?.payload?.snapshot_data || item?.payload || {};
+          return !matchesDeletedTarget(snap) && !matchesDeletedTarget(item?.payload || {});
+        });
+        if (filteredQueue.length !== offlineQueue.length) {
+          localStorage.setItem('mdc_offline_sync_queue', JSON.stringify(filteredQueue));
+          dbStorage.setItem('mdc_offline_sync_queue', filteredQueue).catch?.(() => {});
+        }
+      }
+    } catch (e) {}
+
+    // Evict deleted shipment rows from the local incremental saved_records cache
+    try {
+      const cachedShipRows = await dbStorage.getItem('mdc_saved_records_shipments_cache');
+      if (cachedShipRows && Array.isArray(cachedShipRows.rows)) {
+        const prunedRows = cachedShipRows.rows.filter(row => {
+          if (!row) return false;
+          return !matchesDeletedTarget(row) && !matchesDeletedTarget(row.snapshot_data || {});
+        });
+        if (prunedRows.length !== cachedShipRows.rows.length) {
+          await dbStorage.setItem('mdc_saved_records_shipments_cache', {
+            ...cachedShipRows,
+            rows: prunedRows
+          }, { skipLocalStorage: true });
+        }
+      }
     } catch (e) {}
 
     if (logDeletionAudit) {
@@ -387,67 +442,141 @@ export function useShipments({
     if (supabase) {
       if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: true }));
       try {
-        const { error: delRecErr } = await supabase.from('saved_records').delete().eq('id', shipmentId);
-        if (delRecErr) {
-          await supabase.from('saved_records').update({ notes: '__DELETED__', snapshot_data: { isDeleted: true }, updated_at: new Date().toISOString() }).eq('id', shipmentId);
-        }
-        // Find all actual PostgreSQL shipment IDs associated with targetId, shipmentId, invoice_ref, or shipment_number
-        const matchedDbIds = new Set();
-        if (isUUID(targetId)) matchedDbIds.add(targetId);
-        if (isUUID(shipmentId)) matchedDbIds.add(shipmentId);
+        const nowIso = new Date().toISOString();
 
+        // 1. Find ALL saved_records rows for this shipment (id may be 'ship-...' while public.shipments id is a UUID)
+        const matchedSavedRecordIds = new Set([targetId, cleanLookup].filter(Boolean));
         try {
-          const filterParts = [];
-          if (isUUID(targetId)) filterParts.push(`id.eq.${targetId}`);
-          if (isUUID(shipmentId)) filterParts.push(`id.eq.${shipmentId}`);
-          if (targetRef) filterParts.push(`invoice_ref.eq.${targetRef}`);
-          if (targetNum) filterParts.push(`shipment_number.eq.${targetNum}`);
-
-          if (filterParts.length > 0) {
-            const { data: dbMatchedRows } = await supabase
-              .from('shipments')
-              .select('id')
-              .or(filterParts.join(','));
-
-            if (dbMatchedRows && Array.isArray(dbMatchedRows)) {
-              dbMatchedRows.forEach(r => {
-                if (r?.id) matchedDbIds.add(r.id);
+          const savedRecLookups = [];
+          if (targetRef) {
+            savedRecLookups.push(
+              supabase.from('saved_records').select('id').eq('record_type', 'shipment').eq('period_label', targetRef)
+            );
+          }
+          if (targetNum && targetNum !== targetRef) {
+            savedRecLookups.push(
+              supabase.from('saved_records').select('id').eq('record_type', 'shipment').eq('period_label', targetNum)
+            );
+          }
+          const savedLookupResults = await Promise.allSettled(savedRecLookups);
+          savedLookupResults.forEach(res => {
+            if (res.status === 'fulfilled' && Array.isArray(res.value?.data)) {
+              res.value.data.forEach(r => {
+                if (r?.id) matchedSavedRecordIds.add(String(r.id).trim());
               });
             }
-          }
-        } catch (mErr) {}
-
-        // 1. Delete child shipment_items for every matched UUID first to prevent foreign key constraint violations
-        for (const dbId of matchedDbIds) {
-          if (isUUID(dbId)) {
-            try { await supabase.from('shipment_items').delete().eq('shipment_id', dbId); } catch (e) {}
-          }
-        }
-        if (isUUID(targetId)) {
-          try { await supabase.from('shipment_items').delete().eq('shipment_id', targetId); } catch (e) {}
-        }
-        if (isUUID(shipmentId)) {
-          try { await supabase.from('shipment_items').delete().eq('shipment_id', shipmentId); } catch (e) {}
+          });
+        } catch (srLookupErr) {
+          console.warn('saved_records shipment lookup notice:', srLookupErr?.message);
         }
 
-        // 2. Delete parent shipments rows
-        for (const dbId of matchedDbIds) {
-          if (isUUID(dbId)) {
-            try { await supabase.from('shipments').delete().eq('id', dbId); } catch (e) {}
+        // Delete every matched saved_records shipment row (falling back to __DELETED__ tombstone if RLS blocks hard delete)
+        for (const recId of matchedSavedRecordIds) {
+          try {
+            const { error: delRecErr } = await supabase.from('saved_records').delete().eq('id', recId);
+            if (delRecErr) {
+              await supabase.from('saved_records').update({
+                notes: '__DELETED__',
+                snapshot_data: { isDeleted: true, id: recId, invoice_ref: targetRef, shipment_number: targetNum },
+                updated_at: nowIso
+              }).eq('id', recId);
+            }
+          } catch (recDelEx) {
+            console.warn(`saved_records delete notice for ${recId}:`, recDelEx?.message);
           }
         }
-        if (isUUID(targetId)) {
-          try { await supabase.from('shipments').delete().eq('id', targetId); } catch (e) {}
+
+        // 2. Find ALL actual PostgreSQL public.shipments UUIDs using clean parameterized .eq() queries
+        // (avoids PostgREST .or() parser failures when invoice_ref contains '#' like 'DCOWNED#122826A_LIM')
+        const matchedDbIds = new Set();
+        if (isUUID(targetId)) matchedDbIds.add(targetId);
+        if (isUUID(cleanLookup)) matchedDbIds.add(cleanLookup);
+
+        try {
+          const dbLookups = [];
+          if (isUUID(targetId)) {
+            dbLookups.push(supabase.from('shipments').select('id').eq('id', targetId));
+          }
+          if (isUUID(cleanLookup) && cleanLookup !== targetId) {
+            dbLookups.push(supabase.from('shipments').select('id').eq('id', cleanLookup));
+          }
+          if (targetRef) {
+            dbLookups.push(supabase.from('shipments').select('id').eq('invoice_ref', targetRef));
+          }
+          if (targetNum) {
+            dbLookups.push(supabase.from('shipments').select('id').eq('shipment_number', targetNum));
+          }
+
+          if (dbLookups.length > 0) {
+            const dbLookupResults = await Promise.allSettled(dbLookups);
+            dbLookupResults.forEach(res => {
+              if (res.status === 'fulfilled' && Array.isArray(res.value?.data)) {
+                res.value.data.forEach(r => {
+                  if (r?.id) matchedDbIds.add(String(r.id).trim());
+                });
+              }
+            });
+          }
+        } catch (mErr) {
+          console.warn('public.shipments lookup notice:', mErr?.message);
         }
-        if (isUUID(shipmentId)) {
-          try { await supabase.from('shipments').delete().eq('id', shipmentId); } catch (e) {}
+
+        // 3. Delete child shipment_items for every matched UUID first to prevent foreign key constraint violations
+        for (const dbId of matchedDbIds) {
+          if (isUUID(dbId)) {
+            try {
+              const { error: itemDelErr } = await supabase.from('shipment_items').delete().eq('shipment_id', dbId);
+              if (itemDelErr) console.warn(`shipment_items delete notice for ${dbId}:`, itemDelErr.message);
+            } catch (e) {}
+          }
+        }
+
+        // 4. Delete parent public.shipments rows by UUID, invoice_ref, and shipment_number
+        for (const dbId of matchedDbIds) {
+          if (isUUID(dbId)) {
+            try {
+              const { error: shpDelErr } = await supabase.from('shipments').delete().eq('id', dbId);
+              if (shpDelErr) console.warn(`shipments delete by id notice (${dbId}):`, shpDelErr.message);
+            } catch (e) {}
+          }
         }
         if (targetRef) {
-          try { await supabase.from('shipments').delete().eq('invoice_ref', targetRef); } catch (e) {}
+          try {
+            const { error: refDelErr } = await supabase.from('shipments').delete().eq('invoice_ref', targetRef);
+            if (refDelErr) console.warn(`shipments delete by invoice_ref notice (${targetRef}):`, refDelErr.message);
+          } catch (e) {}
         }
         if (targetNum) {
-          try { await supabase.from('shipments').delete().eq('shipment_number', targetNum); } catch (e) {}
+          try {
+            const { error: numDelErr } = await supabase.from('shipments').delete().eq('shipment_number', targetNum);
+            if (numDelErr) console.warn(`shipments delete by shipment_number notice (${targetNum}):`, numDelErr.message);
+          } catch (e) {}
         }
+
+        // 5. Merge ALL discovered IDs/refs with existing cloud deleted_shipment_ids_registry so no other user's tombstones are lost
+        const allNewTokens = Array.from(new Set([
+          ...baseTokensToAdd,
+          ...Array.from(matchedDbIds),
+          ...Array.from(matchedSavedRecordIds)
+        ].filter(Boolean)));
+
+        let mergedDeletedList = Array.from(new Set([...updatedDeletedList, ...allNewTokens]));
+        try {
+          const { data: existingDelReg } = await supabase
+            .from('saved_records')
+            .select('snapshot_data')
+            .eq('id', 'deleted_shipment_ids_registry')
+            .maybeSingle();
+          const cloudExistingDeleted = Array.isArray(existingDelReg?.snapshot_data?.deletedIds)
+            ? existingDelReg.snapshot_data.deletedIds
+            : [];
+          mergedDeletedList = Array.from(new Set([...cloudExistingDeleted, ...mergedDeletedList]));
+        } catch (e) {}
+
+        updatedDeletedList = mergedDeletedList;
+        try {
+          localStorage.setItem('mdc_deleted_shipment_ids', JSON.stringify(updatedDeletedList));
+        } catch (e) {}
 
         await queuedSavedRecordsUpsert(supabase, {
           id: 'deleted_shipment_ids_registry',
@@ -456,8 +585,8 @@ export function useShipments({
           period_year: new Date().getFullYear(),
           period_month: new Date().getMonth() + 1,
           snapshot_data: { deletedIds: updatedDeletedList },
-          updated_at: new Date().toISOString()
-        }, { debounceMs: 500 });
+          updated_at: nowIso
+        }, { immediate: true, force: true });
 
         try {
           await queuedSavedRecordsUpsert(supabase, {
@@ -471,10 +600,10 @@ export function useShipments({
             snapshot_data: {
               shipments: nextList,
               deletedIds: updatedDeletedList,
-              updatedAt: new Date().toISOString()
+              updatedAt: nowIso
             },
-            updated_at: new Date().toISOString()
-          }, { debounceMs: 1200 });
+            updated_at: nowIso
+          }, { immediate: true, force: true });
         } catch (mErr) {
           console.warn('master_shipments_registry delete note:', mErr.message);
         }
@@ -492,7 +621,7 @@ export function useShipments({
             snapshot_data: {
               units: updatedInventory
             },
-            updated_at: new Date().toISOString()
+            updated_at: nowIso
           }, { debounceMs: 1200 });
         }
 
@@ -513,22 +642,49 @@ export function useShipments({
               period_year: new Date().getFullYear(),
               period_month: new Date().getMonth() + 1,
               snapshot_data: { deletedSerials: localDeleted },
-              updated_at: new Date().toISOString()
+              updated_at: nowIso
             }, { debounceMs: 500 });
           } catch (regErr) {
             console.warn('Deleted unit serials registry update notice:', regErr.message);
           }
         }
         if (setCloudSyncStatus) setCloudSyncStatus({ isSaving: false, lastSaved: new Date(), isOnline: true });
-        if (broadcastCloudEvent) broadcastCloudEvent('SHIPMENT_DELETED', { shipmentId });
+        if (broadcastCloudEvent) {
+          broadcastCloudEvent('SHIPMENT_DELETED', {
+            shipmentId: targetId,
+            invoiceRef: targetRef,
+            shipmentNumber: targetNum,
+            deletedTokens: allNewTokens
+          });
+        }
       } catch (dbErr) {
         console.error('Supabase delete shipment error:', dbErr.message);
         if (setCloudSyncStatus) setCloudSyncStatus(prev => ({ ...prev, isSaving: false, isOnline: false }));
-        if (enqueueOfflineAction) enqueueOfflineAction('SHIPMENT_DELETE', { shipmentId });
-        if (broadcastCloudEvent) broadcastCloudEvent('SHIPMENT_DELETED', { shipmentId });
+        if (enqueueOfflineAction) {
+          enqueueOfflineAction('SHIPMENT_DELETE', {
+            shipmentId: targetId,
+            invoiceRef: targetRef,
+            shipmentNumber: targetNum
+          });
+        }
+        if (broadcastCloudEvent) {
+          broadcastCloudEvent('SHIPMENT_DELETED', {
+            shipmentId: targetId,
+            invoiceRef: targetRef,
+            shipmentNumber: targetNum,
+            deletedTokens: baseTokensToAdd
+          });
+        }
       }
     } else {
-      if (broadcastCloudEvent) broadcastCloudEvent('SHIPMENT_DELETED', { shipmentId });
+      if (broadcastCloudEvent) {
+        broadcastCloudEvent('SHIPMENT_DELETED', {
+          shipmentId: targetId,
+          invoiceRef: targetRef,
+          shipmentNumber: targetNum,
+          deletedTokens: baseTokensToAdd
+        });
+      }
     }
 
     showToast(`Deleted manifest ${target.invoice_ref || target.shipment_number} and permanently removed all included parts from database.`, 'info');
