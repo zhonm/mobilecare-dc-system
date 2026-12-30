@@ -42,8 +42,14 @@ cd "${PROJECT_DIR}" || exit 1
 if supabase status >/dev/null 2>&1; then
   log "Supabase stack is already running."
 else
-  supabase start >> "${LOG_FILE}" 2>&1
-  log "Supabase stack started."
+  # Use an anonymous Docker config so public image pulls don't fail if ~/.docker/config.json references missing docker-credential-osxkeychain
+  mkdir -p /tmp/docker-anon && echo '{}' > /tmp/docker-anon/config.json
+  if DOCKER_CONFIG=/tmp/docker-anon supabase start >> "${LOG_FILE}" 2>&1; then
+    log "Supabase stack started."
+  else
+    log "ERROR: Supabase stack failed to start! Check ${LOG_FILE} for details."
+    exit 1
+  fi
 fi
 
 # 3. Ensure Caddy compression + CORS-caching edge proxy is running on port 54328
